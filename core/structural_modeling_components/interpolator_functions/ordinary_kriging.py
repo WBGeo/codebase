@@ -170,8 +170,9 @@ def interpolate_group_ordinary_kriging(
         grid.gridx,
         grid.gridy,
         grid.gridz,
-        backend=backend,
-        n_closest_points=params.neighbors,
+        backend="vectorized", #changed_by_jeje before: backend=backend
+        n_closest_points=None, #changed_by_jeje before: n_closest_points=params.neighbors
     )
 
     return scalar_field, scalar_values_by_element
+

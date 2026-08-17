@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import colorsys
-from typing import TYPE_CHECKING, Literal, Optional
+from typing import TYPE_CHECKING, Literal, Optional, Tuple
 
 import numpy as np
 import pyvista as pv
@@ -338,7 +338,9 @@ def plot_structural_model_2D(
         show_fault_contours: bool = True,
         show_input_data: bool = True,
         title_suffix: str = "",
-) -> None:
+        show: bool = True, #changed_by_jeje
+        ax: Optional[plt.Axes] = None,   #changed_by_jeje
+) -> Tuple[plt.Figure, plt.Axes]: #changed_by_jeje
     """
     2D slice plot of a structural model showing lithology block, scalar contours, and input data.
 
@@ -396,7 +398,12 @@ def plot_structural_model_2D(
         )
         x_coords, y_coords = np.meshgrid(x, y, indexing='ij')
 
-    fig, ax = plt.subplots(figsize=(10, 6))
+    #changed_by_jeje
+    # fig, ax = plt.subplots(figsize=(10, 6))
+    if ax is None:
+        fig, ax = plt.subplots(figsize=(10,6))
+    else:
+        fig = ax.figure
 
     # ---- lithology (optional) ----
     if show_result:
@@ -511,9 +518,11 @@ def plot_structural_model_2D(
     ax.set_xlim(extent[0], extent[1])
     ax.set_ylim(extent[2], extent[3])
 
-    plt.tight_layout()
-    plt.show()
-
+    #added_by_jeje
+    if show:
+        plt.tight_layout()
+        plt.show()
+    return (fig, ax)
 
 def plot_fault_model_3D(
     fault_frame: FaultFrame,
