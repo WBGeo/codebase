@@ -26,7 +26,18 @@ from core.meshing_components.mesh_format.mesh_export import (
     export_mesh_results_to_abaqus)
 
 # %%
-cwd = os.getcwd()
+def find_project_root(start: Path = None) -> Path:
+    """Walk upward from start (default: cwd) until a folder containing both
+    'core' and 'examples' is found. PyCharm, VS Code, and JupyterLab start
+    notebook kernels with different working directories, so os.getcwd() alone
+    is not a reliable anchor for the project root."""
+    path = Path(start or os.getcwd()).resolve()
+    for candidate in [path, *path.parents]:
+        if (candidate / "core").is_dir() and (candidate / "examples").is_dir():
+            return candidate
+    raise RuntimeError("Could not locate project root (expected 'core' and 'examples' folders)")
+
+cwd = str(find_project_root())
 cwd
 # WORKFLOW Synthetic Model 2: 1 fault, 1 unconformity, 2 stratigraphic groups
 
