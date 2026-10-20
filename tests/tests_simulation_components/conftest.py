@@ -34,7 +34,7 @@ def model1_implicit_mesh(model1_structural_result):
     return create_implicit_structured_mesh(geomodel_result=model1_structural_result)
 
 
-def _build_model2_structural_result(*, restrict_fault_to_older_group: bool = False):
+def _build_model2_structural_result(*, restrict_fault_to_older_group: bool = False, grid=None):
     """Small (30x15x15), faulted structural model (1 fault, 2 stratigraphic groups).
 
     restrict_fault_to_older_group must be applied (via set_fault_activity_by_group)
@@ -42,7 +42,8 @@ def _build_model2_structural_result(*, restrict_fault_to_older_group: bool = Fal
     takes effect in the real lith_block (domain merging), not just the raw
     fault_activity dict -- see HydrothermalProblemBuilder's class docstring.
     """
-    grid = RegularGrid(extent=(0, 2500, 0, 1000, 0, 1000), resolution=(30, 15, 15))
+    if grid is None:
+        grid = RegularGrid(extent=(0, 2500, 0, 1000, 0, 1000), resolution=(30, 15, 15))
     data_faults = InputData_FaultElements(
         name="Faults_Model_2",
         fault_surface_points=pd.read_csv(os.path.join(MODEL2_DATA_DIR, "model2_surface_points_df.csv")),
@@ -108,3 +109,16 @@ def model1_octree_informed_mesh(model1_octree_structural_result):
     """Octree-informed structured mesh of model1_octree_structural_result (6 x 6 x 6 hexahedra)."""
     return create_octree_informed_structured_mesh(model1_octree_structural_result, n_cells_x=6, n_cells_y=6,
                                                   n_cells_z=6)
+
+
+@pytest.fixture(scope="module")
+def model2_octree_structural_result():
+    """Model 2 (1 fault, 2 groups) on a small OctreeGrid (20 x 8 x 8 finest cells)."""
+    return _build_model2_structural_result(
+        grid=OctreeGrid(extent=(0, 2500, 0, 1000, 0, 1000), base_resolution=(5, 2, 2), max_level=2))
+
+
+@pytest.fixture(scope="module")
+def model2_octree_informed_mesh(model2_octree_structural_result):
+    """Octree-informed structured mesh of model2_octree_structural_result (half the finest resolution)."""
+    return create_octree_informed_structured_mesh(model2_octree_structural_result)

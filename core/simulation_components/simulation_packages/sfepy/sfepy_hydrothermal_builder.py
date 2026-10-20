@@ -38,12 +38,11 @@ import numpy as np
 import pyvista as pv
 from pydantic import BaseModel
 from pydantic.dataclasses import dataclass
-from scipy.ndimage import binary_dilation
-from scipy.spatial import cKDTree
 
 from py_api_wbgeo.nodesapi import wbgeo_type
 from core.object_components import MeshResults, StructuralModelResults, SimulationResults, MeshType
 from core.structural_modeling_components.structural_objects.grids.grid_classes import OctreeGrid
+from core.structural_modeling_components.structural_objects.structural_objects import FaultMeshType
 
 logger = logging.getLogger(__name__)
 
@@ -329,69 +328,42 @@ def lithology_to_group_idx(geomodel_result: StructuralModelResults) -> Dict[int,
     return mapping
 
 
-def fault_trace_on_grid(fault, active_mask: np.ndarray) -> np.ndarray:
-    """
-    Boolean array, same shape as the structural model's lith_block,
-    marking grid cells adjacent to `fault`'s zero-crossing surface --
-    i.e. where `fault.get_domain_mask()` (the "which side" mask, already
-    computed as scalar_field > scalar_value when the fault frame was
-    built) flips between one neighboring cell and the next along any
-    axis -- AND restricted to `active_mask` (see
-    compute_fault_zone_cell_mask()): the structural modeling component
-    supports *finite* faults that don't cut every stratigraphic group
-    (model9 is the clearest example; even model2's single fault could be
-    set to only affect its older group via set_fault_activity_by_index()).
-    Without this restriction, cells in a group the fault doesn't
-    actually reach would still show a "crossing" here -- get_domain_mask()
-    is a purely geometric quantity (scalar_field > scalar_value) that
-    doesn't know about fault_activity at all, only
-    effective_domain_components_for_group() (general.py) applies that
-    during the real lith_block computation, merging the fault's domains
-    back together (no real offset) for inactive groups.
-    """
-    domain_mask = fault.get_domain_mask()
-    crossing = np.zeros(domain_mask.shape, dtype=bool)
-    for axis in range(domain_mask.ndim):
-        diff = np.diff(domain_mask, axis=axis)
-        idx_lo = [slice(None)] * domain_mask.ndim
-        idx_hi = [slice(None)] * domain_mask.ndim
-        idx_lo[axis] = slice(0, -1)
-        idx_hi[axis] = slice(1, None)
-        crossing[tuple(idx_lo)] |= diff
-        crossing[tuple(idx_hi)] |= diff
-    return crossing & active_mask
-
-
 def compute_fault_zone_cell_mask(
     mesh_results: MeshResults, geomodel_result: StructuralModelResults, fault_zone_n_voxels: int = 1,
 ) -> Optional[np.ndarray]:
     """
     Boolean array, one entry per mesh cell (concatenated in
-    mesh_results.elements block order), True where that cell falls within
-    fault_zone_n_voxels of any fault's trace. None if there are no faults
-    in this structural model at all, or if the resulting mask is empty
-    (e.g. fault_zone_n_voxels too small relative to mesh resolution, or
-    fault_activity restricts every fault away from every group) -- both
-    logged as a warning rather than an error, since a caller's config
-    might be reused across faulted/unfaulted models.
+    mesh_results.elements block order), True where that cell lies in the
+    damage zone of a fault: its centroid within ``fault_zone_n_voxels + 0.5``
+    structural grid cells of the fault's UNMASKED surface mesh.
+
+    Geometric, from the faults' surface meshes, so it works for structural
+    models on a RegularGrid and an OctreeGrid and for every mesh type. The
+    distance is VTK's exact point-to-surface distance, measured per axis in
+    cells of the structural grid (finest cells on an OctreeGrid). The half
+    cell makes the zone of a fault parallel to a grid plane exactly the one
+    of the former voxel version (the voxel layers on both sides of the
+    surface, dilated by fault_zone_n_voxels); unlike that version, an oblique
+    fault's zone is not widened by the voxel staircase.
+
+    A fault only counts for cells in groups it affects (fault_activity, 0 =
+    youngest group; basement, unknown and non-volume blocks always count):
+    the structural modeling component supports faults that don't cut every
+    group (e.g. model9), and the cells of a group the fault doesn't reach
+    must stay out of its zone.
+
+    None if there are no faults in this structural model at all, or if the
+    resulting mask is empty (e.g. fault_activity restricts every fault away
+    from every group) -- both logged as a warning rather than an error,
+    since a caller's config might be reused across faulted/unfaulted models.
 
     Standalone module-level function (not just a method on
     HydrothermalProblemBuilder) so it's reusable by any caller wanting the
     same "damage zone" cell selection without HydrothermalProblemBuilder's
-    other machinery (rock-unit enumeration, auto-generated materials,
-    etc.) -- e.g. CustomSfepyBuilder, which only needs the cell selection
-    itself and leaves what to *do* with it entirely to the custom file.
+    other machinery -- e.g. CustomSfepyBuilder, which only needs the cell
+    selection itself and leaves what to *do* with it to the custom file.
     """
     frame = geomodel_result.structural_frame
-    if isinstance(frame.grid, OctreeGrid):
-        # The trace below is a voxel mask in the shape of a regular lith_block,
-        # dilated and matched to mesh cells through the grid's coordinates; an
-        # octree result stores one value per octree cell instead.
-        raise ValueError(
-            "Fault zones are not supported yet for structural models computed on an OctreeGrid "
-            "(e.g. with the octree-informed mesh). Run without fault zone properties, or compute "
-            "the structural model on a RegularGrid."
-        )
     fault_frame = getattr(frame, "fault_frame", None)
     if fault_frame is None or not fault_frame.fault_elements:
         logger.warning(
@@ -399,47 +371,45 @@ def compute_fault_zone_cell_mask(
             "faults (structural_frame.fault_frame is empty/None) -- ignoring."
         )
         return None
+    grid = frame.grid
+    cell_size = np.asarray(grid.finest_spacing if isinstance(grid, OctreeGrid) else grid.spacing, dtype=np.float64)
 
-    # Per-voxel group index, in fault_activity's convention (0 =
-    # youngest group; basement gets a sentinel index one past the last
-    # real group, so `group_idx >= youngest_idx` is always True for it
-    # regardless of youngest_idx -- basement sits below/outside every
-    # group, so any fault reaching this deep affects it unconditionally).
-    lith_to_group = lithology_to_group_idx(geomodel_result)
+    # Cell centroids (in structural-cell units) and each cell's group, in
+    # fault_activity's convention (0 = youngest; basement, unknown and
+    # non-volume blocks get the sentinel n_groups: always affected).
     n_groups = len(frame.structural_groups)
-    group_idx_grid = np.full(frame.lith_block.shape, n_groups, dtype=int)
-    for lith_id, group_idx in lith_to_group.items():
-        group_idx_grid[frame.lith_block == lith_id] = group_idx
+    lith_to_group = lithology_to_group_idx(geomodel_result)
+    block_ids = (mesh_results.cell_data or {}).get("block_id")
+    centroids, cell_groups = [], []
+    for i, block in enumerate(mesh_results.elements):
+        centroids.append(np.asarray(mesh_results.nodes)[block.data].mean(axis=1))
+        lith = np.asarray(block_ids[i]) if block_ids is not None else np.full(len(block.data), -1)
+        cell_groups.append(np.array([lith_to_group.get(int(l), n_groups) for l in lith], dtype=int))
+    if not centroids:
+        return None
+    centroids = np.concatenate(centroids) / cell_size
+    cell_groups = np.concatenate(cell_groups)
 
     fault_activity = frame.fault_activity or {}
-    combined_trace = np.zeros(frame.lith_block.shape, dtype=bool)
+    cell_mask = np.zeros(len(centroids), dtype=bool)
     for fault in fault_frame.fault_elements:
-        # Same default (0 = fully active) set_fault_frame() uses when
-        # fault_activity isn't explicitly restricted.
-        youngest_idx = fault_activity.get(fault.name, 0)
-        active_mask = group_idx_grid >= youngest_idx
-        combined_trace |= fault_trace_on_grid(fault, active_mask)
-
-    if fault_zone_n_voxels > 0:
-        combined_trace = binary_dilation(combined_trace, iterations=fault_zone_n_voxels)
-
-    tree = cKDTree(frame.grid.grid_coordinates)
-    flat_trace = combined_trace.ravel()
-
-    cell_mask_chunks = []
-    for block in mesh_results.elements:
-        centroids = mesh_results.nodes[block.data].mean(axis=1)
-        _, idx = tree.query(centroids)
-        cell_mask_chunks.append(flat_trace[idx])
-    cell_mask = np.concatenate(cell_mask_chunks) if cell_mask_chunks else np.array([], dtype=bool)
+        vertices = fault.vertices.get(FaultMeshType.UNMASKED)
+        faces = fault.edges.get(FaultMeshType.UNMASKED)
+        if vertices is None or faces is None or len(vertices) == 0 or len(faces) == 0:
+            continue
+        active = cell_groups >= fault_activity.get(fault.name, 0)  # groups the fault affects
+        if not active.any():
+            continue
+        faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
+        surface = pv.PolyData(np.asarray(vertices, dtype=np.float64) / cell_size,
+                              np.column_stack([np.full(len(faces), 3), faces]).ravel())
+        distance = np.abs(pv.PolyData(centroids[active]).compute_implicit_distance(surface)["implicit_distance"])
+        cell_mask[np.flatnonzero(active)[distance <= fault_zone_n_voxels + 0.5]] = True
 
     if not cell_mask.any():
         logger.warning(
             "fault_zone_n_voxels was given but no mesh cells fell within "
-            "fault_zone_n_voxels=%d of any *active* fault trace -- ignoring (try a "
-            "larger fault_zone_n_voxels, check the mesh actually resolves this model's "
-            "faults, or check fault_activity isn't restricting every fault away from "
-            "every group it's meshed in).",
+            "fault_zone_n_voxels=%d of any *active* fault surface -- ignoring.",
             fault_zone_n_voxels,
         )
         return None
@@ -491,10 +461,10 @@ class HydrothermalProblemBuilder:
     explicitly meshes fault surfaces, and SfePy itself has no fault/interface element
     either (only per-region material constants, same as lithology already
     uses) -- so this represents a fault as a "damage zone" band of cells
-    straddling its trace (`fault_zone_n_voxels` grid cells wide, computed on
-    the *structural model's* grid via each fault's `get_domain_mask()`,
-    then resampled to mesh cells the same way lithology is resampled for
-    unstructured meshes), a standard, simpler proxy for fault hydraulics
+    around its surface (mesh cells whose centroid lies within
+    `fault_zone_n_voxels + 0.5` cells of the *structural model's* grid from
+    the fault's surface mesh, see compute_fault_zone_cell_mask -- works on
+    both grids and every mesh type), a standard, simpler proxy for fault hydraulics
     (gouge seal or fracture-enhanced conduit) than an exact geometric split.
     All faults in the structural model are combined into one shared "fault
     zone" material region (`Omega_fault`) -- not per-fault -- deliberately
@@ -560,8 +530,8 @@ class HydrothermalProblemBuilder:
         # aren't tagged anywhere on MeshResults for the mesh types that
         # actually work here (implicit/structured only carry lith_block).
         # So instead of a geometrically-exact fault surface, this treats a
-        # fault as a "damage zone" band of cells straddling its trace
-        # (n_voxels wide, on the *structural model's* grid) and gives them
+        # fault as a "damage zone" band of cells around its surface
+        # (n_voxels of the *structural model's* grid either side) and gives them
         # their own separate material -- a standard, simpler proxy for
         # fault-zone hydraulics (gouge seal or fracture-enhanced conduit)
         # than an exact geometric split, and the only mesh-type-agnostic
@@ -612,9 +582,6 @@ class HydrothermalProblemBuilder:
 
     def _lithology_to_group_idx(self) -> Dict[int, int]:
         return lithology_to_group_idx(self.geomodel_result)
-
-    def _fault_trace_on_grid(self, fault, active_mask: np.ndarray) -> np.ndarray:
-        return fault_trace_on_grid(fault, active_mask)
 
     def _compute_fault_zone_cell_mask(self) -> Optional[np.ndarray]:
         return compute_fault_zone_cell_mask(self.mesh_results, self.geomodel_result, self.fault_zone_n_voxels)
@@ -1106,8 +1073,8 @@ class CustomSfepyBuilder:
 
     fault_zone_n_voxels: optional opt-in for a "damage zone" cell
     selection, the same mechanism HydrothermalProblemBuilder uses (see
-    compute_fault_zone_cell_mask) -- a band of cells straddling each
-    active fault's trace gets reassigned its own group id
+    compute_fault_zone_cell_mask) -- a band of cells around each
+    active fault's surface gets reassigned its own group id
     (self.fault_group_id), referenceable from the custom file as
     'cells of group {fault_group_id}' (e.g. as its own 'Omega_fault'
     region). Unlike HydrothermalProblemBuilder, no material/equation is

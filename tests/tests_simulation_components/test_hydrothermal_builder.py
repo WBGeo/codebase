@@ -415,7 +415,7 @@ def test_standalone_fault_zone_functions_match_builder(model2_implicit_mesh, mod
 
     mask = compute_fault_zone_cell_mask(model2_implicit_mesh, model2_faulted_structural_result, 1)
     assert mask is not None
-    assert int(mask.sum()) == int(builder.fault_zone_cell_mask.sum()) == 764  # pinned regression number
+    assert int(mask.sum()) == int(builder.fault_zone_cell_mask.sum()) == 658  # pinned regression number
 
 
 def test_fault_zone_none_on_fault_free_model(model1_implicit_mesh, model1_structural_result):
@@ -437,14 +437,15 @@ def test_fault_zone_respects_restricted_fault_activity(
     must exclude the younger group's cells from the fault zone -- this was a
     real bug in an earlier version (raw get_domain_mask() ignored
     fault_activity entirely). Cross-checks the two known-good cell counts at
-    this exact fixture resolution (30x15x15): 764 fully-active, 596 restricted.
+    this exact fixture resolution (30x15x15): 658 fully-active, 504 restricted
+    (geometric zone; the former voxel version gave 764 / 596).
     """
     full_builder = HydrothermalProblemBuilder(
         mesh_results=model2_implicit_mesh, geomodel_result=model2_faulted_structural_result,
         fault_zone_properties=_FAULT_ZONE_PROPS, fault_zone_n_voxels=1,
     )
     full_count = int(full_builder.fault_zone_cell_mask.sum())
-    assert full_count == 764
+    assert full_count == 658
 
     restricted_builder = HydrothermalProblemBuilder(
         mesh_results=model2_implicit_mesh_restricted_activity,
@@ -452,7 +453,7 @@ def test_fault_zone_respects_restricted_fault_activity(
         fault_zone_properties=_FAULT_ZONE_PROPS, fault_zone_n_voxels=1,
     )
     restricted_count = int(restricted_builder.fault_zone_cell_mask.sum())
-    assert restricted_count == 596
+    assert restricted_count == 504
     assert restricted_count < full_count
 
 
@@ -511,12 +512,31 @@ def test_octree_informed_mesh_takes_the_implicit_hexahedral_path(model1_octree_s
     assert len(builder.compute_cell_materials()) == 6 * 6 * 6
 
 
-def test_fault_zones_are_refused_for_octree_models(model1_octree_structural_result, model1_octree_informed_mesh):
-    fault_zone = RockUnitProperties(name="fault_zone", porosity=0.02, permeability=1e-19, k_solid=0.5,
-                                    rho_c_solid=2.3e6)
-    with pytest.raises(ValueError, match="Fault zones are not supported yet for structural models computed on an "
-                                         "OctreeGrid"):
-        HydrothermalProblemBuilder(mesh_results=model1_octree_informed_mesh,
-                                   geomodel_result=model1_octree_structural_result, rock_properties={},
-                                   fluid=FluidProperties(), include_flow=False, num_steps=1,
-                                   fault_zone_properties=fault_zone)
+def test_fault_zone_on_an_octree_model(model2_octree_structural_result, model2_octree_informed_mesh):
+    """The geometric fault zone works on an OctreeGrid model and the octree-informed mesh."""
+    builder = HydrothermalProblemBuilder(mesh_results=model2_octree_informed_mesh,
+                                         geomodel_result=model2_octree_structural_result, rock_properties={},
+                                         fluid=FluidProperties(), include_flow=False, num_steps=1,
+                                         fault_zone_properties=_FAULT_ZONE_PROPS, fault_zone_n_voxels=1)
+    mask = builder.fault_zone_cell_mask
+    assert mask is not None and 0 < mask.sum() < len(mask)
+    assert (builder.compute_cell_materials() == _FAULT_ZONE_PROPS.name).sum() == mask.sum()
+
+
+def test_fault_zone_is_the_band_within_n_plus_half_cells_of_the_fault_surface(
+        model2_implicit_mesh, model2_faulted_structural_result):
+    """Geometric definition: centroid within fault_zone_n_voxels + 0.5 grid cells of the fault surface."""
+    import pyvista as pv
+    from core.structural_modeling_components.structural_objects.structural_objects import FaultMeshType
+    frame = model2_faulted_structural_result.structural_frame
+    h = np.asarray(frame.grid.spacing, dtype=float)
+    fault = frame.fault_frame.fault_elements[0]
+    faces = np.asarray(fault.edges[FaultMeshType.UNMASKED]).reshape(-1, 3)
+    surface = pv.PolyData(np.asarray(fault.vertices[FaultMeshType.UNMASKED]) / h,
+                          np.column_stack([np.full(len(faces), 3), faces]).ravel())
+    centroids = np.concatenate([model2_implicit_mesh.nodes[b.data].mean(axis=1) for b in model2_implicit_mesh.elements])
+    distance = np.abs(pv.PolyData(centroids / h).compute_implicit_distance(surface)["implicit_distance"])
+    one = compute_fault_zone_cell_mask(model2_implicit_mesh, model2_faulted_structural_result, 1)
+    two = compute_fault_zone_cell_mask(model2_implicit_mesh, model2_faulted_structural_result, 2)
+    np.testing.assert_array_equal(one, distance <= 1.5)  # the single fault affects every group here
+    assert np.all(two[one]) and two.sum() > one.sum()
