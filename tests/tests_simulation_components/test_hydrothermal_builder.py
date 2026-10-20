@@ -493,3 +493,30 @@ def test_fault_zone_pressure_input_file_includes_fault_material(
     compile(content, out_path, "exec")
     assert "m_fault" in content
     assert "dw_diffusion.i.Omega_fault(m_fault.perm_over_mu, q, p)" in content
+
+
+# ---------------------------------------------------------------------------
+# Octree-informed structured mesh (structural model on an OctreeGrid)
+# ---------------------------------------------------------------------------
+
+def test_octree_informed_mesh_takes_the_implicit_hexahedral_path(model1_octree_structural_result,
+                                                                 model1_octree_informed_mesh):
+    from core.simulation_components.simulation_packages.sfepy.sfepy_hydrothermal_builder import MESH_TYPE_CODES
+    assert model1_octree_informed_mesh.mesh_type == MeshType.OCTREE_INFORMED
+    assert MESH_TYPE_CODES[MeshType.OCTREE_INFORMED] == "imp"
+    builder = HydrothermalProblemBuilder(mesh_results=model1_octree_informed_mesh,
+                                         geomodel_result=model1_octree_structural_result,
+                                         rock_properties={}, fluid=FluidProperties(), include_flow=False, num_steps=1)
+    assert builder.fault_zone_cell_mask is None
+    assert len(builder.compute_cell_materials()) == 6 * 6 * 6
+
+
+def test_fault_zones_are_refused_for_octree_models(model1_octree_structural_result, model1_octree_informed_mesh):
+    fault_zone = RockUnitProperties(name="fault_zone", porosity=0.02, permeability=1e-19, k_solid=0.5,
+                                    rho_c_solid=2.3e6)
+    with pytest.raises(ValueError, match="Fault zones are not supported yet for structural models computed on an "
+                                         "OctreeGrid"):
+        HydrothermalProblemBuilder(mesh_results=model1_octree_informed_mesh,
+                                   geomodel_result=model1_octree_structural_result, rock_properties={},
+                                   fluid=FluidProperties(), include_flow=False, num_steps=1,
+                                   fault_zone_properties=fault_zone)

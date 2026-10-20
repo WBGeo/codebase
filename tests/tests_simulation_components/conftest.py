@@ -5,8 +5,9 @@ import pytest
 
 from core.object_components import InputData_StructuralElements, InputData_FaultElements
 from core.structural_modeling_components import general, general_faults
-from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid
+from core.structural_modeling_components.structural_objects.grids.grid_classes import OctreeGrid, RegularGrid
 from core.meshing_components.implicit.export_implicit import create_implicit_structured_mesh
+from core.meshing_components.implicit.octree_informed import create_octree_informed_structured_mesh
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MODEL1_DATA_DIR = os.path.join(REPO_ROOT, "examples/synthetic_examples/model1/input_data/geological_data")
@@ -86,3 +87,24 @@ def model2_implicit_mesh(model2_faulted_structural_result):
 @pytest.fixture(scope="module")
 def model2_implicit_mesh_restricted_activity(model2_faulted_structural_result_restricted_activity):
     return create_implicit_structured_mesh(geomodel_result=model2_faulted_structural_result_restricted_activity)
+
+
+@pytest.fixture(scope="module")
+def model1_octree_structural_result():
+    """Model 1 on a small OctreeGrid (16^3 finest cells), fault-free (basement + rock1/rock2)."""
+    grid = OctreeGrid(extent=(0, 1000, 0, 1000, 0, 1000), base_resolution=(2, 2, 2), max_level=3)
+    data_elements = InputData_StructuralElements(
+        name="Model_1",
+        mapping_object={"Strat_Series1": ("rock2", "rock1")},
+        surface_points=pd.read_csv(os.path.join(MODEL1_DATA_DIR, "model1_surface_points_df.csv")),
+        orientations=pd.read_csv(os.path.join(MODEL1_DATA_DIR, "model1_orientations_df.csv")),
+    )
+    frame = general.build_structural_frame(input_data_elements=data_elements, grid=grid)
+    return general.compute_structural_model(frame, extract_meshes=False, verbose=False)
+
+
+@pytest.fixture(scope="module")
+def model1_octree_informed_mesh(model1_octree_structural_result):
+    """Octree-informed structured mesh of model1_octree_structural_result (6 x 6 x 6 hexahedra)."""
+    return create_octree_informed_structured_mesh(model1_octree_structural_result, n_cells_x=6, n_cells_y=6,
+                                                  n_cells_z=6)

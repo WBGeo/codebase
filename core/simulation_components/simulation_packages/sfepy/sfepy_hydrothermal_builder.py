@@ -43,6 +43,7 @@ from scipy.spatial import cKDTree
 
 from py_api_wbgeo.nodesapi import wbgeo_type
 from core.object_components import MeshResults, StructuralModelResults, SimulationResults, MeshType
+from core.structural_modeling_components.structural_objects.grids.grid_classes import OctreeGrid
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +111,8 @@ MESH_TYPE_CODES = {
     MeshType.IMPLICIT: "imp",
     MeshType.STRUCTURED: "str",
     MeshType.UNSTRUCTURED: "unstr",
+    # Hexahedra with block ids, like the implicit mesh: same export and run path.
+    MeshType.OCTREE_INFORMED: "imp",
 }
 
 
@@ -127,7 +130,8 @@ def check_mesh_has_known_type(mesh_results: MeshResults) -> None:
         raise ValueError(
             "mesh_results.mesh_type is None -- HydrothermalProblemBuilder needs to know "
             "which meshing component produced this mesh (create_implicit_structured_mesh, "
-            "create_structured_mesh_data, or create_unstructured_mesh_data), which normally "
+            "create_structured_mesh_data, create_unstructured_mesh_data or "
+            "create_octree_informed_structured_mesh), which normally "
             "set this automatically. If mesh_results was constructed manually (e.g. in a "
             "test), set mesh_type explicitly to one of MeshType's members."
         )
@@ -379,6 +383,15 @@ def compute_fault_zone_cell_mask(
     itself and leaves what to *do* with it entirely to the custom file.
     """
     frame = geomodel_result.structural_frame
+    if isinstance(frame.grid, OctreeGrid):
+        # The trace below is a voxel mask in the shape of a regular lith_block,
+        # dilated and matched to mesh cells through the grid's coordinates; an
+        # octree result stores one value per octree cell instead.
+        raise ValueError(
+            "Fault zones are not supported yet for structural models computed on an OctreeGrid "
+            "(e.g. with the octree-informed mesh). Run without fault zone properties, or compute "
+            "the structural model on a RegularGrid."
+        )
     fault_frame = getattr(frame, "fault_frame", None)
     if fault_frame is None or not fault_frame.fault_elements:
         logger.warning(
