@@ -20,8 +20,6 @@ structured mesh generators take as spacing lists (e.g. MOOSE's
 ``CartesianMeshGenerator`` ``dx``/``ix``): ``np.diff`` of the edges.
 """
 
-from __future__ import annotations
-
 from typing import List, Tuple
 
 import meshio
