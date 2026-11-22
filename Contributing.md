@@ -2,9 +2,11 @@
 
 Thanks for your interest in WBGeo! Contributions of all kinds are welcome: bug reports,
 ideas, documentation, examples and code. This guide explains how to get involved.
+Everyone taking part is expected to follow our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 - **Questions and ideas:** [Discussions](https://github.com/WBGeo/codebase/discussions)
 - **Bugs and feature requests:** [Issues](https://github.com/WBGeo/codebase/issues)
+- **Security vulnerabilities:** please report them privately, see [SECURITY.md](SECURITY.md)
 - **Documentation:** [wbgeo.github.io](https://wbgeo.github.io/), including the
   [developer guide](docs/developers/index.md)
 - **Working with coding agents:** [AGENTS.md](AGENTS.md) summarises the conventions below

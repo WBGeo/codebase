@@ -55,3 +55,5 @@
 
 # Code owners and repository setup
 /.github/CODEOWNERS                                     @WBGeo/maintainers
+/CODE_OF_CONDUCT.md                                     @WBGeo/maintainers
+/SECURITY.md                                            @WBGeo/maintainers
