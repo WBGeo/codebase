@@ -27,6 +27,10 @@ please keep these principles in mind:
   method built the structural model).
 - **Results are self-contained.** Results carry everything later components may need, so
   components stay independent after a computation.
+- **Data can come in two ways.** Small inputs (a few values, points or settings) can be
+  entered directly on the component; larger or file-based data comes from a separate load
+  component that returns a typed object. Many components accept both; choose what is most
+  convenient for the user of that component.
 
 If you are unsure whether an idea fits, open a discussion first; we are happy to help shape it.
 
@@ -72,14 +76,10 @@ how components and types work.
 5. **Update the documentation**: docstrings, the component manuals in `docs/components/`
    (e.g. when a component is renamed) and the developer guide where relevant.
 6. **Open a pull request** against `main`, describe what and why, and reference the issue by
-   full URL, e.g. `Closes https://github.com/WBGeo/codebase/issues/4`. The template contains
+   full URL, e.g. `Closes https://github.com/WBGeo/codebase/issues/<number>`. The template contains
    a short checklist.
 7. **Review.** The owners of the changed areas (see [`.github/CODEOWNERS`](.github/CODEOWNERS))
    are asked for a review automatically.
-
-The team is currently moving its development to GitHub
-([#10](https://github.com/WBGeo/codebase/issues/10)). Until that is finished, `main` here is a
-mirror, and maintainers carry accepted pull requests over by hand.
 
 ### Adding new components
 
