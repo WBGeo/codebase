@@ -43,7 +43,6 @@
 /tests/test_workbench_palette.py                        @WBGeo/workbench
 /docker/                                                @WBGeo/workbench
 /docker-compose.yml                                     @WBGeo/workbench
-/.gitlab-ci.yml                                         @WBGeo/workbench
 /.github/workflows/                                     @WBGeo/workbench
 
 # Documentation
