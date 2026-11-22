@@ -14,8 +14,8 @@ body:
       label: Problem
       description: What happens, and what did you expect instead?
       placeholder: |
-        Plot Cross Section 2D on a GOLEM result runs out of memory.
-        Expected: the plot appears within a few seconds.
+        What happens: <component> fails with <error> / gives <result>.
+        Expected: <what should happen instead>.
     validations:
       required: true
   - type: textarea
@@ -27,9 +27,9 @@ body:
         For the Workbench: which components, connected how, with which parameters.
         For Python: a short script (or the example script and the lines you changed).
       placeholder: |
-        1. Load model 2 from examples/synthetic_examples/model2
-        2. Compute Structural Model with default parameters
-        3. ...
+        1. Load <input data>
+        2. Connect it to <component> with <parameters>
+        3. Run: <what you see>
     validations:
       required: true
   - type: dropdown

@@ -13,7 +13,6 @@ body:
     attributes:
       label: Goal
       description: What should become possible, and for whom? Which workflow does it serve?
-      placeholder: Fault damage zones with their own properties, so that faults can act as barriers in both simulators.
     validations:
       required: true
   - type: textarea
@@ -55,4 +54,4 @@ body:
     id: done
     attributes:
       label: Done when
-      description: How do we know it is finished? E.g. "model 2 runs with a sealing fault in both simulators".
+      description: How do we know it is finished? Ideally something anyone can check, e.g. a workflow that runs or a result that can be compared.
