@@ -14,6 +14,7 @@ import typing
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
+import numpy as np
 import pydantic
 from py_api_wbgeo import smartcontrols
 from py_api_wbgeo.nodesapi import wbgeo_component, wbgeo_type, wbgeo_inspector, InspectorHelper, \
@@ -892,26 +893,61 @@ def _saved_time_for_step(simulation_result: SimulationResults, time_step: int) -
 
 @wbgeo_component(identifier='wbgeo::inspect_simulation_result_plot_variable_at_a_time',
                  title='Plot Variable (Time Step)',
-                 description='Plot a simulation variable at the selected zero-based saved time step. '
-                             'Defaults to the final saved step. The time_step input is an index, '
-                             'not physical simulation time.')
+                 description='Plot a simulation variable in 3D at the selected zero-based saved time step '
+                             '(default: the final saved step; the time_step input is an index, not '
+                             'physical simulation time). The model is cut open normal to the chosen axis '
+                             '(x, y or z) so the field inside is visible: the part beyond cut_position '
+                             '(empty = the middle of the mesh) is removed. Wells are drawn as black lines.')
 @wbgeo_inspector()
 def inspect_simulation_result_plot_variable_at_a_time(
     simulation_result: SimulationResults,
     var_name: Optional[str] = None,
     time_step: Optional[int] = None,
+    cut_open: bool = True,
+    cut_axis: SliceAxisType = SliceAxis.Y.value,
+    cut_position: Optional[float] = None,
 ):
+    """
+    :param var_name: Variable to plot, e.g. temperature or pore_pressure. Defaults to the temperature.
+    :param time_step: Zero-based index of the saved time step. Defaults to the last one.
+    :param cut_open: Cut the model open to show the field inside. Off shows the outer faces only.
+    :param cut_axis: The cut is normal to this axis. The default y removes the half facing the viewer.
+    :param cut_position: Coordinate of the cut along cut_axis in model units; the part with larger
+        coordinates is removed. Empty = the middle of the mesh.
+    """
     times = sorted(simulation_result.nodes_by_time)
     if not times:
         raise ValueError("Simulation has no saved time steps.")
     physical_time = times[-1] if time_step is None else _saved_time_for_step(simulation_result, time_step)
+    clip_normal = clip_origin = None
+    if cut_open:
+        clip_normal, clip_origin = _axis_plane(simulation_result.nodes_by_time[physical_time], cut_axis,
+                                               cut_position, "cut_position")
     plot_variable_at_a_time(
         simulation_result,
         var_name=var_name,
         time=physical_time,
         cmap="coolwarm", show_edges=False,
         off_screen=True, window_size=(800, 600), anti_aliasing=False,
+        clip_normal=clip_normal,
+        clip_origin=clip_origin,
     )
+
+
+def _axis_plane(nodes: np.ndarray, axis: SliceAxis, position: Optional[float],
+                position_name: str = "position") -> Tuple[Tuple[float, float, float], Tuple[float, float, float]]:
+    """Normal and origin of the plane normal to `axis` at `position` (default: the mesh centroid,
+    which keeps the plane inside the domain for any model extent)."""
+    dim = "xyz".index(SliceAxis(axis).value)
+    normal = tuple(1.0 if i == dim else 0.0 for i in range(3))
+    origin = [float(v) for v in nodes.mean(axis=0)]
+    if position is not None:
+        low, high = float(nodes[:, dim].min()), float(nodes[:, dim].max())
+        if not low <= position <= high:
+            raise ValueError(f"{position_name}={position:g} is outside the mesh: along {SliceAxis(axis).value} "
+                             f"it must be between {low:g} and {high:g}.")
+        origin[dim] = float(position)
+    return normal, tuple(origin)
 
 
 @wbgeo_component(identifier='wbgeo::inspect_simulation_result_plot_cross_section_2D',
@@ -935,18 +971,7 @@ def inspect_simulation_result_plot_cross_section_2D(
         raise ValueError("Simulation has no saved time steps.")
     # Axis-aligned section like the structural 2D plots; plot_cross_section_2D itself also
     # takes tilted planes (any origin/normal) for use in Python.
-    dim = "xyz".index(SliceAxis(axis).value)
-    normal = tuple(1.0 if i == dim else 0.0 for i in range(3))
-    nodes = simulation_result.nodes_by_time[times[0]]
-    # The mesh centroid keeps the plane inside the domain for any model extent.
-    origin = [float(v) for v in nodes.mean(axis=0)]
-    if position is not None:
-        low, high = float(nodes[:, dim].min()), float(nodes[:, dim].max())
-        if not low <= position <= high:
-            raise ValueError(f"position={position:g} is outside the mesh: along {SliceAxis(axis).value} "
-                             f"it must be between {low:g} and {high:g}.")
-        origin[dim] = float(position)
-    origin = tuple(origin)
+    normal, origin = _axis_plane(simulation_result.nodes_by_time[times[0]], axis, position)
     physical_time_a = times[0] if time_step1 is None else _saved_time_for_step(simulation_result, time_step1)
     physical_time_b = times[-1] if time_step2 is None else _saved_time_for_step(simulation_result, time_step2)
     plot_cross_section_2D(

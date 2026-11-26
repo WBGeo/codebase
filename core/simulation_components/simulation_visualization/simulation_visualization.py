@@ -218,6 +218,28 @@ def build_grid_from_class(
     return mesh
 
 
+def _cut_open(grid: pv.DataSet, normal: Sequence[float], origin: Optional[Sequence[float]] = None) -> pv.DataSet:
+    """Remove the part of `grid` on the side `normal` points to, so the field on the cut plane
+    through `origin` (default: the grid centre) becomes visible."""
+    normal = np.asarray(normal, dtype=float)
+    if not np.any(normal):
+        raise ValueError("The cut normal must not be (0, 0, 0).")
+    origin = grid.center if origin is None else tuple(float(v) for v in origin)
+    cut = grid.clip(normal=tuple(normal), origin=origin)
+    if cut.n_cells == 0:
+        raise ValueError(f"The cut plane through {_format_point(origin)} removes the whole mesh "
+                         f"(mesh bounds {_format_bounds(grid.bounds)}).")
+    return cut
+
+
+def _line_cells(grid: pv.DataSet) -> Optional[pv.DataSet]:
+    """The 1D cells of `grid` (wells and other line elements), or None if there are none."""
+    if not isinstance(grid, pv.UnstructuredGrid):
+        return None
+    ids = np.flatnonzero(np.isin(grid.celltypes, (pv.CellType.LINE, pv.CellType.POLY_LINE)))
+    return grid.extract_cells(ids) if ids.size else None
+
+
 # VTK bookkeeping arrays are not physical simulation results.  Compare names
 # case-insensitively so files produced by different exporters behave alike.
 _METADATA_FIELDS = {
@@ -338,8 +360,17 @@ def plot_variable_at_a_time(
     off_screen: bool = False,
     window_size: Optional[Tuple[int, int]] = None,
     anti_aliasing: bool = True,
+    clip_normal: Optional[Tuple[float, float, float]] = None,
+    clip_origin: Optional[Tuple[float, float, float]] = None,
 ) -> None:
     """
+    clip_normal cuts the model open: the part on the side the normal points
+    to is removed, so the field inside (e.g. around wells in the middle of
+    the model) is visible on the cut plane. clip_origin is a point on that
+    plane and defaults to the mesh centre; the full model extent stays
+    visible as a black outline. 1D elements such as wells are always drawn
+    on top as black lines.
+
     show_edges draws the mesh's own cell edges on top of the colored
     surface -- edge_color/edge_line_width default to a thin grey rather
     than PyVista's own default (solid black at the default width), which
@@ -382,8 +413,10 @@ def plot_variable_at_a_time(
     if var_name not in grid.point_data and var_name not in grid.cell_data:
         raise _variable_not_found_error(sim, time, var_name)
 
-    surf = _extract_surface_compat(grid)
+    visible = grid if clip_normal is None else _cut_open(grid, clip_normal, clip_origin)
+    surf = _extract_surface_compat(visible)
     surf.points *= scale
+    lines = _line_cells(grid)
 
     plotter = pv.Plotter(off_screen=off_screen, window_size=window_size)
     if not anti_aliasing:
@@ -407,6 +440,14 @@ def plot_variable_at_a_time(
         # redundant scalar bar even though color= is a fixed solid color
         # here, not scalars=.
         plotter.add_mesh(contours, color=contour_color, line_width=2, show_scalar_bar=False)
+    if clip_normal is not None:
+        # The full model extent as an outline, so the removed part stays readable.
+        outline = grid.outline()
+        outline.points *= scale
+        plotter.add_mesh(outline, color="black", line_width=1.5, show_scalar_bar=False)
+    if lines is not None:
+        lines.points *= scale
+        plotter.add_mesh(lines, color="black", line_width=6, render_lines_as_tubes=True, show_scalar_bar=False)
     plotter.add_text(f"{_variable_label(var_name)} at time step {_time_step_index(sim, time)}", font_size=20, position="upper_edge")
     plotter.show_bounds(location="furthest", grid=True)
     _apply_camera_convention(plotter)
