@@ -375,7 +375,7 @@ problem_golem = GolemHydrothermalProblemBuilder(
 
 ### GOLEM: Simple Reservoir
 
-> **Workbench component:** `Build GOLEM Simple Reservoir`
+> **Workbench component:** `Build GOLEM Simple Reservoir Problem`
 
 The simple-reservoir builder supports two synthetic fractures, a well, an injection source,
 geological faults already present in the structural model, local mesh
@@ -430,7 +430,7 @@ The component accepts the following parameters in the Workbench:
 -   **`fracture_spacing`** *(optional)*: Distance between the two fracture planes along x (m). Default `200.0`.
 -   **`layout_center`** *(optional)*: `(x, y, z)` centre of the fracture pair. Default: the model centre.
 -   **`injection_point`**, **`extraction_point`** *(optional)*: `(x, y, z)` source locations. Default: the centres of the first and second fracture.
--   **`wells`** *(optional)*: Well path(s), e.g. from `Load Well` (a plain list, not hierarchical well data). Default: the model 1 well shape at the second fracture.
+-   **`wells`** *(optional)*: Well path(s), e.g. from `Load Wells` (a plain list, not hierarchical well data). Default: the model 1 well shape at the second fracture.
 -   **`rock_porosity`** *(optional)*: Rock porosity. Default `0.1`.
 -   **`rock_permeability`** *(optional)*: Rock permeability. Default
     `1.0e-15`.
@@ -709,14 +709,14 @@ Regardless of the selected mesh source, use `${GOLEM_MESH_FILE}` in the
 ```
 
 
-Example of a custom builder that requires the auxiliary files `injection_flowrate.csv` and `frac_aperture.csv` to run the custom-defined simulation successfully.
+Example of a custom builder that requires the auxiliary files `injection_flowrate.csv` and `frac_aperture.csv` to run the custom-defined simulation successfully. It is taken from the Groß Schönebeck case study in the [WBGeo case studies repository](https://github.com/WBGeo/case-studies); the paths are relative to a checkout of that repository (`cwd`).
 
 
 ``` python
 # input file
 reservoir_input_trans_path = (
     cwd
-    + "/examples/case_studies/Groß_Schoenebeck/input_data/simulation_files/transient_state.i"
+    + "/Groß_Schoenebeck/input_data/simulation_files/transient_state.i"
 )
 
 with open(reservoir_input_trans_path, "r") as f:
@@ -725,7 +725,7 @@ with open(reservoir_input_trans_path, "r") as f:
 # Auxiliary CSV files 
 reservoir_auxiliary_files_dir = (
     cwd
-    + "/examples/case_studies/Groß_Schoenebeck/input_data/simulation_files/files"
+    + "/Groß_Schoenebeck/input_data/simulation_files/files"
 )
 
 model_transient = GolemCustomBuilder(
@@ -733,7 +733,7 @@ model_transient = GolemCustomBuilder(
     input_file_path=reservoir_input_trans_path,
     auxiliary_files_dir=reservoir_auxiliary_files_dir,
     mesh_file=cwd
-    + "/examples/case_studies/Groß_Schoenebeck/"
+    + "/Groß_Schoenebeck/"
       "GS_steady_state/wbgeo_out.e",
     geomodel_result=structural_model_result,
     print_linear_residuals=True,
@@ -1076,6 +1076,11 @@ The relevant parameters in the codebase are:
 - **`resolution`** *(default: `200`)*: Resolution of the interpolated
   2D grid used for plotting.
 
+The Workbench inspector shows axis-aligned sections, like the structural
+2D plots: choose the **`axis`** (x, y or z) and a **`position`** along it
+in model coordinates (empty = the middle of the mesh). Tilted planes
+(any `origin`/`normal`) are only available in Python.
+
 Example call in the codebase:
 
 ```python
@@ -1104,7 +1109,13 @@ The relevant parameters are:
 - **`p0`**: Starting point of the line `(x, y, z)`.
 - **`p1`**: Ending point of the line `(x, y, z)`.
 - **`n_samples`** *(default: `200`)*: Number of sampling intervals
-  along the line.
+  along the line (Python only; the Workbench uses the default).
+
+Parts of the line outside the mesh are shown as gaps. In the Workbench
+inspector, the inputs are optional: without a time step it uses the
+last saved step, and without `p0`/`p1` it samples a vertical line
+through the mesh centre, from the bottom to the top of the mesh (like
+a temperature log in a virtual borehole).
 
 Example call in the codebase:
 
@@ -1132,7 +1143,14 @@ The relevant parameters are:
 - **`var_name`**: Variable to sample.
 - **`point`**: Spatial coordinates `(x, y, z)`.
 - **`decimals`** *(default: `3`)*: Number of decimal places used
-  for formatting the vertical axis.
+  for formatting the vertical axis (Python only; the Workbench uses the
+  default).
+- **`time_step_start`**, **`time_step_end`** *(optional)*: Zero-based,
+  inclusive range of saved steps to plot; all steps by default.
+
+Steps where the point lies outside the mesh are shown as gaps. In the
+Workbench inspector, the point is optional and defaults to the mesh
+centre.
 
 Example call in the codebase:
 
@@ -1279,14 +1297,14 @@ Both solver pipelines converge to the same WBGeo result type:
 
 ``` text
 SfePy:
-Build SfePy Hydrothermal Problem ─┐
-                                  ├─> Run SfePy Simulation ─┐
-Build SfePy Custom Problem ───────┘                         │
-                                                            ├─> SimulationResults
-GOLEM:                                                      │        │
-Build GOLEM Hydrothermal Problem ─┐                         │        ├─> Visualisation / Inspection
-Build GOLEM Simple Reservoir ─────┼─> Run GOLEM Simulation ─┘        └─> Export Simulation Results
-Build GOLEM Custom Problem ───────┘
+Build SfePy Hydrothermal Problem ─────┐
+                                      ├─> Run SfePy Simulation ─┐
+Build SfePy Custom Problem ───────────┘                         │
+                                                                ├─> SimulationResults
+GOLEM:                                                          │        │
+Build GOLEM Hydrothermal Problem ─────┐                         │        ├─> Visualisation / Inspection
+Build GOLEM Simple Reservoir Problem ─┼─> Run GOLEM Simulation ─┘        └─> Export Simulation Results
+Build GOLEM Custom Problem ───────────┘
 ```
 
 `SimulationResults` is a time-dependent container for geometry,
@@ -1303,3 +1321,8 @@ topology, and numerical fields. It includes:
     e.g. GOLEM's postprocessor CSVs.
 -   **`input_files`** --- the input file(s) the solver ran.
 -   **`block_names`** --- the name of each element block, by block id.
+
+Arrays that do not change between time steps, such as the geometry of an
+unchanged mesh, block ids (`mat_id`, `ObjectId`) or a steady-state field,
+are stored only once and shared by all time steps. A stored result
+therefore grows only with the fields that actually change.
