@@ -11,7 +11,7 @@
 # See https://docs.github.com/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
 
 # Everything not covered below: maintainers
-*                                                      @WBGeo/maintainers
+*                                                       @WBGeo/maintainers
 
 # Structural modeling
 /core/structural_modeling_components/                   @WBGeo/structural-modeling @WBGeo/maintainers
@@ -55,6 +55,6 @@
 /CITATION.cff                                           @WBGeo/docs @WBGeo/maintainers
 
 # Code owners and repository setup
-/.github/CODEOWNERS                                    @WBGeo/maintainers
-/CODE_OF_CONDUCT.md                                    @WBGeo/maintainers
-/SECURITY.md                                           @WBGeo/maintainers
+/.github/CODEOWNERS                                     @WBGeo/maintainers
+/CODE_OF_CONDUCT.md                                     @WBGeo/maintainers
+/SECURITY.md                                            @WBGeo/maintainers
