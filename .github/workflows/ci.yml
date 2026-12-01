@@ -79,7 +79,7 @@ jobs:
 
   # Builds the docs (with the coverage report under /coverage) on every run;
   # deploys them to https://wbgeo.github.io/ only from main, and only once the repository
-  # variable DEPLOY_DOCS is "true" (GitLab CI still deploys the docs while both pipelines run).
+  # variable DEPLOY_DOCS is "true" (and the secret DOCS_DEPLOY_KEY is set).
   docs:
     needs: test
     runs-on: ubuntu-latest

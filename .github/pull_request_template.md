@@ -5,8 +5,8 @@ Delete sections and checklist items that don't apply to your change.
 
 ## Related issue
 
-<!-- Link the issue by full URL. "Closes" closes it on merge; use "Part of" if it stays open.
-     Closes https://github.com/WBGeo/codebase/issues/<number> -->
+<!-- "Closes" closes the issue on merge; use "Part of" if it stays open.
+     Closes #<number> -->
 
 ## Type of change
 
