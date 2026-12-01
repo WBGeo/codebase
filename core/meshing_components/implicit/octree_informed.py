@@ -26,6 +26,7 @@ import meshio
 import numpy as np
 import numpy.typing as npt
 from py_api_wbgeo.nodesapi import wbgeo_component
+from core import workbench_palette as palette
 
 from core.meshing_components.explicit.unstructured.mesh_data import build_point_sets, classify_boundary_nodes
 from core.meshing_components.pre_checks import pre_check_octree_grid
@@ -42,9 +43,10 @@ _SPACING_ITERATIONS: int = 200
 @wbgeo_component(
     description='Provides a structured hexahedral mesh whose cell sizes follow the octree of the structural model',
     title='Create Octree-Informed Structured Mesh',
-    color='#cc9999',
-    border_color='#000000',
+    color=palette.MESH,
+    border_color=palette.BORDER,
     group='Meshing',
+    positionInGroup=960,
     identifier='wbgeo::meshing_create_octree_informed_structured_mesh',
     return_name='Mesh',
     input_checks=[pre_check_octree_grid],
