@@ -54,7 +54,7 @@ New or changed components:
 - [ ] Inputs are not modified
 - [ ] Pre-checks for invalid inputs and limitations
 - [ ] Colour and `positionInGroup` taken from `core/workbench_palette.py`
-- [ ] Used in an example workflow, and checked in the Workbench
+- [ ] Used in an example workflow, and checked in the visual editor
 
 New or changed types:
 
