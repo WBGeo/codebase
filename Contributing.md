@@ -77,8 +77,8 @@ how components and types work.
 
 5. **Update the documentation**: docstrings, the component manuals in `docs/components/`
    (e.g. when a component is renamed) and the developer guide where relevant.
-6. **Open a pull request** against `main`, describe what and why, and reference the issue by
-   full URL, e.g. `Closes https://github.com/WBGeo/codebase/issues/<number>`. The template contains
+6. **Open a pull request** against `main`, describe what and why, and reference the issue,
+   e.g. `Closes #<number>` (or `Part of #<number>` if it stays open). The template contains
    a short checklist.
 7. **Review.** The owners of the changed areas (see [`.github/CODEOWNERS`](.github/CODEOWNERS))
    are asked for a review automatically.
