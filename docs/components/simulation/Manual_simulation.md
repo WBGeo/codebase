@@ -1033,6 +1033,22 @@ The relevant parameters in the codebase are:
   visualization window.
 - **`anti_aliasing`** *(default: `True`)*: Controls anti-aliasing
   during rendering.
+- **`clip_normal`** *(optional, default: `None`)*: Cuts the model open.
+  The part of the model on the side the normal points to is removed, so
+  the field inside the model is visible on the cut plane, and the full
+  model extent is drawn as an outline. `None` shows the outer faces only.
+- **`clip_origin`** *(optional, default: `None`)*: A point on the cut
+  plane. Defaults to the centre of the mesh.
+
+1D elements such as wells are always drawn as black lines.
+
+The Workbench inspector cuts the model open by default, so results
+inside the model (for example around wells) are visible at every time
+step: **`cut_open`** switches the cut on or off, **`cut_axis`** (x, y or
+z) sets the axis the cut is normal to, and **`cut_position`** its
+coordinate along that axis in model units (empty = the middle of the
+mesh). The part with larger coordinates is removed; the default y cut
+removes the half facing the viewer.
 
 Example call in the codebase:
 
