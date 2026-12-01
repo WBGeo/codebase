@@ -23,6 +23,12 @@ so all meshing methods produce 3D meshes.
 > These features are not yet implemented for structured or implicit
 > meshing.
 
+> **Note:** All meshing methods need a structural model computed on a
+> **Regular Grid**. A structural model computed on an **Octree Grid**
+> (see the [structural modeling manual](../structural_modeling/Manual_structural_modeling.md))
+> is refused with an error when it is connected to a meshing component.
+> Meshing from octree models is planned.
+
 ------------------------------------------------------------------------
 
 ## Concepts
@@ -144,48 +150,6 @@ requirements than structured meshing.
 This is the only meshing method that supports embedding engineering
 objects and faults.
 
-#### Geological surfaces from CSV files
-
-In addition to using geological surfaces obtained directly from the
-structural-model result, the explicit unstructured mesh can be generated
-from geological surfaces stored in CSV files. This provides a manual
-surface-input workflow for cases where the surface geometry has already
-been generated, interpolated, edited, or exported separately.
-
-Each CSV file represents one geological surface and contains its 3D
-point coordinates as `x, y, z`. Surface CSV files may contain an `x,y,z`
-header or may be headerless. Normal vectors do not need to be supplied
-in the CSV files.
-
-Fault surfaces are identified by their filenames and must be named using
-the following convention:
-
-    fault1.csv
-    fault2.csv
-    fault3.csv
-    ...
-
-Files whose names start with `fault` are therefore interpreted as fault
-surfaces rather than ordinary stratigraphic surfaces.
-
-Every CSV surface is interpolated onto a regular grid (radial basis
-functions, controlled by `smooth`) before the unstructured mesh geometry
-is constructed. Complete gridded surfaces as well as downsampled,
-incomplete, or scattered point sets can therefore be supplied.
-
-For models containing faults, a single geological horizon may be split
-into several disconnected surface patches. Such a horizon can be supplied
-as several CSV files that share a surface identifier and carry an
-additional patch index, for example:
-
-    surface_0_1.csv
-    surface_0_2.csv
-    surface_0_3.csv
-
-These files belong to the same geological surface but represent separate
-parts of it, split by the fault geometry.
-
-
 #### Engineering objects
 
 All engineering objects below are optional, loaded from CSV files, and
@@ -195,7 +159,7 @@ output.
 **`wells`** --- well trajectories, each a straight line or a polyline (a
 sequence of points) between the top and bottom of the well.
 
-> **Workbench component:** `Load Well`
+> **Workbench component:** `Load Wells`
 
 Each row of the CSV file corresponds to a single point on a well and has
 four columns: `id`, `x`, `y`, `z`. Rows sharing an `id` belong to the
@@ -222,7 +186,7 @@ wells = load_wells_from_csv(cwd + "/examples/synthetic_examples/model2/input_dat
 
 **`sources`** --- point sources, each a single `(x, y, z)` point.
 
-> **Workbench component:** `Load Source`
+> **Workbench component:** `Load Sources`
 
 Each row has four columns: `id`, `x`, `y`, `z`. Each `id` must appear
 exactly once --- unlike wells, sources cannot span multiple rows. Lines
@@ -239,7 +203,7 @@ sources = load_sources_from_csv(cwd + "/examples/synthetic_examples/model2/input
 **`shafts`** --- mining shafts, each a cylinder with a center
 `(x, y, z)`, an axis direction `(dx, dy, dz)`, and a radius.
 
-> **Workbench component:** `Load Shaft`
+> **Workbench component:** `Load Shafts`
 
 Each row has eight columns: `id, cx, cy, cz, ax, ay, az, radius`, where
 `cx/cy/cz` is the center, `ax/ay/az` is the axis direction vector, and
@@ -264,7 +228,7 @@ geological layers or faults. Only in-plane extra planes can be generated
 in the Workbench; for out-of-plane surfaces, use `triangulations`
 instead.
 
-> **Workbench component:** `Load Plane`
+> **Workbench component:** `Load Planes`
 
 Each row defines a single point belonging to a plane: `id, x, y, z`.
 Rows sharing an `id` belong to the same plane, and each plane needs at
@@ -297,7 +261,7 @@ planes = load_planes_from_csv(cwd + "/examples/synthetic_examples/model2/input_d
 -   `xAxis` *(optional)*: x-axis vector of the ellipse plane (default
     `[1, 0, 0]`)
 
-> **Workbench component:** `Load Ellipse`
+> **Workbench component:** `Load Ellipses`
 
 Each row defines one ellipse. The first column is an ID, followed by the
 required fields `cx, cy, cz, r1, r2` and the optional fields
@@ -316,7 +280,7 @@ ellipses = load_ellipses_from_csv(cwd + "/examples/synthetic_examples/model2/inp
 **`triangulations`** --- additional 3D points `[(x, y, z), ...]` used to
 generate a Delaunay triangulation for a surface.
 
-> **Workbench component:** `Load Triangulations Planes`
+> **Workbench component:** `Load Triangulated Planes`
 
 Each row defines a single 3D point with three columns: `x, y, z`. Lines
 starting with `#`, and empty lines, are ignored.
@@ -530,10 +494,7 @@ In the codebase, an additional argument is required as the first input:
 -   **`geomodel_result`**: The output of the structural model, including
     geological surfaces and their vertices, faults, normal vectors, model
     extent, and grid points with material identifiers for each geological
-    layer. Alternatively, geological surfaces stored as CSV files can be
-    passed as `load_csv_surface_coordinates("<directory>")`, which reads
-    all CSV files of the directory. The required CSV structure is
-    described above.
+    layer.
 
 Example of creating an unstructured mesh from structural-model results:
 
@@ -635,34 +596,19 @@ translated so that the centre of the resulting mesh is
 The three target coordinates `xt`, `yt`, and `zt` must be provided
 together.
 
-Example of creating an unstructured mesh from CSV files containing
-geological surfaces:
+##### Surfaces from CSV files (Python only)
 
-``` python
-mesh_explicit_unst_from_file = create_unstructured_mesh_data(
-    geomodel_result=load_csv_surface_coordinates(cwd + "/examples/synthetic_examples/model2/input_data/surfaces"),
-
-    # X/Y are inferred from all CSV surfaces; use these absolute Z limits.
-    extent_z=[-1000, 500],
-
-    mesh_size=50,
-    curve_mesh_size=5,
-    tolerance=50,
-
-    mapping_litho="none",
-)
-```
-
-This generates an unstructured tetrahedral mesh from the CSV files
-in the directory passed to `load_csv_surface_coordinates()`. Because no full
-`extent` is supplied, X and Y limits are inferred from the combined CSV
-surface coordinates. `extent_z=[-1000, 500]` replaces only the inferred Z
-limits with the absolute values `zmin=-1000` and `zmax=500`. When using CSV files, `mapping_litho` should be set to `"none"` to skip lithological mapping.
-
-If neither `extent` nor `extent_z` is supplied, X, Y, and Z are all
-inferred from the combined CSV surface coordinates. If a complete
-`extent=(xmin, xmax, ymin, ymax, zmin, zmax)` is supplied, it takes
-precedence and `extent_z` is not applied.
+Instead of a structural model, `geomodel_result` also accepts surfaces from
+other software, read with `load_csv_surface_coordinates("<directory>")`.
+This option is meant for advanced use in Python and has no Workbench
+component. Each CSV file in the directory holds the `x, y, z` points of one
+surface; files whose names start with `fault` are fault surfaces. Horizons
+cut by a fault must be split into one file per fault block (e.g.
+`surface_0_1.csv`, `surface_0_2.csv`). The points are interpolated onto
+surfaces with radial basis functions (`smooth`) and fitted to the extent
+(`tolerance`); without a full `extent`, it is taken from the combined
+surface coordinates (`extent_z` can set the Z limits). There is no
+lithology information, so use `mapping_litho="none"`.
 
 #### Mesh refinement
 
@@ -927,8 +873,8 @@ during export.
 
 > **Workbench:** Where available, these are exposed as inspector
 > functions with limited functionality in the visual interface (visual
-> DSL) --- parameters are fixed; the codebase functions below expose the
-> full set of options.
+> DSL) --- only some parameters can be set there; the codebase functions
+> below expose the full set of options.
 
 > **Workbench component:** `Plot Mesh in 3D`
 
@@ -942,6 +888,9 @@ by lithology using the same element colors as the structural model.
     `"wireframe"`, or `"points"`. Default `"surface"`.
 -   **`show_plotter`** *(optional)*: If `True`, displays the interactive
     plot window. Default `True`.
+
+The Workbench version exposes `style` as a drop-down (default
+`"surface"`).
 
 Example call in the codebase:
 

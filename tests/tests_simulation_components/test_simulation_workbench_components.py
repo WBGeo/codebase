@@ -717,6 +717,41 @@ def test_inspect_plot_variable_at_a_time_uses_final_time(monkeypatch, model1_imp
     assert received["time"] == pytest.approx(max(sim.nodes_by_time))
 
 
+def _two_step_sim():
+    """Nodes on [0, 4] x [0, 2] x [0, 6] with centroid (2, 1, 3), two saved steps."""
+    sim = SimulationResults()
+    nodes = np.array([[0, 0, 0], [4, 0, 0], [0, 2, 0], [4, 2, 6]], dtype=float)
+    for t in (0.0, 10.0):
+        sim.nodes_by_time[t] = nodes
+        sim.node_data_by_time[t] = {"temperature": np.zeros(4)}
+    return sim
+
+
+@pytest.mark.parametrize("kwargs, clip_normal, clip_origin", [
+    ({}, (0.0, 1.0, 0.0), (2.0, 1.0, 1.5)),                                # cut open at the centroid by default
+    ({"cut_axis": "x", "cut_position": 3.0}, (1.0, 0.0, 0.0), (3.0, 1.0, 1.5)),
+    ({"cut_axis": "z"}, (0.0, 0.0, 1.0), (2.0, 1.0, 1.5)),
+    ({"cut_open": False, "cut_position": 99.0}, None, None),                # outer faces only, position ignored
+])
+def test_inspect_plot_variable_at_a_time_forwards_the_cut(monkeypatch, kwargs, clip_normal, clip_origin):
+    sim = _two_step_sim()
+    received = {}
+    monkeypatch.setattr(swc, "plot_variable_at_a_time", lambda simulation_result, **kw: received.update(kw))
+
+    swc.inspect_simulation_result_plot_variable_at_a_time(simulation_result=sim, **kwargs)
+
+    assert received["clip_normal"] == clip_normal
+    assert received["clip_origin"] == (pytest.approx(clip_origin) if clip_origin else None)
+    assert received["time"] == 10.0
+
+
+def test_inspect_plot_variable_at_a_time_rejects_a_cut_outside_the_mesh(monkeypatch):
+    monkeypatch.setattr(swc, "plot_variable_at_a_time", lambda simulation_result, **kw: None)
+    with pytest.raises(ValueError, match="cut_position=7 is outside the mesh: along z it must be between 0 and 6"):
+        swc.inspect_simulation_result_plot_variable_at_a_time(simulation_result=_two_step_sim(), cut_axis="z",
+                                                              cut_position=7.0)
+
+
 @pytest.mark.integration
 @pytest.mark.slow
 def test_inspect_plot_cross_section_2D_uses_mesh_centroid_as_origin(
@@ -762,19 +797,170 @@ def test_inspect_plot_cross_section_2D_defaults_to_centroid_for_real_coordinates
     swc.inspect_simulation_result_plot_cross_section_2D(simulation_result=sim, _inspector=None)
 
     assert received["origin"] == pytest.approx(tuple(sim.nodes_by_time[0.0].mean(axis=0)))
-    assert received["normal"] == (0, 1, 0)
+    assert received["normal"] == (0.0, 1.0, 0.0)
 
 
-def test_inspect_plot_cross_section_2D_uses_explicit_origin(monkeypatch):
+@pytest.mark.parametrize("axis, normal", [("x", (1.0, 0.0, 0.0)), ("y", (0.0, 1.0, 0.0)), ("z", (0.0, 0.0, 1.0))])
+def test_inspect_plot_cross_section_2D_axis_and_position(monkeypatch, axis, normal):
     sim = _offset_simulation_result()
+    centroid = sim.nodes_by_time[0.0].mean(axis=0)
+    position = {"x": 3.25e5, "y": 5.65e6, "z": -500.0}[axis]
     received = {}
     monkeypatch.setattr(swc, "plot_cross_section_2D", lambda simulation_result, **kw: received.update(kw))
 
-    swc.inspect_simulation_result_plot_cross_section_2D(
-        simulation_result=sim, _inspector=None, origin=(3.25e5, 5.65e6, -500.0), normal=(1, 0, 0))
+    swc.inspect_simulation_result_plot_cross_section_2D(simulation_result=sim, _inspector=None,
+                                                        axis=axis, position=position)
 
-    assert received["origin"] == (3.25e5, 5.65e6, -500.0)
-    assert received["normal"] == (1, 0, 0)
+    expected_origin = list(centroid)
+    expected_origin["xyz".index(axis)] = position
+    assert received["normal"] == normal
+    assert received["origin"] == pytest.approx(tuple(expected_origin))
+
+
+def test_inspect_plot_cross_section_2D_rejects_position_outside_the_mesh(monkeypatch):
+    monkeypatch.setattr(swc, "plot_cross_section_2D", lambda simulation_result, **kw: None)
+    with pytest.raises(ValueError, match="along z it must be between -800 and -200"):
+        swc.inspect_simulation_result_plot_cross_section_2D(
+            simulation_result=_offset_simulation_result(), _inspector=None, axis="z", position=100.0)
+
+
+def test_saved_time_for_step_lists_the_saved_times():
+    with pytest.raises(ValueError, match=r"step 0: 0, step 1: 1"):
+        swc._saved_time_for_step(_offset_simulation_result(), 5)
+
+
+def test_line_and_time_series_inspectors_no_longer_expose_internal_settings():
+    import inspect as _inspect
+    assert "n_samples" not in _inspect.signature(swc.inspect_simulation_result_plot_variable_along_line).parameters
+    assert "decimals" not in _inspect.signature(swc.inspect_simulation_result_plot_variable_time_series).parameters
+
+
+def test_inspect_plot_variable_time_series_defaults_to_centroid(monkeypatch):
+    # An empty Point input arrives as None; it used to reach PyVista and fail
+    # with "cannot reshape array of size 1 into shape (3)".
+    sim = _offset_simulation_result()
+    received = {}
+    monkeypatch.setattr(swc, "plot_variable_time_series", lambda simulation_result, **kw: received.update(kw))
+
+    swc.inspect_simulation_result_plot_variable_time_series(simulation_result=sim, _inspector=None)
+
+    assert received["point"] == pytest.approx(tuple(sim.nodes_by_time[0.0].mean(axis=0)))
+
+
+def test_inspect_plot_variable_time_series_uses_explicit_point(monkeypatch):
+    sim = _offset_simulation_result()
+    received = {}
+    monkeypatch.setattr(swc, "plot_variable_time_series", lambda simulation_result, **kw: received.update(kw))
+
+    swc.inspect_simulation_result_plot_variable_time_series(
+        simulation_result=sim, _inspector=None, point=(3.25e5, 5.65e6, -500.0))
+
+    assert received["point"] == (3.25e5, 5.65e6, -500.0)
+
+
+def test_plot_variable_time_series_rejects_missing_point():
+    from core.simulation_components.simulation_visualization.simulation_visualization import (
+        plot_variable_time_series,
+    )
+    with pytest.raises(ValueError, match="three coordinates"):
+        plot_variable_time_series(_offset_simulation_result(), "T", point=None)
+
+
+def _cube_simulation_result():
+    """Tetrahedral cube mesh over [100, 900]^3 with three saved steps; T rises with depth."""
+    import pyvista as pv
+    grid = pv.ImageData(dimensions=(5, 5, 5), spacing=(200, 200, 200), origin=(100, 100, 100))
+    grid = grid.cast_to_unstructured_grid().triangulate()
+    nodes = np.asarray(grid.points)
+    sim = SimulationResults()
+    for t in (0.0, 10.0, 20.0):
+        sim.nodes_by_time[t] = nodes
+        sim.cells_by_time[t] = np.asarray(grid.cells)
+        sim.celltypes_by_time[t] = np.asarray(grid.celltypes)
+        sim.node_data_by_time[t] = {"T": 60.0 - nodes[:, 2] * 0.05 + t}
+    return sim
+
+
+def test_plot_variable_along_line_shows_gaps_outside_the_mesh(monkeypatch):
+    from core.simulation_components.simulation_visualization import simulation_visualization as sv
+    lines = []
+    monkeypatch.setattr(sv.plt, "show", lambda: lines.append(sv.plt.gca().lines[0].get_ydata()))
+
+    # Line runs from z=0 to z=1000, the mesh only covers z=100..900.
+    sv.plot_variable_along_line(_cube_simulation_result(), "T", 20.0, (500, 500, 0), (500, 500, 1000), n_samples=100)
+
+    values = np.asarray(lines[0], dtype=float)
+    assert np.isnan(values[0]) and np.isnan(values[-1])
+    inside = values[~np.isnan(values)]
+    assert inside.min() > 30.0  # no false zeros: T stays between 35 and 75 inside the mesh
+
+
+def test_plot_variable_along_line_rejects_line_outside_the_mesh(monkeypatch):
+    from core.simulation_components.simulation_visualization import simulation_visualization as sv
+    monkeypatch.setattr(sv.plt, "show", lambda: None)
+    with pytest.raises(RuntimeError, match="entirely outside the mesh"):
+        sv.plot_variable_along_line(_cube_simulation_result(), "T", 20.0, (5000, 0, 0), (6000, 0, 0))
+
+
+def test_inspect_plot_variable_along_line_defaults(monkeypatch):
+    # Empty inputs: last saved step and a vertical line through the mesh centre.
+    sim = _cube_simulation_result()
+    received = {}
+    monkeypatch.setattr(swc, "plot_variable_along_line", lambda simulation_result, **kw: received.update(kw))
+
+    swc.inspect_simulation_result_plot_variable_along_line(simulation_result=sim, _inspector=None)
+
+    assert received["time"] == 20.0
+    assert received["p0"] == pytest.approx((500.0, 500.0, 100.0))
+    assert received["p1"] == pytest.approx((500.0, 500.0, 900.0))
+
+
+def test_inspect_plot_variable_along_line_keeps_explicit_inputs(monkeypatch):
+    sim = _cube_simulation_result()
+    received = {}
+    monkeypatch.setattr(swc, "plot_variable_along_line", lambda simulation_result, **kw: received.update(kw))
+
+    swc.inspect_simulation_result_plot_variable_along_line(
+        simulation_result=sim, _inspector=None, time_step=0, p0=(0, 500, 500), p1=(1000, 500, 500))
+
+    assert received["time"] == 0.0
+    assert received["p0"] == (0, 500, 500)
+    assert received["p1"] == (1000, 500, 500)
+
+
+def test_inspect_plot_variable_along_line_runs_with_empty_inputs(monkeypatch):
+    from core.simulation_components.simulation_visualization import simulation_visualization as sv
+    monkeypatch.setattr(sv.plt, "show", lambda: sv.plt.close("all"))
+    swc.inspect_simulation_result_plot_variable_along_line(simulation_result=_cube_simulation_result(), _inspector=None)
+
+
+def test_plot_variable_time_series_rejects_point_outside_the_mesh(monkeypatch):
+    from core.simulation_components.simulation_visualization import simulation_visualization as sv
+    monkeypatch.setattr(sv.plt, "show", lambda: None)
+    with pytest.raises(ValueError, match="lies outside the mesh"):
+        sv.plot_variable_time_series(_cube_simulation_result(), "T", point=(5000, 500, 500))
+
+
+def test_plot_variable_time_series_title_rounds_the_point(monkeypatch):
+    from core.simulation_components.simulation_visualization import simulation_visualization as sv
+    titles = []
+    monkeypatch.setattr(sv.plt, "show", lambda: titles.append(sv.plt.gca().get_title()))
+
+    sv.plot_variable_time_series(_cube_simulation_result(), "T", point=(500.123456789, 500.0, 499.987654321))
+
+    assert "(500.123, 500, 499.988)" in titles[0]
+    sv.plt.close("all")
+
+
+def test_plot_variable_time_series_uses_whole_step_ticks(monkeypatch):
+    from core.simulation_components.simulation_visualization import simulation_visualization as sv
+    ticks = []
+    monkeypatch.setattr(sv.plt, "show", lambda: ticks.append(sv.plt.gca().get_xticks()))
+
+    sv.plot_variable_time_series(_cube_simulation_result(), "T", point=(500, 500, 500))
+
+    assert all(float(t).is_integer() for t in ticks[0])
+    sv.plt.close("all")
 
 
 def test_inspect_simulation_result_stdout_prints_each_stage(capsys):

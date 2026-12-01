@@ -14,13 +14,14 @@ import typing
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
+import numpy as np
 import pydantic
 from py_api_wbgeo import smartcontrols
 from py_api_wbgeo.nodesapi import wbgeo_component, wbgeo_type, wbgeo_inspector, InspectorHelper, \
     AnnotatedScriptType, BasicallyABufferedFile
 from py_api_wbgeo.smartcontrols import CtrlGroup, CtrlLabel, SmartInput, SmartInputFormData
 
-from core.object_components import MeshResults, StructuralModelResults, SimulationResults
+from core.object_components import MeshResults, StructuralModelResults, SimulationResults, SliceAxis, SliceAxisType
 from core.meshing_components.explicit.unstructured.mesh_data import LithoMappingMode, LithoMappingModeType, WellData
 from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import (
     SfepyHydrothermalProblemBuilder, SfepyCustomBuilder, SfepyProblem, RockUnitProperties, FluidProperties,
@@ -45,8 +46,9 @@ from core.simulation_components.simulation_visualization.simulation_visualizatio
     plot_variable_at_a_time, plot_cross_section_2D, plot_builder_materials,
     plot_variable_along_line, plot_variable_time_series,
 )
+from core import workbench_palette as palette
 
-AnnotatedPoint = typing.Annotated[Tuple[float, float, float], AnnotatedScriptType(identifier='wbgeo::mesh:point', name='Point', controlled='Tuple|X|Y|Z')]
+AnnotatedPoint = typing.Annotated[Tuple[float, float, float], AnnotatedScriptType(identifier='wbgeo::mesh:point', name='Point', controlled='Tuple|X|Y|Z', color=palette.PARAMETER)]
 
 # RemoteFile-controlled path (frontend handles it specially via the
 # identifier; in the backend it's a plain string) -- same pattern as
@@ -61,22 +63,22 @@ AnnotatedPoint = typing.Annotated[Tuple[float, float, float], AnnotatedScriptTyp
 # an export/download, where it does work), unlike RemoteFile, which
 # every existing file-input component in this codebase already relies on.
 CustomSfepyFileDataType = typing.Annotated[
-    str, AnnotatedScriptType(name='path', color='aqua', identifier='CustomSfepyFileDataType',
+    str, AnnotatedScriptType(name='path', color=palette.PARAMETER, identifier='CustomSfepyFileDataType',
                              controlled='RemoteFile|endswith=.py')]
 
 SimulationExportFormatType = typing.Annotated[
     SimulationExportFormat,
     AnnotatedScriptType(name='SimulationExportFormat', identifier='SimulationExportFormatType',
-                        controlled='Select|' + '|'.join(f.value for f in SimulationExportFormat)),
+                        controlled='Select|' + '|'.join(f.value for f in SimulationExportFormat), color=palette.PARAMETER),
 ]
 
 # GOLEM custom inputs use the same RemoteFile pattern, but select MOOSE .i files.
 CustomGolemFileDataType = typing.Annotated[
-    str, AnnotatedScriptType(name='path', color='aqua', identifier='CustomGolemFileDataType',
+    str, AnnotatedScriptType(name='path', color=palette.PARAMETER, identifier='CustomGolemFileDataType',
                              controlled='RemoteFile|endswith=.i')]
 
 
-@wbgeo_type(name='GOLEM Problem', color='#e07a5f', identifier='wbgeo::GolemProblem')
+@wbgeo_type(name='GOLEM Problem', color=palette.SIMULATION_BUILDER, identifier='wbgeo::GolemProblem')
 class GolemProblem(pydantic.BaseModel):
     """Workbench-visible envelope around one GOLEM problem definition.
 
@@ -137,7 +139,7 @@ class HydrothermalOptions_Root(pydantic.BaseModel):
     fault_zone_properties: RockUnitProperties = _DEFAULT_FAULT_ZONE_PROPERTIES
 
 
-@wbgeo_type(name='HydrothermalOptions', color='#e07a5f',
+@wbgeo_type(name='HydrothermalOptions', color=palette.PARAMETER,
             identifier='wbgeo::HydrothermalOptions')
 class HydrothermalOptions(pydantic.BaseModel):
     root: HydrothermalOptions_Root
@@ -197,7 +199,7 @@ class GolemHydrothermalOptions_Root(pydantic.BaseModel):
     fault_properties: GolemFaultProperties = _DEFAULT_GOLEM_FAULT_PROPERTIES
 
 
-@wbgeo_type(name='GolemHydrothermalOptions', color='#e07a5f',
+@wbgeo_type(name='GolemHydrothermalOptions', color=palette.PARAMETER,
             identifier='wbgeo::GolemHydrothermalOptions')
 class GolemHydrothermalOptions(pydantic.BaseModel):
     root: GolemHydrothermalOptions_Root
@@ -253,10 +255,10 @@ SmartGolemHydrothermalOptions = typing.Annotated[
                 "(from the options' Fault Zone Properties group) instead of "
                 "treating them as ordinary lithology.",
     title='Build SfePy Hydrothermal Problem',
-    color='#e07a5f',
-    border_color='#000000',
+    color=palette.SIMULATION_BUILDER,
+    border_color=palette.BORDER,
     group='Simulation',
-    positionInGroup=89,
+    positionInGroup=990,
     identifier='wbgeo::simulation_build_hydrothermal_problem',
     return_name='hydrothermal_problem',
     input_checks=[check_mesh_has_known_type, check_mesh_has_lithology_mapping],
@@ -363,10 +365,10 @@ def build_hydrothermal_problem(
                 "equations -- sfepy-run's own region resolution remains the "
                 "final authority at run time.",
     title='Build SfePy Custom Problem',
-    color='#e07a5f',
-    border_color='#000000',
+    color=palette.SIMULATION_BUILDER,
+    border_color=palette.BORDER,
     group='Simulation',
-    positionInGroup=88,
+    positionInGroup=980,
     identifier='wbgeo::simulation_build_custom_sfepy_problem',
     return_name='sfepy_problem',
     input_checks=[check_mesh_has_known_type, check_mesh_has_lithology_mapping, check_mesh_has_no_engineering_objects],
@@ -450,10 +452,10 @@ def build_custom_sfepy_problem(
                 'Hydrothermal problem, or a single sfepy-run invocation for a '
                 'Custom SfePy problem.',
     title='Run SfePy Simulation',
-    color='pink',
-    border_color='#000000',
+    color=palette.SIMULATION_RUN,
+    border_color=palette.BORDER,
     group='Simulation',
-    positionInGroup=80,
+    positionInGroup=890,
     identifier='wbgeo::simulation_run',
     return_name='simulation_result',
 )
@@ -476,10 +478,10 @@ def run_simulation(problem: SfepyProblem) -> SimulationResults:
                 "template for exported 2D fault blocks. This only prepares "
                 "the problem; Docker/GOLEM is started by Run GOLEM Simulation.",
     title='Build GOLEM Hydrothermal Problem',
-    color='#e07a5f',
-    border_color='#000000',
+    color=palette.SIMULATION_BUILDER,
+    border_color=palette.BORDER,
     group='Simulation',
-    positionInGroup=100,
+    positionInGroup=970,
     identifier='wbgeo::simulation_build_golem_hydrothermal_problem',
     return_name='golem_problem',
     input_checks=[check_mesh_has_known_type, check_mesh_has_lithology_mapping],
@@ -555,11 +557,11 @@ def build_golem_hydrothermal_problem(
                 "(or at layout_center), with refinement in metres around them and a "
                 "background mesh size that follows the model size. This only prepares the "
                 "problem; Docker/GOLEM is started by Run GOLEM Simulation.",
-    title='Build GOLEM Simple Reservoir',
-    color='#e07a5f',
-    border_color='#000000',
+    title='Build GOLEM Simple Reservoir Problem',
+    color=palette.SIMULATION_BUILDER,
+    border_color=palette.BORDER,
     group='Simulation',
-    positionInGroup=99,
+    positionInGroup=950,
     identifier='wbgeo::simulation_build_golem_simple_reservoir_problem',
     return_name='golem_problem',
 )
@@ -664,13 +666,13 @@ def build_golem_simple_reservoir_problem(
     :param layout_center: Centre of the fracture pair. Leave empty for the model centre.
     :param injection_point: Injection point. Leave empty for the centre of the first fracture.
     :param extraction_point: Extraction point. Leave empty for the centre of the second fracture.
-    :param wells: Well path(s), e.g. from Load Well. Leave empty for the default well at the
+    :param wells: Well path(s), e.g. from Load Wells. Leave empty for the default well at the
         second fracture.
     :return: GOLEM problem envelope for Run GOLEM Simulation.
     """
     if isinstance(wells, dict):
         raise ValueError("The simple reservoir takes a plain list of wells; hierarchical (keyed) "
-                         "well data from Load Well is not supported here.")
+                         "well data from Load Wells is not supported here.")
     return GolemProblem(simple_reservoir=GolemSimpleReservoirBuilder(
         geomodel_result=geomodel_result,
         mesh_size=mesh_size,
@@ -723,10 +725,10 @@ def build_golem_simple_reservoir_problem(
                 "instead of auto-generating one. The input must use "
                 "${GOLEM_MESH_FILE} in its FileMeshGenerator block.",
     title='Build GOLEM Custom Problem',
-    color='#e07a5f',
-    border_color='#000000',
+    color=palette.SIMULATION_BUILDER,
+    border_color=palette.BORDER,
     group='Simulation',
-    positionInGroup=98,
+    positionInGroup=960,
     identifier='wbgeo::simulation_build_custom_golem_problem',
     return_name='golem_problem',
     input_checks=[check_mesh_has_known_type],
@@ -772,10 +774,10 @@ def build_custom_golem_problem(
                 'The image/project paths and MPI process count are explicit because GOLEM '
                 'is external to the WBGeo Python environment.',
     title='Run GOLEM Simulation',
-    color='pink',
-    border_color='#000000',
+    color=palette.SIMULATION_RUN,
+    border_color=palette.BORDER,
     group='Simulation',
-    positionInGroup=90,
+    positionInGroup=880,
     identifier='wbgeo::simulation_run_golem',
     return_name='simulation_result',
 )
@@ -820,6 +822,8 @@ def run_golem_simulation(
     positionInGroup=0,
     identifier='wbgeo::export_simulation_results',
     return_name='file',
+    color=palette.SIMULATION_EXPORT,
+    border_color=palette.BORDER,
 )
 def export_simulation_results(
     simulation_result: SimulationResults,
@@ -878,41 +882,80 @@ def _saved_time_for_step(simulation_result: SimulationResults, time_step: int) -
     if not times:
         raise ValueError("Simulation has no saved time steps.")
     if not isinstance(time_step, int) or isinstance(time_step, bool) or not 0 <= time_step < len(times):
+        available = ", ".join(f"step {i}: {t:g}" for i, t in enumerate(times))
         raise ValueError(
             f"time_step must be an integer from 0 to {len(times) - 1} "
-            f"({len(times)} saved results); got {time_step!r}."
+            f"({len(times)} saved results); got {time_step!r}. "
+            f"Saved time steps (index: simulation time): {available}."
         )
     return times[time_step]
 
 
 @wbgeo_component(identifier='wbgeo::inspect_simulation_result_plot_variable_at_a_time',
                  title='Plot Variable (Time Step)',
-                 description='Plot a simulation variable at the selected zero-based saved time step. '
-                             'Defaults to the final saved step. The time_step input is an index, '
-                             'not physical simulation time.')
+                 description='Plot a simulation variable in 3D at the selected zero-based saved time step '
+                             '(default: the final saved step; the time_step input is an index, not '
+                             'physical simulation time). The model is cut open normal to the chosen axis '
+                             '(x, y or z) so the field inside is visible: the part beyond cut_position '
+                             '(empty = the middle of the mesh) is removed. Wells are drawn as black lines.')
 @wbgeo_inspector()
 def inspect_simulation_result_plot_variable_at_a_time(
     simulation_result: SimulationResults,
     var_name: Optional[str] = None,
     time_step: Optional[int] = None,
+    cut_open: bool = True,
+    cut_axis: SliceAxisType = SliceAxis.Y.value,
+    cut_position: Optional[float] = None,
 ):
+    """
+    :param var_name: Variable to plot, e.g. temperature or pore_pressure. Defaults to the temperature.
+    :param time_step: Zero-based index of the saved time step. Defaults to the last one.
+    :param cut_open: Cut the model open to show the field inside. Off shows the outer faces only.
+    :param cut_axis: The cut is normal to this axis. The default y removes the half facing the viewer.
+    :param cut_position: Coordinate of the cut along cut_axis in model units; the part with larger
+        coordinates is removed. Empty = the middle of the mesh.
+    """
     times = sorted(simulation_result.nodes_by_time)
     if not times:
         raise ValueError("Simulation has no saved time steps.")
     physical_time = times[-1] if time_step is None else _saved_time_for_step(simulation_result, time_step)
+    clip_normal = clip_origin = None
+    if cut_open:
+        clip_normal, clip_origin = _axis_plane(simulation_result.nodes_by_time[physical_time], cut_axis,
+                                               cut_position, "cut_position")
     plot_variable_at_a_time(
         simulation_result,
         var_name=var_name,
         time=physical_time,
         cmap="coolwarm", show_edges=False,
         off_screen=True, window_size=(800, 600), anti_aliasing=False,
+        clip_normal=clip_normal,
+        clip_origin=clip_origin,
     )
+
+
+def _axis_plane(nodes: np.ndarray, axis: SliceAxis, position: Optional[float],
+                position_name: str = "position") -> Tuple[Tuple[float, float, float], Tuple[float, float, float]]:
+    """Normal and origin of the plane normal to `axis` at `position` (default: the mesh centroid,
+    which keeps the plane inside the domain for any model extent)."""
+    dim = "xyz".index(SliceAxis(axis).value)
+    normal = tuple(1.0 if i == dim else 0.0 for i in range(3))
+    origin = [float(v) for v in nodes.mean(axis=0)]
+    if position is not None:
+        low, high = float(nodes[:, dim].min()), float(nodes[:, dim].max())
+        if not low <= position <= high:
+            raise ValueError(f"{position_name}={position:g} is outside the mesh: along {SliceAxis(axis).value} "
+                             f"it must be between {low:g} and {high:g}.")
+        origin[dim] = float(position)
+    return normal, tuple(origin)
 
 
 @wbgeo_component(identifier='wbgeo::inspect_simulation_result_plot_cross_section_2D',
                  title='Plot Cross Section 2D',
-                 description='Compare a variable between two zero-based saved time-step indices. '
-                             'Defaults to the first and last saved steps.')
+                 description='Compare a variable between two zero-based saved time-step indices '
+                             '(defaults: the first and last saved steps) on a section normal to the chosen '
+                             'axis (x, y or z). position is the coordinate along that axis in model units; '
+                             'empty = the middle of the mesh.')
 @wbgeo_inspector()
 def inspect_simulation_result_plot_cross_section_2D(
     simulation_result: SimulationResults,
@@ -920,16 +963,15 @@ def inspect_simulation_result_plot_cross_section_2D(
     var_name: Optional[str] = None,
     time_step1: Optional[int] = None,
     time_step2: Optional[int] = None,
-    origin: Optional[AnnotatedPoint] = None,
-    normal: AnnotatedPoint = (0, 1, 0),
+    axis: SliceAxisType = SliceAxis.Y.value,
+    position: Optional[float] = None,
 ):
     times = sorted(simulation_result.nodes_by_time)
     if not times:
         raise ValueError("Simulation has no saved time steps.")
-    # Default to the mesh centroid so the slicing plane intersects the domain
-    # for any model extent; a fixed default point misses models in real coordinates.
-    if origin is None:
-        origin = tuple(simulation_result.nodes_by_time[times[0]].mean(axis=0))
+    # Axis-aligned section like the structural 2D plots; plot_cross_section_2D itself also
+    # takes tilted planes (any origin/normal) for use in Python.
+    normal, origin = _axis_plane(simulation_result.nodes_by_time[times[0]], axis, position)
     physical_time_a = times[0] if time_step1 is None else _saved_time_for_step(simulation_result, time_step1)
     physical_time_b = times[-1] if time_step2 is None else _saved_time_for_step(simulation_result, time_step2)
     plot_cross_section_2D(
@@ -946,7 +988,8 @@ def inspect_simulation_result_plot_cross_section_2D(
     identifier='wbgeo::inspect_simulation_result_plot_variable_along_line',
     title='Plot Variable Along Line',
     description='Sample a result variable along a 3D line at a zero-based saved time step. '
-                'Line endpoints are model coordinates; defaults use the mesh bounding-box diagonal.',
+                'Line endpoints are model coordinates. Defaults: the last saved step and a '
+                'vertical line through the mesh centre, from the bottom to the top of the mesh.',
 )
 @wbgeo_inspector()
 def inspect_simulation_result_plot_variable_along_line(
@@ -956,17 +999,25 @@ def inspect_simulation_result_plot_variable_along_line(
     time_step: Optional[int] = None,
     p0: Optional[AnnotatedPoint] = None,
     p1: Optional[AnnotatedPoint] = None,
-    n_samples: int = 200,
 ):
-    physical_time = (None if time_step is None
+    times = sorted(simulation_result.nodes_by_time)
+    if not times:
+        raise ValueError("The simulation result has no saved time steps.")
+    physical_time = (times[-1] if time_step is None
                      else _saved_time_for_step(simulation_result, time_step))
+    # Default line: vertical through the mesh centre, like a virtual borehole.
+    nodes = simulation_result.nodes_by_time[physical_time]
+    centre = nodes.mean(axis=0)
+    if p0 is None:
+        p0 = (float(centre[0]), float(centre[1]), float(nodes[:, 2].min()))
+    if p1 is None:
+        p1 = (float(centre[0]), float(centre[1]), float(nodes[:, 2].max()))
     plot_variable_along_line(
         simulation_result,
         var_name=var_name,
         time=physical_time,
         p0=p0,
         p1=p1,
-        n_samples=n_samples,
     )
 
 
@@ -984,13 +1035,18 @@ def inspect_simulation_result_plot_variable_time_series(
     point: Optional[AnnotatedPoint] = None,
     time_step_start: Optional[int] = None,
     time_step_end: Optional[int] = None,
-    decimals: int = 3,
 ):
+    # Default to the mesh centroid (as the cross-section inspector does), so
+    # leaving the Point input empty samples inside the domain instead of
+    # failing on a missing point.
+    if point is None:
+        times = sorted(simulation_result.nodes_by_time)
+        if times:
+            point = tuple(float(v) for v in simulation_result.nodes_by_time[times[0]].mean(axis=0))
     plot_variable_time_series(
         simulation_result,
         var_name=var_name,
         point=point,
-        decimals=decimals,
         time_step_start=time_step_start,
         time_step_end=time_step_end,
     )
