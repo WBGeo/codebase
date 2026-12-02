@@ -100,6 +100,11 @@ from core.structural_modeling_components.structural_objects.structural_objects i
     StructuralFrame,
     StructuralGroup,
 )
+from core.structural_modeling_components.damage_zones import (
+    apply_damage_zones,
+    lithology_group_index,
+    zone_distance,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -211,6 +216,7 @@ def compute_structural_model_octree(
     domains = _point_domains(frame, centers)
     values = _evaluate_groups(frame, fields, centers, domains)
     lith, masks = _lithology_and_masks(frame, values, domains)
+    lith = _with_damage_zones(frame, lith, centers)
 
     frame.cells = cells
     for group_idx, group in enumerate(frame.structural_groups):
@@ -222,6 +228,8 @@ def compute_structural_model_octree(
 
     if extract_meshes and frame.fault_frame is not None:
         _extract_fault_masked_meshes(frame, fields, masks)
+    if extract_meshes and frame.damage_zones:
+        _extract_damage_zone_meshes(frame, fields, mesh_cells)
 
     return StructuralModelResults(structural_frame=copy.deepcopy(frame))
 
@@ -956,6 +964,116 @@ def _lithology_and_masks(
     return lith, masks
 
 
+def _with_damage_zones(frame: StructuralFrame, lith: IntArray, points: FloatArray) -> IntArray:
+    """
+    The lithology at ``points`` with the fault damage zones applied (see damage_zones.py).
+
+    Used wherever the stored lithology is decided (refinement, storage, cell
+    values), so the octree resolves the zone boundaries at max level. The
+    combined meshes and the fault-domain merging keep the formations' lithology.
+    """
+    if not frame.damage_zones:
+        return lith
+    return apply_damage_zones(frame, lith, points).astype(lith.dtype)
+
+
+def _extract_damage_zone_meshes(frame: StructuralFrame, fields: GroupFields, cells: OctreeCells) -> None:
+    """
+    The boundary surfaces of every damage zone, as its MASKED and EXTENDED_MASKED meshes.
+
+    The octree counterpart of ``general.extract_damage_zone_meshes``: the distance
+    to the zone's fault is dual-contoured at the margin on the max-level cells of
+    the extent and the padding shell. A triangle is kept if all 3 of its vertices
+    pass, as for the faults' masked meshes:
+
+    - MASKED: inside the extent, in a group the fault cuts (the lithology of the
+      formations at the vertex), and owned by the zone;
+    - EXTENDED_MASKED: within ``general._EXTENDED_MASKED_OVERSHOOT_CELLS`` finest
+      cells of a cell below the base of the youngest group the fault does not cut
+      (:func:`_near_cells_where`), and owned by the zone.
+
+    A vertex is owned by the zone unless it lies inside another zone whose fault
+    is nearer. Where zones overlap, the surface of equal distance between them is
+    added to the zone that comes first.
+    """
+    from core.structural_modeling_components.general import _EXTENDED_MASKED_OVERSHOOT_CELLS
+
+    grid = frame.grid
+    zones = frame.damage_zones
+    pad = 2.0 * float(np.max(grid.finest_spacing))
+    dc_cells = contour_cells(grid, cells)
+    padded_ijk = np.concatenate([dc_cells.ijk.astype(np.int64), padding_shell(grid, _FIT_PADDING_CELLS)])
+    inside = np.arange(len(padded_ijk)) < len(dc_cells)
+    groups = np.zeros(len(padded_ijk), dtype=np.int64)
+
+    def distance(zone, points: FloatArray) -> FloatArray:
+        return zone_distance(frame, zone, points, pad)
+
+    def cut(zone, points: FloatArray) -> BoolArray:
+        """In a group the zone's fault cuts (the formations' lithology at the points)."""
+        domains = _point_domains(frame, points)
+        lith, _ = _lithology_and_masks(frame, _evaluate_groups(frame, fields, points, domains), domains)
+        return lithology_group_index(frame, lith) >= frame.fault_activity[zone.fault_name]
+
+    def in_zone(zone, points: FloatArray) -> BoolArray:
+        return (distance(zone, points) <= zone.margin) & cut(zone, points)
+
+    def owned(k: int, points: FloatArray) -> BoolArray:
+        d_k = distance(zones[k], points)
+        keep = np.ones(points.shape[0], dtype=bool)
+        for j, other in enumerate(zones):
+            if j != k:
+                keep &= ~(in_zone(other, points) & (distance(other, points) < d_k))
+        return keep
+
+    def below_uncut(zone, points: FloatArray) -> BoolArray:
+        youngest_uncut = frame.fault_activity[zone.fault_name] - 1
+        if youngest_uncut < 0:
+            return np.ones(points.shape[0], dtype=bool)
+        return _near_cells_where(frame, points,
+                                 lambda p: _below_younger_groups(frame, fields, youngest_uncut + 1, p),
+                                 _EXTENDED_MASKED_OVERSHOOT_CELLS)
+
+    def kept(mesh, keep_vertex: BoolArray) -> Tuple[FloatArray, npt.NDArray[np.int32]]:
+        vertices, faces, _ = select_faces(mesh.vertices, mesh.faces, keep_vertex[mesh.faces].all(axis=1))
+        return vertices, faces.astype(np.int32)
+
+    def combined(pieces: List[Tuple[FloatArray, npt.NDArray[np.int32]]]) -> Tuple[FloatArray, npt.NDArray[np.int32]]:
+        pieces = [(v, f) for v, f in pieces if f.shape[0]]
+        if not pieces:
+            return np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.int32)
+        offsets = np.cumsum([0] + [v.shape[0] for v, _ in pieces[:-1]])
+        return (np.concatenate([v for v, _ in pieces]),
+                np.concatenate([f + off for (_, f), off in zip(pieces, offsets)]).astype(np.int32))
+
+    for k, zone in enumerate(zones):
+        sheets = dual_contour(grid, padded_ijk, groups, lambda p, _g, z=zone: distance(z, p), [zone.margin],
+                              padding=_FIT_PADDING_CELLS)[0]
+        masked, extended = [], []
+        if sheets.faces.shape[0]:
+            in_extent = restrict_to_kept_cells(sheets, inside)
+            if in_extent.faces.shape[0]:
+                masked.append(kept(in_extent, cut(zone, in_extent.vertices) & owned(k, in_extent.vertices)))
+            extended.append(kept(sheets, below_uncut(zone, sheets.vertices) & owned(k, sheets.vertices)))
+        for j in range(k + 1, len(zones)):
+            other = zones[j]
+            dividing = dual_contour(grid, padded_ijk, groups,
+                                    lambda p, _g, a=zone, b=other: distance(a, p) - distance(b, p), [0.0],
+                                    padding=_FIT_PADDING_CELLS)[0]
+            if not dividing.faces.shape[0]:
+                continue
+            in_extent = restrict_to_kept_cells(dividing, inside)
+            if in_extent.faces.shape[0]:
+                masked.append(kept(in_extent, in_zone(zone, in_extent.vertices)
+                                   & in_zone(other, in_extent.vertices)))
+            near_both = ((distance(zone, dividing.vertices) <= zone.margin)
+                         & (distance(other, dividing.vertices) <= other.margin)
+                         & below_uncut(zone, dividing.vertices) & below_uncut(other, dividing.vertices))
+            extended.append(kept(dividing, near_both))
+        zone.set_mesh(GeoMeshType.MASKED, *combined(masked))
+        zone.set_mesh(GeoMeshType.EXTENDED_MASKED, *combined(extended))
+
+
 def _refine_for_surfaces(frame: StructuralFrame, fields: GroupFields) -> OctreeCells:
     """
     Refine until every group's surfaces and the lithology are at max level.
@@ -1044,7 +1162,7 @@ def _surface_labels(
     """
     values = _evaluate_groups(frame, fields, points, domains)
     lith, _ = _lithology_and_masks(frame, values, domains)
-    columns = [lith]
+    columns = [_with_damage_zones(frame, lith, points)]
     for group_idx, group in enumerate(frame.structural_groups):
         svals = sorted(e.get_scalar_value() for e in group.structural_elements if e.get_scalar_value() is not None)
         columns.append(np.searchsorted(np.asarray(svals, dtype=np.float64), values[group_idx], side="right"))
@@ -1057,4 +1175,4 @@ def _storage_labels(
     """Labels the stored result must resolve: the lithology id and every group's age mask."""
     values = _evaluate_groups(frame, fields, points, domains)
     lith, masks = _lithology_and_masks(frame, values, domains)
-    return np.column_stack([lith, masks.T.astype(np.int64)])
+    return np.column_stack([_with_damage_zones(frame, lith, points), masks.T.astype(np.int64)])

@@ -259,16 +259,12 @@ def pre_check_damage_zones(elements: InputData_StructuralElements,
                            options: SmartStructuralFrameInputOptions = None) -> None:
   """
   Pre-check: the fault damage zones in the options are valid for this model: a
-  margin of at least 0 for faults of the connected fault model, and a model on a
-  RegularGrid (damage zones on an OctreeGrid follow later).
+  finite margin of at least 0, for faults of the connected fault model.
   """
   margins = {name: margin for name, margin in (options.root.damage_zones.items()
                                                if options and options.root else {}.items()) if margin}
   if not margins or fault_model is None:
     return
-  if isinstance(grid, grid_classes.OctreeGrid):
-    raise ValueError("Fault damage zones are not available on an Octree Grid yet. Use a Regular Grid, or set "
-                     "the damage zone margins to 0.")
   _build_frame_with_options(elements, grid, fault_model, options)  # raises for an invalid margin
 
 

@@ -1107,11 +1107,6 @@ def compute_structural_model(
     """
     if isinstance(frame.grid, OctreeGrid):
         # Separate octree path; the regular-grid pipeline below stays as it is.
-        if frame.damage_zones:
-            raise NotImplementedError(
-                "Fault damage zones are not available on an OctreeGrid yet. Compute the structural model "
-                "on a RegularGrid, or remove the damage zones."
-            )
         logger.info("Validating interpolation inputs ...")
         validate_interpolation_inputs(frame=frame, fault_frame=frame.fault_frame)
         return compute_structural_model_octree(frame, extract_meshes=extract_meshes)

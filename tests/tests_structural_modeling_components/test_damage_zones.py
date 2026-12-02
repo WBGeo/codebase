@@ -19,7 +19,8 @@ import core.structural_modeling_components.general as general
 import core.structural_modeling_components.general_faults as general_faults
 from core.object_components import InputData_FaultElements, InputData_StructuralElements
 from core.structural_modeling_components.damage_zones import lithology_group_index
-from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid
+from core.structural_modeling_components.structural_objects.grids.grid_classes import (
+    OctreeGrid, RegularGrid, to_regular)
 
 # Asymmetric resolution to catch axis-order bugs; cell centres at x = 0.025 + 0.05 k.
 GRID = dict(extent=(0.0, 1.0, 0.0, 1.0, 0.0, 1.0), resolution=(20, 6, 15))
@@ -58,8 +59,8 @@ def _layers(groups: dict[str, tuple[tuple[str, float], ...]]) -> InputData_Struc
         surface_points=pd.DataFrame(sp), orientations=pd.DataFrame(ori))
 
 
-def _frame(groups, faults: dict[str, tuple]):
-    grid = RegularGrid(**GRID)
+def _frame(groups, faults: dict[str, tuple], grid=None):
+    grid = RegularGrid(**GRID) if grid is None else grid
     sp, ori = [], []
     for name, (point, normal) in faults.items():
         s, o = _plane_fault(name, point, normal)
@@ -189,11 +190,6 @@ def test_no_damage_zones_leaves_the_model_unchanged():
     assert np.array_equal(_compute(frame).lith_block, plain.lith_block)
 
 
-def test_octree_models_refuse_damage_zones_for_now(small_model2_octree):
-    frame = small_model2_octree.structural_frame.model_copy(deep=True)
-    frame.set_fault_damage_zone(frame.fault_frame.fault_elements[0].name, 50)
-    with pytest.raises(NotImplementedError, match="OctreeGrid"):
-        general.compute_structural_model(frame, verbose=False)
 
 
 # -----------------------------------------------------------------------------
@@ -335,3 +331,88 @@ def test_implicit_mesh_has_a_block_for_the_zone_and_the_mesh_plot_labels_it(zone
     block_ids = sorted({int(i) for arr in mesh.cell_data["block_id"] for i in np.unique(arr)})
     assert block_ids == [0, 1, 2, 3]
     plot_mesh_3d(mesh, zone_model, show_plotter=False).close()
+
+
+# -----------------------------------------------------------------------------
+# Octree grid
+# -----------------------------------------------------------------------------
+# Finest cells as GRID (20 x 8 x 16 here): cell centres at x = 0.025 + 0.05 k.
+OCTREE = dict(extent=(0.0, 1.0, 0.0, 1.0, 0.0, 1.0), base_resolution=(5, 2, 4), max_level=2)
+
+
+def _octree_frame(groups, faults):
+    return _frame(groups, faults, grid=OctreeGrid(**OCTREE))
+
+
+def _on_finest(frame, values):
+    """Per-cell octree values on the finest cells, shape finest_resolution."""
+    return to_regular(frame.grid, frame.cells, values)
+
+
+def _finest_distance(frame, point, normal):
+    return _distance_to_plane(frame.grid.equivalent_regular_grid(), point, normal)
+
+
+def test_octree_zone_cells_are_the_cells_within_the_margin():
+    frame = _octree_frame(ONE_GROUP, {"F": VERTICAL})
+    frame.set_fault_damage_zone("F", 0.1)
+    result = _compute(frame)
+
+    zone = result.get_damage_zone("F")
+    assert zone.id == 3
+    in_zone = _on_finest(result, result.lith_block) == zone.id
+    # Exact on the finest cells, although the stored cells are of different sizes.
+    assert np.array_equal(in_zone, _finest_distance(result, *VERTICAL) < 0.1)
+    assert len(np.unique(result.cells.level)) > 1
+
+
+def test_octree_zone_reaches_the_unconformity_on_both_sides():
+    frame = _octree_frame(TWO_GROUPS, {"F": VERTICAL})
+    frame.set_fault_activity_by_group("F", "Old")
+    frame.set_fault_damage_zone("F", 0.1)
+    result = _compute(frame)
+
+    zone_id = result.get_damage_zone("F").id
+    lith = _on_finest(result, result.lith_block)
+    near = _finest_distance(result, *VERTICAL) < 0.1
+    young_ids = [e.id for e in result["Young"].structural_elements]
+    assert np.array_equal(lith == zone_id, near & ~np.isin(lith, young_ids))
+    xs = result.grid.equivalent_regular_grid().gridx
+    columns = [i for i in range(lith.shape[0]) if near[i, 0, 0]]
+    assert (xs[columns] < 0.5).any() and (xs[columns] > 0.5).any()
+    for i in columns:
+        for j in range(lith.shape[1]):
+            top = np.flatnonzero(lith[i, j] == zone_id).max()
+            assert np.all(lith[i, j, :top + 1] == zone_id) and lith[i, j, top + 1] in young_ids
+
+
+def test_octree_overlapping_zones_go_to_the_nearest_fault():
+    faults = {"F1": ((0.35, 0.5, 0.5), (1.0, 0.0, 0.0)), "F2": ((0.65, 0.5, 0.5), (1.0, 0.0, 0.0))}
+    frame = _octree_frame(ONE_GROUP, faults)
+    frame.set_fault_damage_zone("F1", 0.2)
+    frame.set_fault_damage_zone("F2", 0.2)
+    result = _compute(frame)
+
+    lith = _on_finest(result, result.lith_block)
+    d1, d2 = _finest_distance(result, *faults["F1"]), _finest_distance(result, *faults["F2"])
+    assert np.array_equal(lith == result.get_damage_zone("F1").id, (d1 < 0.2) & (d1 < d2))
+    assert np.array_equal(lith == result.get_damage_zone("F2").id, (d2 < 0.2) & (d2 < d1))
+    m1 = _mesh(result.get_damage_zone("F1"), "masked")
+    assert not (np.abs(m1[:, 0] - 0.55) < 0.02).any()  # F1's inner sheet lies in F2's zone
+
+
+def test_octree_boundary_surfaces():
+    frame = _octree_frame(TWO_GROUPS, {"F": VERTICAL})
+    frame.set_fault_activity_by_group("F", "Old")
+    frame.set_fault_damage_zone("F", 0.1)
+    zone = _compute(frame).get_damage_zone("F")
+    z_unc = TWO_GROUPS["Young"][0][1]
+
+    masked = _mesh(zone, "masked")
+    np.testing.assert_allclose(np.abs(masked[:, 0] - 0.5), 0.1, atol=0.01)
+    for side in (masked[:, 0] < 0.5, masked[:, 0] > 0.5):
+        assert side.any() and z_unc - 2 * DZ <= masked[side, 2].max() <= z_unc + DZ
+    extended = _mesh(zone, "extended_masked")
+    np.testing.assert_allclose(np.abs(extended[:, 0] - 0.5), 0.1, atol=0.01)
+    assert extended[:, 1].min() < 0 and extended[:, 1].max() > 1
+    assert z_unc < extended[:, 2].max() <= z_unc + 3 * DZ

@@ -102,12 +102,8 @@ def test_options_give_the_frame_its_damage_zones(fault_model):
 
 def test_pre_check_damage_zones(fault_model):
     from core.structural_modeling_components.structural_workbench_components import pre_check_damage_zones
-    from core.structural_modeling_components.structural_objects.grids.grid_classes import OctreeGrid
     pre_check_damage_zones(_elements(8), _grid(), fault_model, _zone_options(25.0))  # must not raise
     pre_check_damage_zones(_elements(8), _grid(), fault_model, _zone_options(0))
     pre_check_damage_zones(_elements(8), _grid(), None, _zone_options(25.0))  # no fault model: nothing to check
     with pytest.raises(ValueError, match="margin"):
         pre_check_damage_zones(_elements(8), _grid(), fault_model, _zone_options(-5.0))
-    octree = OctreeGrid(extent=(0, 1000, 0, 800, 0, 600), base_resolution=(2, 2, 2), max_level=2)
-    with pytest.raises(ValueError, match="Octree Grid"):
-        pre_check_damage_zones(_elements(8), octree, fault_model, _zone_options(25.0))
