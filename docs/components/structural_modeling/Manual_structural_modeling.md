@@ -406,7 +406,7 @@ plot_fault_model_2D(fault_model_result.fault_frame, axis="y", index=15)
 - **Fault surface meshes** — `masked`, `unmasked`, `extended` and `extended_masked` meshes for each fault element. The fault's `extended_masked` mesh is cut at the base of all groups younger than the youngest group the fault offsets, and reaches about one grid cell beyond it.
 - **All intermediate results** — scalar values per element, age masks per group, and the fault domain map are stored on the structural frame within the result object and can be accessed programmatically for further analysis or visualisation.
 
-The `StructuralModelResults` object is the direct input to the meshing components. The meshing components currently need a structural model computed on a Regular Grid and refuse a model computed on an Octree Grid (see the [meshing manual](../meshing/Manual_meshing.md)).
+The `StructuralModelResults` object is the direct input to the meshing components. A model computed on an Octree Grid can be meshed with the unstructured explicit mesh and the octree-informed structured mesh; the implicit and the structured explicit mesh need a Regular Grid (see the [meshing manual](../meshing/Manual_meshing.md)).
 
 ### Save, load and export
 
