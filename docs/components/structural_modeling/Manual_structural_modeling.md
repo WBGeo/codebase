@@ -63,7 +63,7 @@ from core.structural_modeling_components.structural_objects.grids.grid_classes i
 grid = OctreeGrid(extent=(0, 2500, 0, 1000, 0, 1000), base_resolution=(10, 4, 4), max_level=4)
 ```
 
-The rest of the workflow is the same as with a Regular Grid.
+The rest of the workflow is the same as with a Regular Grid. For meshing, use the unstructured explicit mesh or the octree-informed structured mesh (see the [meshing manual](../meshing/Manual_meshing.md)). Section 5 of the model 1 and model 2 example scripts runs the whole workflow on an Octree Grid, from the structural model to the simulation.
 
 ### 2. Load input data
 

@@ -144,7 +144,8 @@ The component accepts the following parameters:
     `options`) instead of treating them as ordinary lithology. Has no
     effect if the structural model has no faults. Default `False`.
 -   **`fault_zone_n_voxels`** *(optional)*: Width of the fault damage
-    zone, in structural-grid voxels. Default `1`.
+    zone, in structural-grid cells (the finest cells on an Octree Grid).
+    Default `1`.
 -   **`p_top`**, **`p_bottom`** *(optional)*: Pressure boundary values
     at the model top/bottom, in Pa. Default `p_top=0.0`, `p_bottom=1e6`.
 -   **`t_top`**, **`t_bottom`** *(optional)*: Temperature boundary
@@ -169,8 +170,8 @@ The component accepts the following parameters:
 
 In the codebase, the mesh and structural model are provided through two
 additional parameters:
--   **`mesh_results`**: The mesh to solve on (implicit, structured, or
-    unstructured).
+-   **`mesh_results`**: The mesh to solve on (implicit, structured,
+    unstructured, or octree-informed structured).
 -   **`geomodel_result`**: The structural model.
 
 Example call in the codebase:
@@ -241,7 +242,8 @@ the structural model used to generate that mesh.
 The component accepts the following parameters:
 -   **`input_file`**: Path to a complete SfePy input file (`.py`).
 -   **`fault_zone_n_voxels`** *(optional)*: If set, gives cells within
-    this many structural-grid voxels of any active fault's trace their
+    this many structural-grid cells (finest cells on an Octree Grid) of
+    any active fault's surface their
     own region id --- the same damage-zone cell selection
     `Build SfePy Hydrothermal Problem` uses, referenceable from the custom
     file as `cells of group N`.
@@ -314,8 +316,8 @@ Important inputs and controls in Workbench include:
 
 In the codebase, the mesh and structural model are provided through two
 additional parameters:
--   **`mesh_results`**: Mesh used by GOLEM (implicit, structured, or
-    unstructured).
+-   **`mesh_results`**: Mesh used by GOLEM (implicit, structured,
+    unstructured, or octree-informed structured).
 -   **`geomodel_result`**: Structural model.
 In the codebase, the properties configured through **`options`** in the
 Workbench are provided through three separate parameters:
