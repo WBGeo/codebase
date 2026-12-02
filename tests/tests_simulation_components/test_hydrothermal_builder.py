@@ -20,7 +20,6 @@ from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder im
     check_custom_sfepy_regions,
     check_mesh_has_no_engineering_objects,
     lithology_to_group_idx,
-    compute_fault_zone_cell_mask,
 )
 
 
@@ -163,21 +162,6 @@ def test_check_custom_sfepy_regions_does_not_raise_for_unused_group(model1_impli
     check_custom_sfepy_regions(text, model1_implicit_mesh)  # must not raise
 
 
-def test_check_custom_sfepy_regions_accepts_extra_valid_group(model1_implicit_mesh):
-    # e.g. SfepyCustomBuilder.fault_group_id -- an id injected at run time,
-    # never present in mesh_results.cell_data at all.
-    injected_group = len(model1_implicit_mesh.elements)
-    text = f"'Omega_fault': 'cells of group {injected_group}',"
-    check_custom_sfepy_regions(text, model1_implicit_mesh, extra_valid_groups={injected_group})  # must not raise
-
-
-def test_check_custom_sfepy_regions_still_rejects_unknown_group_with_extra_valid_groups(model1_implicit_mesh):
-    injected_group = len(model1_implicit_mesh.elements)
-    text = "'Omega99': 'cells of group 99',"
-    with pytest.raises(ValueError, match="do not exist"):
-        check_custom_sfepy_regions(text, model1_implicit_mesh, extra_valid_groups={injected_group})
-
-
 # -----------------------------------------------------------------------------
 # check_mesh_has_no_engineering_objects (pre-check)
 # -----------------------------------------------------------------------------
@@ -216,8 +200,7 @@ def test_builder_construction_basic(model1_implicit_mesh, model1_structural_resu
     assert builder.mesh_type == MeshType.IMPLICIT
     assert set(builder.rock_properties.keys()) == {"basement", "rock1", "rock2"}
     assert set(builder.mat_id_to_lithology.values()) == {0, 1, 2}
-    assert builder.fault_zone_cell_mask is None
-    assert builder.fault_group_id is None
+    assert builder.has_damage_zones is False
     assert builder.end_time is not None and builder.end_time > 0
     assert builder.fluid == FluidProperties()
 
@@ -362,7 +345,7 @@ def test_heat_input_file_initial_temperature(
 # compute_cell_materials
 # -----------------------------------------------------------------------------
 
-def test_compute_cell_materials_without_fault_zone_only_uses_lithology_names(
+def test_compute_cell_materials_only_uses_lithology_names(
     model1_implicit_mesh, model1_structural_result
 ):
     builder = SfepyHydrothermalProblemBuilder(
@@ -458,115 +441,6 @@ _FAULT_ZONE_PROPS = RockUnitProperties(
 )
 
 
-def test_fault_zone_detected_on_faulted_model(model2_implicit_mesh, model2_faulted_structural_result):
-    builder = SfepyHydrothermalProblemBuilder(
-        mesh_results=model2_implicit_mesh, geomodel_result=model2_faulted_structural_result,
-        fault_zone_properties=_FAULT_ZONE_PROPS, fault_zone_n_voxels=1,
-        linear_solver="iterative",
-    )
-    assert builder.fault_zone_cell_mask is not None
-    assert builder.fault_zone_cell_mask.any()
-    assert builder.fault_group_id == len(model2_implicit_mesh.elements)
-
-
-def test_standalone_fault_zone_functions_match_builder(model2_implicit_mesh, model2_faulted_structural_result):
-    """The refactor extracting lithology_to_group_idx/compute_fault_zone_cell_mask
-    out of SfepyHydrothermalProblemBuilder must not change what they compute."""
-    builder = SfepyHydrothermalProblemBuilder(
-        mesh_results=model2_implicit_mesh, geomodel_result=model2_faulted_structural_result,
-        fault_zone_properties=_FAULT_ZONE_PROPS, fault_zone_n_voxels=1,
-        linear_solver="iterative",
-    )
-    assert lithology_to_group_idx(model2_faulted_structural_result) == builder._lithology_to_group_idx()
-
-    mask = compute_fault_zone_cell_mask(model2_implicit_mesh, model2_faulted_structural_result, 1)
-    assert mask is not None
-    assert int(mask.sum()) == int(builder.fault_zone_cell_mask.sum()) == 764  # pinned regression number
-
-
-def test_fault_zone_none_on_fault_free_model(model1_implicit_mesh, model1_structural_result):
-    builder = SfepyHydrothermalProblemBuilder(
-        mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result,
-        fault_zone_properties=_FAULT_ZONE_PROPS,
-        linear_solver="iterative",
-    )
-    assert builder.fault_zone_cell_mask is None
-    assert builder.fault_group_id is None
-
-
-def test_fault_zone_respects_restricted_fault_activity(
-    model2_faulted_structural_result, model2_implicit_mesh,
-    model2_faulted_structural_result_restricted_activity, model2_implicit_mesh_restricted_activity,
-):
-    """
-    A fault restricted (via set_fault_activity_by_group, called before
-    compute_structural_model) to only affect its older stratigraphic group
-    must exclude the younger group's cells from the fault zone -- this was a
-    real bug in an earlier version (raw get_domain_mask() ignored
-    fault_activity entirely). Cross-checks the two known-good cell counts at
-    this exact fixture resolution (30x15x15): 764 fully-active, 596 restricted.
-    """
-    full_builder = SfepyHydrothermalProblemBuilder(
-        mesh_results=model2_implicit_mesh, geomodel_result=model2_faulted_structural_result,
-        fault_zone_properties=_FAULT_ZONE_PROPS, fault_zone_n_voxels=1,
-        linear_solver="iterative",
-    )
-    full_count = int(full_builder.fault_zone_cell_mask.sum())
-    assert full_count == 764
-
-    restricted_builder = SfepyHydrothermalProblemBuilder(
-        mesh_results=model2_implicit_mesh_restricted_activity,
-        geomodel_result=model2_faulted_structural_result_restricted_activity,
-        fault_zone_properties=_FAULT_ZONE_PROPS, fault_zone_n_voxels=1,
-        linear_solver="iterative",
-    )
-    restricted_count = int(restricted_builder.fault_zone_cell_mask.sum())
-    assert restricted_count == 596
-    assert restricted_count < full_count
-
-
-def test_compute_cell_materials_labels_fault_zone_cells(model2_implicit_mesh, model2_faulted_structural_result):
-    builder = SfepyHydrothermalProblemBuilder(
-        mesh_results=model2_implicit_mesh, geomodel_result=model2_faulted_structural_result,
-        fault_zone_properties=_FAULT_ZONE_PROPS, fault_zone_n_voxels=1,
-        linear_solver="iterative",
-    )
-    materials = builder.compute_cell_materials()
-    assert "fault_zone" in set(np.unique(materials).tolist())
-
-
-def test_fault_zone_region_lines_include_omega_fault(model2_implicit_mesh, model2_faulted_structural_result, tmp_path):
-    builder = SfepyHydrothermalProblemBuilder(
-        mesh_results=model2_implicit_mesh, geomodel_result=model2_faulted_structural_result,
-        fault_zone_properties=_FAULT_ZONE_PROPS, fault_zone_n_voxels=1, include_flow=False,
-        linear_solver="iterative",
-    )
-    out_path = str(tmp_path / "heat.py")
-    builder.build_heat_input_file(out_path)
-    content = open(out_path).read()
-    compile(content, out_path, "exec")
-    assert "Omega_fault" in content
-    assert f"cells of group {builder.fault_group_id}" in content
-
-
-def test_fault_zone_pressure_input_file_includes_fault_material(
-    model2_implicit_mesh, model2_faulted_structural_result, tmp_path
-):
-    """include_flow=True + a fault zone -> build_pressure_input_file must add
-    a separate 'm_fault'/Omega_fault diffusion term, not just the heat file."""
-    builder = SfepyHydrothermalProblemBuilder(
-        mesh_results=model2_implicit_mesh, geomodel_result=model2_faulted_structural_result,
-        fault_zone_properties=_FAULT_ZONE_PROPS, fault_zone_n_voxels=1, include_flow=True,
-        linear_solver="iterative",
-    )
-    out_path = str(tmp_path / "pressure.py")
-    builder.build_pressure_input_file(out_path)
-    content = open(out_path).read()
-    compile(content, out_path, "exec")
-    assert "m_fault" in content
-    assert "dw_diffusion.i.Omega_fault(m_fault.perm_over_mu, q, p)" in content
-
-
 def test_petsc_solver_fails_early_when_petsc4py_missing(
     monkeypatch, model1_implicit_mesh, model1_structural_result,
 ):
@@ -598,3 +472,50 @@ def test_petsc_missing_dependency_fails_early(monkeypatch, model1_implicit_mesh,
             mesh_results=model1_implicit_mesh,
             geomodel_result=model1_structural_result,
         )
+
+
+# -----------------------------------------------------------------------------
+# Fault damage zones: rock units of their own; faults without one are not considered
+# -----------------------------------------------------------------------------
+def test_damage_zone_is_a_rock_unit_with_its_own_region_and_properties(
+    model2_zone_structural_result, model2_zone_implicit_mesh
+):
+    zone = model2_zone_structural_result.structural_frame.get_damage_zone("fault")
+    props = RockUnitProperties(name=zone.name, permeability=1e-19, porosity=0.02)
+    builder = SfepyHydrothermalProblemBuilder(
+        mesh_results=model2_zone_implicit_mesh, geomodel_result=model2_zone_structural_result,
+        rock_properties={zone.name: props}, linear_solver="iterative",
+    )
+    assert builder.has_damage_zones
+    assert zone.name in dict(builder.rock_units).values()
+    assert builder.rock_properties[zone.name].permeability == 1e-19
+    zone_mat_ids = [m for m, lith in builder.mat_id_to_lithology.items() if lith == zone.id]
+    assert len(zone_mat_ids) == 1
+    assert f"    'Omega{zone_mat_ids[0]}': 'cells of group {zone_mat_ids[0]}'," in builder._region_lines()
+    assert zone.name in set(builder.compute_cell_materials().tolist())
+    assert not any("fault" in line and "Omega_fault" in line for line in builder._region_lines())
+
+
+def test_damage_zones_get_the_robust_pressure_solver(model2_zone_structural_result, model2_zone_implicit_mesh,
+                                                     model2_implicit_mesh, model2_faulted_structural_result):
+    with_zone = SfepyHydrothermalProblemBuilder(
+        mesh_results=model2_zone_implicit_mesh, geomodel_result=model2_zone_structural_result,
+        linear_solver="iterative")
+    without = SfepyHydrothermalProblemBuilder(
+        mesh_results=model2_implicit_mesh, geomodel_result=model2_faulted_structural_result,
+        linear_solver="iterative")
+    with_zone.linear_solver = without.linear_solver = "petsc"  # the solver text only, no petsc4py needed
+    assert "gamg" in with_zone._solver_blocks("pressure")[1]
+    assert "gamg" not in without._solver_blocks("pressure")[1]
+
+
+def test_faults_without_a_damage_zone_are_named_as_not_considered(
+    model2_implicit_mesh, model2_faulted_structural_result, model2_zone_structural_result, caplog
+):
+    from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import faults_without_damage_zones
+    assert faults_without_damage_zones(model2_faulted_structural_result) == ["fault"]
+    assert faults_without_damage_zones(model2_zone_structural_result) == []
+    with caplog.at_level("WARNING"):
+        SfepyHydrothermalProblemBuilder(mesh_results=model2_implicit_mesh,
+                                        geomodel_result=model2_faulted_structural_result, linear_solver="iterative")
+    assert "fault" in caplog.text and "NOT considered" in caplog.text

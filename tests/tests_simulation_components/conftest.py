@@ -33,7 +33,8 @@ def model1_implicit_mesh(model1_structural_result):
     return create_implicit_structured_mesh(geomodel_result=model1_structural_result)
 
 
-def _build_model2_structural_result(*, restrict_fault_to_older_group: bool = False):
+def _build_model2_structural_result(*, restrict_fault_to_older_group: bool = False,
+                                    damage_zone_margin: float = 0.0):
     """Small (30x15x15), faulted structural model (1 fault, 2 stratigraphic groups).
 
     restrict_fault_to_older_group must be applied (via set_fault_activity_by_group)
@@ -62,6 +63,8 @@ def _build_model2_structural_result(*, restrict_fault_to_older_group: bool = Fal
     )
     if restrict_fault_to_older_group:
         frame.set_fault_activity_by_group("fault", "Strat_Series1")
+    if damage_zone_margin:
+        frame.set_fault_damage_zone("fault", damage_zone_margin)
     return general.compute_structural_model(frame, extract_meshes=True, verbose=False)
 
 
@@ -86,3 +89,14 @@ def model2_implicit_mesh(model2_faulted_structural_result):
 @pytest.fixture(scope="module")
 def model2_implicit_mesh_restricted_activity(model2_faulted_structural_result_restricted_activity):
     return create_implicit_structured_mesh(geomodel_result=model2_faulted_structural_result_restricted_activity)
+
+
+@pytest.fixture(scope="module")
+def model2_zone_structural_result():
+    """model2_faulted_structural_result with a 100 m damage zone around the fault (fault_damage_zone)."""
+    return _build_model2_structural_result(damage_zone_margin=100.0)
+
+
+@pytest.fixture(scope="module")
+def model2_zone_implicit_mesh(model2_zone_structural_result):
+    return create_implicit_structured_mesh(geomodel_result=model2_zone_structural_result)

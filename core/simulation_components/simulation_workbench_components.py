@@ -110,7 +110,7 @@ class GolemProblem(pydantic.BaseModel):
         return self.custom
 
 # -----------------------------------------------------------------------------
-# Smart options: per-rock-unit / fluid / fault-zone property editing
+# Smart options: per-rock-unit / fluid property editing
 # -----------------------------------------------------------------------------
 # Mirrors structural_workbench_components.py's structural_modeling_smart_options
 # (per-group interpolation method/params) -- same shape of problem: the set of
@@ -118,25 +118,11 @@ class GolemProblem(pydantic.BaseModel):
 # has to be built dynamically from it rather than being a fixed set of fields.
 
 
-#: Shared default so build_hydrothermal_problem's fault zone still works with
-#: enable_fault_zone=True even when no `options` is connected at all (mirrors
-#: include_flow needing no wiring) -- also used to pre-fill the smart form.
-_DEFAULT_FAULT_ZONE_PROPERTIES = RockUnitProperties(
-    name="fault_zone", porosity=0.02, permeability=1e-19, k_solid=0.5, rho_c_solid=2.3e6
-)
-
-
 class HydrothermalOptions_Root(pydantic.BaseModel):
     fluid: FluidProperties = FluidProperties()
+    # One entry per rock unit, fault damage zones included (<fault>_damage_zone).
+    # Older saved forms may still carry a 'fault_zone_properties' entry; it is ignored.
     rock_properties: Dict[str, RockUnitProperties] = {}
-    # Always present/editable in the form (so its fields have somewhere to
-    # live), but only actually used by SfepyHydrothermalProblemBuilder if
-    # enable_fault_zone=True on build_hydrothermal_problem below -- keeping
-    # that as a plain checkbox parameter (rather than an in-form toggle)
-    # avoids relying on CtrlIf's condition-path scoping, which isn't
-    # exercised anywhere else in this codebase against a dict-of-groups
-    # layout.
-    fault_zone_properties: RockUnitProperties = _DEFAULT_FAULT_ZONE_PROPERTIES
 
 
 @wbgeo_type(name='HydrothermalOptions', color=palette.PARAMETER,
@@ -149,7 +135,7 @@ class HydrothermalOptions(pydantic.BaseModel):
                  title='hydrothermal_problem_smart_options')
 def hydrothermal_problem_smart_options(geomodel_result: StructuralModelResults) -> CtrlGroup:
     """(Internal) component that builds the smart input form for hydrothermal
-    fluid/rock-unit/fault-zone properties."""
+    fluid and rock-unit properties (fault damage zones are rock units)."""
     try:
         rock_units = enumerate_rock_units(geomodel_result)
     except Exception:
@@ -165,9 +151,6 @@ def hydrothermal_problem_smart_options(geomodel_result: StructuralModelResults) 
                 RockUnitProperties, RockUnitProperties(name=name)))
             for _, name in rock_units
         ]),
-        CtrlLabel(label='Fault Zone Properties (only used if "Enable Fault Zone" is checked below):'),
-        CtrlGroup(id='fault_zone_properties', inner=smartcontrols.smart_group_from_type(
-            RockUnitProperties, _DEFAULT_FAULT_ZONE_PROPERTIES)),
     ])
 
 
@@ -250,10 +233,10 @@ SmartGolemHydrothermalOptions = typing.Annotated[
     description="Builds the SfePy hydrothermal problem definition (rock/fluid "
                 "properties, boundary conditions, and solver settings) from a "
                 "mesh and its structural model. Use the smart options to set "
-                "per-rock-unit and fluid properties; check 'Enable Fault Zone' "
-                "to give cells near any fault their own separate material "
-                "(from the options' Fault Zone Properties group) instead of "
-                "treating them as ordinary lithology.",
+                "per-rock-unit and fluid properties. Faults act through their "
+                "damage zones (set in Compute Structural Model), which are rock "
+                "units with their own properties; faults without a damage zone "
+                "are not considered (SfePy has no fault elements).",
     title='Build SfePy Hydrothermal Problem',
     color=palette.SIMULATION_BUILDER,
     border_color=palette.BORDER,
@@ -268,11 +251,10 @@ def build_hydrothermal_problem(
     geomodel_result: StructuralModelResults,
     options: SmartHydrothermalOptions = None,
     include_flow: bool = True,
-    enable_fault_zone: bool = False,
-    fault_zone_n_voxels: int = 1,
     # Saved Workbench pipelines store input values by position: keep the
-    # existing order (start_time/end_time took t0/t1's places) and only
-    # ever append new inputs at the end.
+    # existing order and only ever append new inputs at the end. (The old
+    # fault zone inputs enable_fault_zone/fault_zone_n_voxels were removed
+    # in favour of damage zones in the structural model.)
     start_time: float = 0.0,
     end_time: Optional[float] = None,
     num_steps: int = 3,
@@ -289,12 +271,8 @@ def build_hydrothermal_problem(
     """
     :param mesh_results: The mesh to solve on (implicit, structured, or unstructured).
     :param geomodel_result: The structural model mesh_results was generated from.
-    :param options: Smart options for per-rock-unit, fluid, and fault-zone properties.
+    :param options: Smart options for per-rock-unit (fault damage zones included) and fluid properties.
     :param include_flow: If False, skips the pressure/Darcy stage and solves pure heat conduction.
-    :param enable_fault_zone: If True, gives cells near any fault their own material
-        (options' Fault Zone Properties), using fault_zone_n_voxels as the damage-zone width.
-        Ignored (no fault zone) if the structural model has no faults.
-    :param fault_zone_n_voxels: Fault damage-zone width in structural-grid voxels.
     :param p_top: Pressure Dirichlet boundary value at the model top (Pa).
     :param p_bottom: Pressure Dirichlet boundary value at the model bottom (Pa).
     :param t_top: Temperature Dirichlet boundary value at the model top (°C).
@@ -325,10 +303,6 @@ def build_hydrothermal_problem(
 
     rock_properties = options.root.rock_properties if options and options.root.rock_properties else None
     fluid = options.root.fluid if options else None
-    if enable_fault_zone:
-        fault_zone_properties = options.root.fault_zone_properties if options else _DEFAULT_FAULT_ZONE_PROPERTIES
-    else:
-        fault_zone_properties = None
 
     return SfepyProblem(hydrothermal=SfepyHydrothermalProblemBuilder(
         mesh_results=mesh_results,
@@ -336,8 +310,6 @@ def build_hydrothermal_problem(
         rock_properties=rock_properties,
         fluid=fluid,
         include_flow=include_flow,
-        fault_zone_properties=fault_zone_properties,
-        fault_zone_n_voxels=fault_zone_n_voxels,
         p_top=p_top,
         p_bottom=p_bottom,
         t_top=t_top,
@@ -387,7 +359,6 @@ def build_custom_sfepy_problem(
     input_file: CustomSfepyFileDataType,
     mesh_results: MeshResults,
     geomodel_result: Optional[StructuralModelResults] = None,
-    fault_zone_n_voxels: Optional[int] = None,
 ) -> SfepyProblem:
     """
     :param input_file: Path (relative to the codebase root, e.g.
@@ -398,14 +369,9 @@ def build_custom_sfepy_problem(
     :param mesh_results: The mesh to solve on (implicit, structured, or unstructured). Meshes
         with wells/sources are rejected -- not supported yet.
     :param geomodel_result: Optional structural model, used for an additional soft sanity
-        check (referenced-group count vs. lithology count), and required if
-        fault_zone_n_voxels is set.
-    :param fault_zone_n_voxels: If set, gives cells within this many structural-grid voxels
-        of any active fault's trace their own group id (see the returned SfepyCustomBuilder's
-        fault_group_id) -- the same "damage zone" cell selection Build SfePy Hydrothermal Problem
-        uses, referenceable from the custom file as 'cells of group N'. No material/equation
-        is auto-generated for it; that's entirely up to the custom file. None (default)
-        leaves only the mesh's real lithology groups available, exactly like today.
+        check (referenced-group count vs. lithology count) and to name the faults without a
+        damage zone, which SfePy does not consider. A fault's damage zone is a lithology with
+        its own mesh group, referenced like any other.
     :return: The custom problem definition, wrapped in the shared SfepyProblem envelope so it
         can connect into the same Run SfePy Simulation component as Build SfePy Hydrothermal Problem's
         output. Not restricted to hydrothermal physics -- the file can define any SfePy
@@ -414,8 +380,7 @@ def build_custom_sfepy_problem(
     Raises:
         ValueError: input_file doesn't exist or isn't valid UTF-8 text; mesh_results has no
             known mesh_type, no lithology mapping, or contains a well/source block; the file
-            references a 'cells of group N' that doesn't exist on mesh_results; or
-            fault_zone_n_voxels is set with no geomodel_result.
+            references a 'cells of group N' that doesn't exist on mesh_results.
     """
     # Pre-checks can be ignored/skipped by a caller (see docs/developers/components.md),
     # so also enforced here rather than relying solely on the Workbench's
@@ -440,7 +405,6 @@ def build_custom_sfepy_problem(
 
     return SfepyProblem(custom=SfepyCustomBuilder(
         input_file_contents=content, mesh_results=mesh_results, geomodel_result=geomodel_result,
-        fault_zone_n_voxels=fault_zone_n_voxels,
     ))
 
 

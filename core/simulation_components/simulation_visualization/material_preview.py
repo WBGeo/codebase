@@ -50,10 +50,6 @@ _CATEGORY_COLORS = {"fault": _FAULT_COLOR, "fracture": "#ff1744", "well": "#ffd6
 _FALLBACK_ROCK_COLORS = ["#d9e2e8", "#4e79a7", "#59a14f", "#b07aa1", "#76b7b2", "#edc948", "#9c755f"]
 _CATEGORY_HEADERS = {"fault": "Faults", "fracture": "Fractures", "well": "Wells"}
 
-# SfepyCustomBuilder's damage zone is only a cell selection, without a
-# properties object that could carry a name.
-_CUSTOM_SFEPY_FAULT_ZONE_NAME = "fault_zone"
-
 # Requested names that mean a fluid property when no material property of
 # that name exists ("viscosity" -> "fluid.viscosity").
 _FLUID_ALIASES = {
@@ -167,23 +163,6 @@ def _volume_cells(offsets, block_indices) -> np.ndarray:
     return np.concatenate(ranges) if ranges else np.empty(0, dtype=np.int64)
 
 
-def _volume_fault_mask(raw_mask, n_total: int, volume_cells: np.ndarray) -> np.ndarray:
-    """Damage-zone mask over the volume cells (accepts a mask over all mesh cells too)."""
-    mask = np.asarray(raw_mask, dtype=bool).reshape(-1)
-    if mask.size == volume_cells.size:
-        return mask
-    if mask.size == n_total:
-        return mask[volume_cells]
-    raise ValueError(
-        f"Unexpected SfePy damage-zone mask length {mask.size}; expected "
-        f"{n_total} mesh cells or {volume_cells.size} volume cells."
-    )
-
-
-# ----------------------------------------------------------------------
-# Builder -> layout
-# ----------------------------------------------------------------------
-
 def _sfepy_layout(builder) -> _MaterialLayout:
     """Generated or custom SfePy problem: per-cell materials of the volume groups."""
     is_custom = is_custom_sfepy_builder(builder)
@@ -195,7 +174,8 @@ def _sfepy_layout(builder) -> _MaterialLayout:
     mesh = builder.mesh_results
     grid, offsets = _mesh_grid(mesh)
     # SfePy's material groups are the volume blocks in mat_id_to_lithology
-    # order; compute_cell_materials() and fault_zone_cell_mask use that order.
+    # order; compute_cell_materials() uses that order. Fault damage zones are
+    # lithologies like the others.
     volume_blocks = list(builder.mat_id_to_lithology)
     volume_cells = _volume_cells(offsets, volume_blocks)
     cell_material = np.full(grid.n_cells, -1, dtype=np.int64)
@@ -204,14 +184,10 @@ def _sfepy_layout(builder) -> _MaterialLayout:
 
     if not is_custom:
         fluid = _fluid_properties(_numeric_properties(builder.fluid))
-        fault = builder.fault_zone_properties
         names = np.asarray(builder.compute_cell_materials(), dtype=object)
         for name in dict.fromkeys(names.tolist()):
-            if fault is not None and name == fault.name:
-                material = _Material(name, "fault", None, {**_numeric_properties(fault), **fluid})
-            else:
-                material = _Material(name, "rock", name,
-                                     {**_numeric_properties(builder.rock_properties.get(name)), **fluid})
+            material = _Material(name, "rock", name,
+                                 {**_numeric_properties(builder.rock_properties.get(name)), **fluid})
             cell_material[volume_cells[names == name]] = len(materials)
             materials.append(material)
     else:
@@ -228,12 +204,6 @@ def _sfepy_layout(builder) -> _MaterialLayout:
             name = lith_names[lith_id]
             cell_material[np.arange(*offsets[mat_id])] = len(materials)
             materials.append(_Material(name, "rock", name, dict(parsed.group_values.get(mat_id, {}))))
-        if builder.fault_zone_cell_mask is not None and builder.fault_group_id is not None:
-            fault_mask = _volume_fault_mask(builder.fault_zone_cell_mask, grid.n_cells, volume_cells)
-            if np.any(fault_mask):
-                cell_material[volume_cells[fault_mask]] = len(materials)
-                materials.append(_Material(_CUSTOM_SFEPY_FAULT_ZONE_NAME, "fault", None,
-                                           dict(parsed.group_values.get(builder.fault_group_id, {}))))
 
     return _MaterialLayout("SfePy", grid, cell_material, materials, builder.geomodel_result, errors)
 

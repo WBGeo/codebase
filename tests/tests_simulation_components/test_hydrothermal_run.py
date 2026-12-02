@@ -194,42 +194,6 @@ def test_run_simulation_sfepy_dispatches_custom_sfepy_builder(monkeypatch):
     assert received["problem"] is fake_problem
 
 
-def test_run_custom_sfepy_problem_passes_fault_zone_args_through(monkeypatch, model1_implicit_mesh):
-    """_run_custom_sfepy_problem must hand its problem's fault_zone_cell_mask/
-    fault_group_id through to _run_sfepy_input_file, same as
-    _run_hydrothermal_problem already does -- this is what actually makes
-    the fault-zone relabeling take effect for a custom file."""
-    received = {}
-
-    def fake_run_sfepy_input_file(input_file, mesh_results, mesh_type_code, output_dir=None,
-                                   fault_zone_cell_mask=None, fault_group_id=None, stream_output=False):
-        received["fault_zone_cell_mask"] = fault_zone_cell_mask
-        received["fault_group_id"] = fault_group_id
-        return SfepyOutputType(output_dir="unused", is_temp=True, stdout="fake stdout")
-
-    sentinel_sim = SimulationResults()
-    sentinel_sim.nodes_by_time[0.0] = np.zeros((1, 3))
-
-    monkeypatch.setattr(sfepy_run, "_run_sfepy_input_file", fake_run_sfepy_input_file)
-    monkeypatch.setattr(sfepy_run, "load_vtk_results", lambda out: sentinel_sim)
-
-    fake_mask = np.array([True, False, True])
-    problem = SfepyCustomBuilder.__new__(SfepyCustomBuilder)
-    problem.input_file_contents = "regions = {}"
-    problem.mesh_results = model1_implicit_mesh
-    problem.mesh_type = model1_implicit_mesh.mesh_type
-    problem.fault_zone_cell_mask = fake_mask
-    problem.fault_group_id = 42
-
-    result = sfepy_run._run_custom_sfepy_problem(problem)
-    assert result is sentinel_sim
-    assert received["fault_group_id"] == 42
-    assert np.array_equal(received["fault_zone_cell_mask"], fake_mask)
-    assert result.solver == "sfepy"
-    assert result.solver_output == {"custom": "fake stdout"}
-    assert result.input_files == {"custom.py": problem.input_file_contents}
-
-
 # -----------------------------------------------------------------------------
 # SfepyHydrothermalProblemBuilder solver default / PETSc configuration
 # -----------------------------------------------------------------------------
@@ -434,42 +398,6 @@ def test_run_simulation_sfepy_pure_conduction_is_static_with_homogeneous_propert
 
 @pytest.mark.integration
 @pytest.mark.slow
-def test_run_simulation_sfepy_fault_zone_with_flow_end_to_end(
-    model2_implicit_mesh, model2_faulted_structural_result
-):
-    """
-    include_flow=True + an active fault zone -- exercises
-    compute_darcy_velocity's fault-zone cell-splitting for real, not just
-    the generated input files' text.
-    """
-    fault_zone_properties = RockUnitProperties(
-        name="fault_zone", porosity=0.02, permeability=1e-19, k_solid=0.5, rho_c_solid=2.3e6
-    )
-    builder = SfepyHydrothermalProblemBuilder(
-        mesh_results=model2_implicit_mesh,
-        geomodel_result=model2_faulted_structural_result,
-        fault_zone_properties=fault_zone_properties,
-        fault_zone_n_voxels=1,
-        include_flow=True,
-        linear_solver="iterative",
-        # The fault-zone permeability contrast makes the SciPy iterative
-        # pressure solve settle at a relative residual of order 1e-7 on
-        # this integration mesh. Keep a strict but realistic tolerance so
-        # SfePy reports convergence instead of hitting the one-Newton-step
-        # limit with an already-small residual.
-        linear_solver_eps_r=1e-6,
-        num_steps=1,
-    )
-    assert builder.fault_zone_cell_mask is not None  # sanity: fault zone actually active
-
-    result = run_simulation_sfepy(builder)
-    final_time = max(result.nodes_by_time.keys())
-    assert "T" in result.node_data_by_time[final_time]
-    assert "p" in result.node_data_by_time[final_time]
-
-
-@pytest.mark.integration
-@pytest.mark.slow
 def test_run_simulation_sfepy_custom_builder_end_to_end(model1_implicit_mesh, model1_structural_result, tmp_path):
     """
     Real end-to-end run of a SfepyCustomBuilder. Reuses
@@ -514,61 +442,6 @@ def test_run_simulation_sfepy_custom_builder_end_to_end(model1_implicit_mesh, mo
     assert float(T.mean()) == pytest.approx(35.0, abs=1e-5)
     assert set(result.solver_output.keys()) == {"custom"}
     assert result.solver_output["custom"]
-
-
-@pytest.mark.integration
-@pytest.mark.slow
-def test_run_simulation_sfepy_custom_builder_fault_zone_end_to_end(
-    model2_implicit_mesh, model2_faulted_structural_result, tmp_path
-):
-    """
-    Real end-to-end run of a SfepyCustomBuilder with fault_zone_n_voxels set,
-    on a real faulted mesh -- proves the extracted
-    lithology_to_group_idx/compute_fault_zone_cell_mask functions produce a
-    fault_group_id that SfePy can actually resolve (not just one
-    check_custom_sfepy_regions accepts). Reuses SfepyHydrothermalProblemBuilder's
-    own generated Omega_fault region text as the "custom" input, same trick
-    as test_run_simulation_sfepy_custom_builder_end_to_end -- homogeneous
-    properties (including the fault zone) so pure conduction stays exactly
-    static, same assertion pattern as
-    test_run_simulation_sfepy_pure_conduction_is_static_with_homogeneous_properties.
-    """
-    rock_properties = {
-        name: RockUnitProperties(name=name) for name in ("basement", "rock1", "rock2", "rock3", "rock4")
-    }
-    fault_zone_properties = RockUnitProperties(name="fault_zone")
-
-    reference_builder = SfepyHydrothermalProblemBuilder(
-        mesh_results=model2_implicit_mesh,
-        geomodel_result=model2_faulted_structural_result,
-        rock_properties=rock_properties,
-        fault_zone_properties=fault_zone_properties,
-        fault_zone_n_voxels=1,
-        include_flow=False,
-        linear_solver="iterative",
-        num_steps=1,
-    )
-    heat_file = str(tmp_path / "heat.py")
-    reference_builder.build_heat_input_file(heat_file)
-    input_file_contents = open(heat_file).read()
-
-    custom_builder = SfepyCustomBuilder(
-        input_file_contents=input_file_contents,
-        mesh_results=model2_implicit_mesh,
-        geomodel_result=model2_faulted_structural_result,
-        fault_zone_n_voxels=1,
-    )
-    # Sanity: both builders compute fault_group_id deterministically from
-    # the same mesh_results, so they must agree -- if the extraction
-    # refactor changed anything, this would already catch it.
-    assert custom_builder.fault_group_id == reference_builder.fault_group_id
-
-    result = run_simulation_sfepy(custom_builder)
-
-    assert result.nodes_by_time
-    final_time = max(result.nodes_by_time.keys())
-    T = result.node_data_by_time[final_time]["T"]
-    assert float(T.mean()) == pytest.approx(35.0, abs=1e-6)
 
 
 def _tetra_result(solver):
@@ -620,3 +493,18 @@ def test_exported_exodus_reads_back_with_names_and_values(tmp_path):
         assert len(back.nodes_by_time[t]) == 5 and len(back.celltypes_by_time[t]) == 2
         np.testing.assert_allclose(back.node_data_by_time[t]["temperature"], back.nodes_by_time[t][:, 2] + t,
                                    rtol=1e-6)
+
+
+def test_run_simulation_sfepy_with_a_damage_zone_end_to_end(model2_zone_structural_result, model2_zone_implicit_mesh):
+    """A real (small) coupled run: the damage zone is a block of its own, named after the zone."""
+    zone = model2_zone_structural_result.structural_frame.get_damage_zone("fault")
+    builder = SfepyHydrothermalProblemBuilder(
+        mesh_results=model2_zone_implicit_mesh, geomodel_result=model2_zone_structural_result,
+        rock_properties={zone.name: RockUnitProperties(name=zone.name, permeability=1e-17, porosity=0.02)},
+        # the zone's permeability contrast needs the direct solver without PETSc (iterative stalls)
+        include_flow=True, num_steps=1, linear_solver="direct",
+    )
+    result = run_simulation_sfepy(builder)
+    assert zone.name in result.block_names.values()
+    final = max(result.node_data_by_time)
+    assert np.isfinite(np.asarray(result.node_data_by_time[final]["T"])).all()

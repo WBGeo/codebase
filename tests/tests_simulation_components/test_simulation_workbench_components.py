@@ -27,7 +27,7 @@ from core.simulation_components.simulation_workbench_components import (
     build_hydrothermal_problem, hydrothermal_problem_smart_options,
     hydrothermal_problem_smart_options_to_data, run_simulation,
     build_custom_sfepy_problem,
-    export_simulation_results, _DEFAULT_FAULT_ZONE_PROPERTIES,
+    export_simulation_results,
     build_golem_hydrothermal_problem, build_golem_simple_reservoir_problem,
     build_custom_golem_problem, run_golem_simulation, GolemProblem,
     GolemHydrothermalOptions, GolemHydrothermalOptions_Root,
@@ -38,7 +38,7 @@ from core.simulation_components.simulation_workbench_components import (
 
 
 # -----------------------------------------------------------------------------
-# build_hydrothermal_problem -- options application / fault-zone default
+# build_hydrothermal_problem -- options application
 # -----------------------------------------------------------------------------
 
 def test_build_hydrothermal_problem_without_options_uses_builder_defaults(
@@ -51,7 +51,6 @@ def test_build_hydrothermal_problem_without_options_uses_builder_defaults(
     builder = problem.inner()
     assert set(builder.rock_properties.keys()) == {"basement", "rock1", "rock2"}
     assert builder.fluid == FluidProperties()
-    assert builder.fault_zone_properties is None
 
 
 def test_build_hydrothermal_problem_applies_options(model1_implicit_mesh, model1_structural_result):
@@ -84,39 +83,6 @@ def test_build_hydrothermal_problem_forwards_shared_time_and_initial_controls(
     assert problem.print_linear_residuals is True
 
 
-def test_enable_fault_zone_false_ignores_options_fault_zone_properties(
-    model1_implicit_mesh, model1_structural_result
-):
-    options = HydrothermalOptions(root=HydrothermalOptions_Root(
-        fault_zone_properties=RockUnitProperties(name="custom_fault", k_solid=999),
-    ))
-    problem = build_hydrothermal_problem(
-        mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result,
-        options=options, enable_fault_zone=False,
-    ).inner()
-    assert problem.fault_zone_properties is None
-
-
-def test_enable_fault_zone_true_without_options_uses_shared_default(
-    model1_implicit_mesh, model1_structural_result
-):
-    problem = build_hydrothermal_problem(
-        mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result,
-        enable_fault_zone=True,
-    ).inner()
-    assert problem.fault_zone_properties == _DEFAULT_FAULT_ZONE_PROPERTIES
-
-
-def test_enable_fault_zone_true_with_options_uses_options_value(model1_implicit_mesh, model1_structural_result):
-    custom = RockUnitProperties(name="custom_fault", k_solid=999, porosity=0.01)
-    options = HydrothermalOptions(root=HydrothermalOptions_Root(fault_zone_properties=custom))
-    problem = build_hydrothermal_problem(
-        mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result,
-        options=options, enable_fault_zone=True,
-    ).inner()
-    assert problem.fault_zone_properties == custom
-
-
 def test_build_hydrothermal_problem_rejects_mesh_with_no_lithology_mapping(
     model1_implicit_mesh, model1_structural_result
 ):
@@ -140,14 +106,14 @@ def test_smart_options_to_data_roundtrip():
         "root.fluid.mu": 5e-4,
         "root.rock_properties.rock1.name": "rock1",
         "root.rock_properties.rock1.porosity": 0.25,
-        "root.fault_zone_properties.name": "fault_zone",
+        "root.fault_zone_properties.name": "fault_zone",  # in forms saved before damage zones: ignored
         "root.fault_zone_properties.porosity": 0.02,
     }
     options = hydrothermal_problem_smart_options_to_data(_input=json.dumps(form_submission))
     assert isinstance(options, HydrothermalOptions)
     assert options.root.fluid.mu == pytest.approx(5e-4)
     assert options.root.rock_properties["rock1"].porosity == pytest.approx(0.25)
-    assert options.root.fault_zone_properties.porosity == pytest.approx(0.02)
+    assert not hasattr(options.root, "fault_zone_properties")
 
 
 # -----------------------------------------------------------------------------
@@ -985,12 +951,22 @@ def test_inspect_simulation_result_stdout_handles_missing_stdout(capsys):
 def test_sfepy_hydrothermal_node_keeps_input_positions_of_saved_pipelines():
     """Saved Workbench pipelines (e.g. examples/.../WBGeo1.0_model1.json) store
     input values by position, so existing inputs must keep their index and new
-    inputs may only be appended."""
+    inputs may only be appended. (The old fault zone inputs enable_fault_zone and
+    fault_zone_n_voxels were removed on purpose: faults act through damage zones in
+    the structural model, and pipelines that used them are rebuilt.)"""
     import inspect
     func = getattr(build_hydrothermal_problem, "__wrapped__", build_hydrothermal_problem)
     names = list(inspect.signature(func).parameters)
-    assert names[:16] == [
-        "mesh_results", "geomodel_result", "options", "include_flow", "enable_fault_zone",
-        "fault_zone_n_voxels", "start_time", "end_time", "num_steps", "p_top", "p_bottom",
-        "t_top", "t_bottom", "linear_solver", "linear_solver_i_max", "linear_solver_eps_r",
+    assert names[:14] == [
+        "mesh_results", "geomodel_result", "options", "include_flow", "start_time", "end_time",
+        "num_steps", "p_top", "p_bottom", "t_top", "t_bottom", "linear_solver", "linear_solver_i_max",
+        "linear_solver_eps_r",
     ]
+
+
+def test_smart_options_list_damage_zones_as_rock_units_and_have_no_fault_zone_group(model2_zone_structural_result):
+    form = hydrothermal_problem_smart_options(model2_zone_structural_result)
+    ids = [getattr(c, "id", None) for c in form.inner]
+    assert "fault_zone_properties" not in ids
+    rock_group = next(c for c in form.inner if getattr(c, "id", None) == "rock_properties")
+    assert "fault_damage_zone" in [c.id for c in rock_group.inner]

@@ -337,7 +337,7 @@ fluid = FluidProperties(
     fluid_modulus=2.2e9,
 )
 # Fault rock (low porosity and permeability compared with the host rock); use higher values for a conduit.
-# SfePy (section 4) assigns it to a damage zone of cells along the fault.
+# GOLEM uses it for the 2D fault below; SfePy (section 4) needs the fault as a damage zone instead.
 fault_zone_properties = RockUnitProperties(
     name="fault_zone", porosity=0.02, permeability=1e-19, k_solid=0.5, rho_c_solid=2.3e6
 )
@@ -508,15 +508,18 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(1250, 500, 500), normal
 
 #%% 4.1 SfePy: generated hydrothermal problem
 
-# The fault gets its own material in a damage zone of cells along it (fault_zone_properties).
+# SfePy has no fault elements: a fault only acts as its damage zone, a rock unit of its own. Give
+# the fault a damage zone in the structural model (before compute_structural_model in section 1.7),
+# e.g. frame.set_fault_damage_zone("fault", 60), recompute the model and the mesh, and add the
+# zone's properties (here the fault rock of section 3.1). Without a damage zone the fault is not
+# considered (the builder logs a warning).
+# rock_properties["fault_damage_zone"] = fault_zone_properties.model_copy(update={"name": "fault_damage_zone"})
 # builder = SfepyHydrothermalProblemBuilder(
 #     mesh_results=mesh_explicit_unstructured,
 #     geomodel_result=structural_model_result,
 #     rock_properties=rock_properties,
 #     fluid=fluid,
 #     include_flow=True,
-#     fault_zone_properties=fault_zone_properties,
-#     fault_zone_n_voxels=1,
 #     end_time=5.0e11,
 #     num_steps=3,
 #     print_linear_residuals=True,
@@ -543,15 +546,14 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(1250, 500, 500), normal
 #%% 4.2 SfePy: custom input file
 
 # Simulate with a hand-written SfePy input file instead of the generated one (custom problem).
-# custom_hydrothermal.py solves the same two-stage problem (pressure, Darcy velocity, heat) with the
-# fault damage zone; it agrees with the generated problem within solver tolerance (see its docstring).
+# NOTE: custom_hydrothermal.py was written for the former SfePy fault zone (cells of group 12) and
+# has to be updated for damage zones in the structural model before it can run again.
 # with open(cwd + "/examples/synthetic_examples/model2/input_data/simulation_files/custom_hydrothermal.py") as f:
 #     custom_input_file_contents = f.read()
 # custom_builder = SfepyCustomBuilder(
 #     input_file_contents=custom_input_file_contents,
 #     mesh_results=mesh_explicit_unstructured,
 #     geomodel_result=structural_model_result,
-#     fault_zone_n_voxels=1,
 # )
 # plot_builder_materials(custom_builder)
 # plot_builder_materials(custom_builder, property_name="porosity")

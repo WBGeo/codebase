@@ -153,28 +153,6 @@ def test_simulation_visualization_reexports_the_preview():
 # Faults
 # -----------------------------------------------------------------------------
 
-def test_sfepy_fault_zone_is_an_opaque_fault_material(model2_implicit_mesh, model2_faulted_structural_result):
-    fault = RockUnitProperties(name="fault_zone", porosity=0.02, permeability=1e-19, k_solid=0.5, rho_c_solid=2.3e6)
-    builder = SfepyHydrothermalProblemBuilder(mesh_results=model2_implicit_mesh,
-                                         geomodel_result=model2_faulted_structural_result,
-                                         fault_zone_properties=fault, fault_zone_n_voxels=1,
-                                         linear_solver="iterative")
-    layout = _material_layout(builder)
-    fault_index = next(i for i, m in enumerate(layout.materials) if m.name == "fault_zone")
-    assert layout.materials[fault_index].category == "fault"
-    assert (layout.cell_material == fault_index).sum() == builder.fault_zone_cell_mask.sum()
-
-    plotter = plot_builder_materials(builder, show_plotter=False)
-    legend = _legend(plotter)
-    assert legend[:2] == ["Faults", "• fault_zone"]
-
-    actors = _scalar_actors(plot_builder_materials(builder, show_plotter=False, property_name="porosity"), "porosity")
-    assert len(actors) == 2  # all material cells, plus the fault zone drawn again on top
-    (all_cells, _), (fault_cells, fault_opacity) = actors
-    assert np.isclose(fault_cells, 0.02).all() and len(fault_cells) == builder.fault_zone_cell_mask.sum()
-    assert fault_opacity >= 0.9
-
-
 # -----------------------------------------------------------------------------
 # Custom builders
 # -----------------------------------------------------------------------------
