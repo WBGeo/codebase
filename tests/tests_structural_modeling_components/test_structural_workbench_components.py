@@ -52,3 +52,62 @@ def test_pre_check_uses_kernel_from_options():
     check_interpolation_inputs(_elements(3), _grid(), options=_rbf_options("linear"))  # must not raise
     with pytest.raises(ValueError, match="at least 10 surface points"):
         check_interpolation_inputs(_elements(8), _grid(), options=_rbf_options("quintic"))
+
+
+# -----------------------------------------------------------------------------
+# Fault damage zones in the options (smart form, frame, pre-check)
+# -----------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def fault_model():
+    """A vertical fault at x = 500 on _grid()."""
+    import warnings
+    from core.object_components import InputData_FaultElements
+    import core.structural_modeling_components.general_faults as general_faults
+    ys, zs = np.linspace(50, 750, 5), np.linspace(50, 550, 5)
+    sp = pd.DataFrame([{"X": 500.0, "Y": y, "Z": z, "formation": "F"} for y in ys for z in zs])
+    ori = sp.assign(G_x=1.0, G_y=0.0, G_z=0.0)
+    data = InputData_FaultElements(name="faults", fault_names=["F"], fault_surface_points=sp, fault_orientations=ori)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return general_faults.compute_fault_domains(
+            general_faults.build_fault_frame(input_data_fault_elements=data, grid=_grid()))
+
+
+def _zone_options(margin) -> StructuralFrameInputOptions:
+    return StructuralFrameInputOptions(**{"root": {"frame": {"Series": {"method": "Radial Basis Function"}}, "faults": {"F": "<All>"},
+                                                   "damage_zones": {"F": margin}}})
+
+
+def test_saved_options_without_damage_zones_stay_valid():
+    options = StructuralFrameInputOptions(**{"root": {"frame": {"Series": {"method": "Radial Basis Function"}}, "faults": {}}})
+    assert options.root.damage_zones == {}
+
+
+def test_smart_form_has_a_margin_field_per_fault(fault_model):
+    from core.structural_modeling_components.structural_workbench_components import structural_modeling_smart_options
+    form = structural_modeling_smart_options(_elements(8), _grid(), fault_model)
+    group = next(c for c in form.inner if getattr(c, "id", None) == "damage_zones")
+    fields = [c for c in group.inner if getattr(c, "smart_type", None) == "float"]
+    assert [(f.id, f.defaultValue) for f in fields] == [("F", 0.0)]
+    assert "F_damage_zone" in fields[0].description
+
+
+def test_options_give_the_frame_its_damage_zones(fault_model):
+    from core.structural_modeling_components.structural_workbench_components import _build_frame_with_options
+    frame = _build_frame_with_options(_elements(8), _grid(), fault_model, _zone_options(25.0))
+    assert frame.get_damage_zone("F").margin == 25.0
+    for margin in (0, 0.0, None):
+        assert _build_frame_with_options(_elements(8), _grid(), fault_model, _zone_options(margin)).damage_zones == []
+
+
+def test_pre_check_damage_zones(fault_model):
+    from core.structural_modeling_components.structural_workbench_components import pre_check_damage_zones
+    from core.structural_modeling_components.structural_objects.grids.grid_classes import OctreeGrid
+    pre_check_damage_zones(_elements(8), _grid(), fault_model, _zone_options(25.0))  # must not raise
+    pre_check_damage_zones(_elements(8), _grid(), fault_model, _zone_options(0))
+    pre_check_damage_zones(_elements(8), _grid(), None, _zone_options(25.0))  # no fault model: nothing to check
+    with pytest.raises(ValueError, match="margin"):
+        pre_check_damage_zones(_elements(8), _grid(), fault_model, _zone_options(-5.0))
+    octree = OctreeGrid(extent=(0, 1000, 0, 800, 0, 600), base_resolution=(2, 2, 2), max_level=2)
+    with pytest.raises(ValueError, match="Octree Grid"):
+        pre_check_damage_zones(_elements(8), octree, fault_model, _zone_options(25.0))
