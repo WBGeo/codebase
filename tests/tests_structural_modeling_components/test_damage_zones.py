@@ -194,3 +194,77 @@ def test_octree_models_refuse_damage_zones_for_now(small_model2_octree):
     frame.set_fault_damage_zone(frame.fault_frame.fault_elements[0].name, 50)
     with pytest.raises(NotImplementedError, match="OctreeGrid"):
         general.compute_structural_model(frame, verbose=False)
+
+
+# -----------------------------------------------------------------------------
+# Boundary surfaces of the zones (MASKED and EXTENDED_MASKED meshes)
+# -----------------------------------------------------------------------------
+DZ = 1.0 / 15  # cell height of GRID
+
+
+def _mesh(zone, kind):
+    vertices, faces = zone.get_mesh(kind)
+    assert len(faces) > 0, f"{zone.name} has an empty {kind} mesh"
+    return np.asarray(vertices)
+
+
+def test_boundary_is_two_sheets_at_the_margin_across_the_whole_model():
+    frame = _frame(ONE_GROUP, {"F": VERTICAL})
+    frame.set_fault_damage_zone("F", 0.1)
+    zone = _compute(frame).get_damage_zone("F")
+
+    masked = _mesh(zone, "masked")
+    np.testing.assert_allclose(np.abs(masked[:, 0] - 0.5), 0.1, atol=0.01)
+    assert (masked[:, 0] < 0.5).any() and (masked[:, 0] > 0.5).any()
+    assert masked[:, 2].min() <= DZ and masked[:, 2].max() >= 1 - DZ  # the fault cuts the whole model
+
+    extended = _mesh(zone, "extended_masked")
+    np.testing.assert_allclose(np.abs(extended[:, 0] - 0.5), 0.1, atol=0.01)
+    assert extended[:, 1].min() < 0 and extended[:, 1].max() > 1  # crosses the model box
+    assert extended[:, 2].min() < 0 and extended[:, 2].max() > 1
+
+
+def test_boundary_ends_at_the_unconformity_on_both_sides():
+    frame = _frame(TWO_GROUPS, {"F": VERTICAL})
+    frame.set_fault_activity_by_group("F", "Old")
+    frame.set_fault_damage_zone("F", 0.1)
+    zone = _compute(frame).get_damage_zone("F")
+    z_unc = TWO_GROUPS["Young"][0][1]
+
+    masked = _mesh(zone, "masked")
+    for side in (masked[:, 0] < 0.5, masked[:, 0] > 0.5):
+        assert side.any()
+        assert masked[side, 2].max() <= z_unc + DZ
+        assert masked[side, 2].max() >= z_unc - 2 * DZ
+
+    extended = _mesh(zone, "extended_masked")
+    for side in (extended[:, 0] < 0.5, extended[:, 0] > 0.5):
+        assert z_unc < extended[side, 2].max() <= z_unc + 3 * DZ  # overshoots the unconformity a little
+    assert extended[:, 1].min() < 0 and extended[:, 1].max() > 1
+
+
+def test_overlapping_zones_keep_only_their_own_sheets_and_one_dividing_surface():
+    faults = {"F1": ((0.35, 0.5, 0.5), (1.0, 0.0, 0.0)), "F2": ((0.65, 0.5, 0.5), (1.0, 0.0, 0.0))}
+    frame = _frame(ONE_GROUP, faults)
+    frame.set_fault_damage_zone("F1", 0.2)
+    frame.set_fault_damage_zone("F2", 0.2)
+    result = _compute(frame)
+    m1 = _mesh(result.get_damage_zone("F1"), "masked")
+    m2 = _mesh(result.get_damage_zone("F2"), "masked")
+
+    near = lambda m, x: np.abs(m[:, 0] - x) < 0.02
+    assert near(m1, 0.15).any() and near(m2, 0.85).any()  # outer sheets
+    assert not near(m1, 0.55).any() and not near(m2, 0.45).any()  # inner sheets lie in the other zone
+    first = result.fault_frame.fault_elements[0].name
+    dividing = {name: near(_mesh(result.get_damage_zone(name), "masked"), 0.5).any() for name in ("F1", "F2")}
+    assert dividing == {"F1": first == "F1", "F2": first == "F2"}  # on the first zone only
+
+
+def test_no_zone_meshes_without_mesh_extraction():
+    frame = _frame(ONE_GROUP, {"F": VERTICAL})
+    frame.set_fault_damage_zone("F", 0.1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = general.compute_structural_model(frame, extract_meshes=False, verbose=False).structural_frame
+    zone = result.get_damage_zone("F")
+    assert zone.vertices == {} and np.any(result.lith_block == zone.id)

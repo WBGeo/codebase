@@ -27,6 +27,7 @@ import numpy.typing as npt
 import pyvista as pv
 
 from core.structural_modeling_components.structural_objects.structural_objects import (
+    DamageZone,
     FaultElement,
     FaultMeshType,
     StructuralFrame,
@@ -79,6 +80,33 @@ def distance_to_surface(surface: pv.PolyData, points: FloatArray) -> FloatArray:
     return np.abs(np.asarray(signed["implicit_distance"], dtype=np.float64))
 
 
+def zone_distance(frame: StructuralFrame, zone: DamageZone, points: FloatArray, pad: float = 0.0) -> FloatArray:
+    """
+    Distance of each point to the surface of the zone's fault, shape ``(n_points,)``.
+
+    Exact for points within ``margin + pad`` of the surface's bounding box;
+    every other point lies beyond the zone and gets ``2 * (margin + pad) + 1``
+    without computing its distance. Use ``pad`` of a few cells where the
+    distance is interpolated (surface extraction), so the cells next to the
+    zone boundary have exact values.
+
+    Raises:
+        ValueError: The zone's fault is not in the fault frame or has no surface mesh.
+    """
+    fault = frame.fault_frame.get_element_by_name(zone.fault_name) if frame.fault_frame is not None else None
+    if fault is None:
+        raise ValueError(f"Damage zone '{zone.name}': fault '{zone.fault_name}' is not in the fault frame.")
+    surface = fault_surface(fault)
+    points = np.asarray(points, dtype=np.float64)
+    reach = zone.margin + pad
+    lo = np.asarray(surface.bounds[0::2]) - reach
+    hi = np.asarray(surface.bounds[1::2]) + reach
+    near = np.all((points >= lo) & (points <= hi), axis=1)
+    distance = np.full(len(points), 2.0 * reach + 1.0)
+    distance[near] = distance_to_surface(surface, points[near])
+    return distance
+
+
 def lithology_group_index(frame: StructuralFrame, lith: IntArray) -> IntArray:
     """
     Group index (0 = youngest) of each lithology value, in ``fault_activity``'s
@@ -118,16 +146,9 @@ def apply_damage_zones(frame: StructuralFrame, lith: IntArray, points: FloatArra
     best_distance = np.full(len(lith), np.inf)
     zone_id = np.zeros(len(lith), dtype=lith.dtype)
     for zone in frame.damage_zones:
-        fault = frame.fault_frame.get_element_by_name(zone.fault_name)
-        if fault is None:
-            raise ValueError(f"Damage zone '{zone.name}': fault '{zone.fault_name}' is not in the fault frame.")
-        surface = fault_surface(fault)
-        # Only points in groups the fault cuts and near the surface's bounds can be in the zone.
-        lo = np.asarray(surface.bounds[0::2]) - zone.margin
-        hi = np.asarray(surface.bounds[1::2]) + zone.margin
-        near = np.all((points >= lo) & (points <= hi), axis=1)
-        candidates = np.flatnonzero(near & (group_idx >= frame.fault_activity[zone.fault_name]))
-        distance = distance_to_surface(surface, points[candidates])
+        # Only points in groups the fault cuts can be in the zone.
+        candidates = np.flatnonzero(group_idx >= frame.fault_activity[zone.fault_name])
+        distance = zone_distance(frame, zone, points[candidates])
         take = (distance <= zone.margin) & (distance < best_distance[candidates])
         best_distance[candidates[take]] = distance[take]
         zone_id[candidates[take]] = zone.id

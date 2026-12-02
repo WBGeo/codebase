@@ -44,7 +44,7 @@ from scipy.ndimage import binary_dilation
 
 from core.object_components import InputData_StructuralElements, StructuralModelResults, FaultModelResults
 from core.structural_modeling_components.general_faults import check_fault_model_not_crosscutting
-from core.structural_modeling_components.damage_zones import apply_damage_zones
+from core.structural_modeling_components.damage_zones import apply_damage_zones, zone_distance
 from core.structural_modeling_components.structural_objects.grids.grid_classes import (
     ModelGrid,
     OctreeGrid,
@@ -971,6 +971,102 @@ def extract_all_meshes_per_domain(
                 fault.set_mesh(FaultMeshType.EXTENDED_MASKED, verts_ext, faces_ext)
 
 
+def _fault_age_masks(frame: StructuralFrame, fault_name: str) -> Tuple[BoolArray, BoolArray]:
+    """
+    Where a fault cuts the model: below the base of the youngest group it does not cut.
+
+    The same masks as the fault's MASKED and EXTENDED_MASKED meshes: on the grid,
+    and on the padded grid (overshooting the unconformity by
+    ``_EXTENDED_MASKED_OVERSHOOT_CELLS``).
+    """
+    shape = tuple(map(int, frame.grid.resolution))
+    p = _SURFACE_PADDING_CELLS
+    index = frame.fault_activity[fault_name] - 1  # youngest group the fault does not cut
+    mask = ~frame.structural_groups[index].get_mask() if index >= 0 else np.ones(shape, dtype=bool)
+    if not np.any(mask):
+        mask = ~mask
+    below_younger = _below_younger_groups_padded(frame, index + 1)
+    if below_younger is not None:
+        padded = binary_dilation(below_younger, iterations=_EXTENDED_MASKED_OVERSHOOT_CELLS)
+    elif index >= 0:
+        padded = np.pad(mask, p, mode="edge")
+    else:
+        padded = np.ones(tuple(n + 2 * p for n in shape), dtype=bool)
+    return mask, padded
+
+
+def _combine_meshes(meshes: List[Tuple[np.ndarray, np.ndarray]]) -> Tuple[np.ndarray, np.ndarray]:
+    """One mesh from several (vertices, faces) pairs; empty pieces are skipped."""
+    vertices, faces, offset = [], [], 0
+    for verts, tris in meshes:
+        if len(tris) == 0:
+            continue
+        vertices.append(np.asarray(verts, dtype=np.float64))
+        faces.append(np.asarray(tris, dtype=np.int64) + offset)
+        offset += len(verts)
+    if not vertices:
+        return np.empty((0, 3)), np.empty((0, 3), dtype=np.int64)
+    return np.vstack(vertices), np.vstack(faces)
+
+
+def extract_damage_zone_meshes(frame: StructuralFrame) -> None:
+    """
+    The boundary surfaces of every damage zone, as its MASKED and EXTENDED_MASKED meshes.
+
+    A zone's boundary is the surface at distance ``margin`` from its fault (two
+    sheets, one on each side), cut like the fault's own meshes: the MASKED mesh
+    ends at the base of the youngest group the fault does not cut, the
+    EXTENDED_MASKED mesh comes from the padded grid, so it crosses the model box,
+    and overshoots that base. Where zones overlap, a zone's sheets are kept only
+    where the zone owns the space (its fault is the nearest), and the surface of
+    equal distance between two zones is added to the zone that comes first.
+    """
+    zones = frame.damage_zones
+    if not zones:
+        return
+    grid = frame.grid
+    spacing = tuple(grid.spacing)
+    shape = tuple(map(int, grid.resolution))
+    padded_grid = _build_padded_grid(grid, _SURFACE_PADDING_CELLS)
+    padded_shape = tuple(map(int, padded_grid.resolution))
+
+    # Exact distances two cells beyond the zones, so marching cubes interpolates true values.
+    pad = 2.0 * max(spacing)
+    dist = [zone_distance(frame, z, grid.grid_coordinates, pad).reshape(shape) for z in zones]
+    dist_p = [zone_distance(frame, z, padded_grid.grid_coordinates, pad).reshape(padded_shape) for z in zones]
+    masks = [_fault_age_masks(frame, z.fault_name) for z in zones]
+    inside = [(dist[k] <= z.margin) & masks[k][0] for k, z in enumerate(zones)]
+    inside_p = [(dist_p[k] <= z.margin) & masks[k][1] for k, z in enumerate(zones)]
+
+    for k, zone in enumerate(zones):
+        others = [j for j in range(len(zones)) if j != k]
+        own = np.ones(shape, dtype=bool)
+        own_p = np.ones(padded_shape, dtype=bool)
+        for j in others:
+            own &= ~(inside[j] & (dist[j] < dist[k]))
+            own_p &= ~(inside_p[j] & (dist_p[j] < dist_p[k]))
+
+        masked = [marching_cubes_per_element(dist[k], zone.margin, spacing, grid.extent, mask=masks[k][0] & own)]
+        verts, faces = marching_cubes_per_element(dist_p[k], zone.margin, spacing, padded_grid.extent, mask=None)
+        extended = [_keep_faces_in_mask(verts, faces, masks[k][1] & own_p, padded_grid.extent, spacing)]
+
+        # Surfaces of equal distance to the zones after this one, where they overlap.
+        for j in others:
+            if j < k:
+                continue
+            if np.any(inside[k] & inside[j]):
+                masked.append(marching_cubes_per_element(dist[k] - dist[j], 0.0, spacing, grid.extent,
+                                                         mask=inside[k] & inside[j]))
+            overlap_p = inside_p[k] & inside_p[j]
+            if np.any(overlap_p):
+                verts, faces = marching_cubes_per_element(dist_p[k] - dist_p[j], 0.0, spacing,
+                                                          padded_grid.extent, mask=None)
+                extended.append(_keep_faces_in_mask(verts, faces, overlap_p, padded_grid.extent, spacing))
+
+        zone.set_mesh(GeoMeshType.MASKED, *_combine_meshes(masked))
+        zone.set_mesh(GeoMeshType.EXTENDED_MASKED, *_combine_meshes(extended))
+
+
 # -----------------------------------------------------------------------------
 # Pipeline driver
 # -----------------------------------------------------------------------------
@@ -1065,6 +1161,8 @@ def compute_structural_model(
         shape = frame.lith_block.shape
         frame.lith_block = apply_damage_zones(
             frame, frame.lith_block.ravel(), frame.grid.grid_coordinates).reshape(shape).astype(np.int32)
+        if extract_meshes:
+            extract_damage_zone_meshes(frame)
 
     logger.info("Pipeline complete.")
 
