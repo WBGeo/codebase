@@ -416,3 +416,19 @@ def test_octree_boundary_surfaces():
     np.testing.assert_allclose(np.abs(extended[:, 0] - 0.5), 0.1, atol=0.01)
     assert extended[:, 1].min() < 0 and extended[:, 1].max() > 1
     assert z_unc < extended[:, 2].max() <= z_unc + 3 * DZ
+
+
+def test_unstructured_mesh_has_a_zone_volume_and_keeps_the_fault_as_2d_core(zone_model):
+    from core.meshing_components.explicit.unstructured.mesh_data import create_unstructured_mesh_data
+    mesh = create_unstructured_mesh_data(geomodel_result=zone_model, mesh_size=0.08, curve_mesh_size=5)
+    zone_id = zone_model.structural_frame.get_damage_zone("F").id
+    volume_ids = {int(np.unique(ids)[0]) for block, ids in zip(mesh.elements, mesh.cell_data["block_id"])
+                  if block.type == "tetra"}
+    assert zone_id in volume_ids and volume_ids <= {0, 1, 2, zone_id}  # the zone is a volume of its own
+    # the fault surface stays a 2D block inside the zone
+    assert any(block.type == "triangle" for block in mesh.elements)
+    nodes = np.asarray(mesh.nodes)
+    zone_tets = [np.asarray(b.data) for b, ids in zip(mesh.elements, mesh.cell_data["block_id"])
+                 if b.type == "tetra" and int(np.unique(ids)[0]) == zone_id]
+    centres = np.vstack([nodes[t].mean(axis=1) for t in zone_tets])
+    assert np.mean(np.abs(centres[:, 0] - 0.5) < 0.1 + 0.05) > 0.95  # the zone volume lies within the margin
