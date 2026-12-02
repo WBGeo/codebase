@@ -5,6 +5,7 @@ from meshio import CellBlock
 import core.simulation_components.simulation_packages.golem.golem_model_builder as golem_builder
 from core.object_components import MeshType
 from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import (
+    RockUnitProperties,
     SfepyHydrothermalProblemBuilder,
 )
 from core.simulation_components.simulation_packages.golem.golem_model_builder import (
@@ -622,3 +623,35 @@ def test_hydrothermal_unstructured_gradient_keeps_structural_extent(
     extent = model1_structural_result.structural_frame.grid.extent
     assert builder.z_bottom == pytest.approx(extent[4])
     assert builder.z_top == pytest.approx(extent[5])
+
+
+# -----------------------------------------------------------------------------
+# Fault damage zones: a volume with its own rock properties, the fault stays a 2D core
+# -----------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def model2_zone_unstructured_mesh(model2_zone_structural_result):
+    from core.meshing_components.explicit.unstructured.mesh_data import create_unstructured_mesh_data
+    return create_unstructured_mesh_data(geomodel_result=model2_zone_structural_result, tolerance=50,
+                                         mesh_size=100, curve_mesh_size=5)
+
+
+def test_hydrothermal_builder_gives_the_damage_zone_its_own_properties_and_keeps_the_fault_core(
+    model2_zone_structural_result, model2_zone_unstructured_mesh, tmp_path
+):
+    zone = model2_zone_structural_result.structural_frame.get_damage_zone("fault")
+    zone_props = RockUnitProperties(name=zone.name, porosity=0.0123, permeability=3.21e-17)
+    builder = GolemHydrothermalProblemBuilder(
+        mesh_results=model2_zone_unstructured_mesh,
+        geomodel_result=model2_zone_structural_result,
+        rock_properties={zone.name: zone_props},
+        fault_properties=GolemFaultProperties(name="fault", aperture=0.02),
+    )
+    assert zone.name in dict(builder.rock_units).values()
+    zone_blocks = [i for i in builder.volume_blocks if builder.block_lithology[i] == zone.id]
+    assert zone_blocks, "the damage zone has no volume block"
+    assert builder.fault_blocks, "the fault core (2D block) is missing"
+    path = tmp_path / "zone.i"
+    builder.build_input_file(str(path))
+    generated = path.read_text()
+    assert "3.21e-17" in generated and "0.0123" in generated  # the zone's own rock properties
+    assert "material_type = FRAC" in generated  # the fault core
