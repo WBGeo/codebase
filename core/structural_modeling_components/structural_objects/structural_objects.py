@@ -251,6 +251,35 @@ class StructuralElement(BaseModel):
             raise KeyError(f"Mesh '{mesh_type}' not found in element '{self.name}'.")
 
 
+#: Colour of a damage zone until one is set with ``set_color``.
+DAMAGE_ZONE_DEFAULT_COLOR: str = "#B5446E"
+
+
+def damage_zone_name(fault_name: str) -> str:
+    """Name of the damage zone of a fault, which is also its lithology name: ``<fault>_damage_zone``."""
+    return f"{fault_name}_damage_zone"
+
+
+class DamageZone(StructuralElement):
+    """
+    The damage zone of a fault: a lithology of its own around the fault surface.
+
+    Every cell within ``margin`` of the fault surface, on either side, in the
+    groups the fault cuts (``StructuralFrame.fault_activity``), belongs to the
+    zone; the zone is ``2 * margin`` thick. The fault surface itself stays a
+    fault of the fault frame. As a structural element the zone carries its
+    lithology ``id`` (assigned when the model is computed, after the ids of the
+    formations), its ``color`` and the meshes of its boundary surfaces.
+
+    Attributes:
+        fault_name: Name of the fault the zone belongs to.
+        margin: Distance from the fault surface on each side, in model units (> 0).
+    """
+
+    fault_name: str
+    margin: float
+
+
 class StructuralGroup(BaseModel):
     """
     A structural group that contains multiple structural elements and associated data.
@@ -453,6 +482,8 @@ class StructuralFrame(_PerCellResults, BaseModel):
         _lith_block: Optional lithology per cell.
         _fault_frame: Optional fault frame sharing the same grid.
         _fault_activity: Optional mapping of fault name -> the youngest affected group index.
+        damage_zones: The damage zones of the faults that have one, in the order
+            of the fault frame's faults (see :meth:`set_fault_damage_zone`).
     """
 
     structural_groups: List[StructuralGroup] = Field(default_factory=list)
@@ -464,10 +495,14 @@ class StructuralFrame(_PerCellResults, BaseModel):
     lith_block: Optional[NpNDArrayInt32] = Field(default=None)
     fault_frame: Optional["FaultFrame"] = Field(default=None)
     fault_activity: Optional[dict[str, int]] = Field(default=None)
+    damage_zones: List[DamageZone] = Field(default_factory=list)
 
     def set_fault_frame(self, fault_frame: Optional["FaultFrame"]) -> None:
         """
         Attach/detach a FaultFrame with consistency checks.
+
+        Attaching or detaching resets the fault activity (all groups affected)
+        and removes all damage zones.
 
         Notes:
             The checks in this method enforce that both frames share the *same* grid
@@ -476,6 +511,7 @@ class StructuralFrame(_PerCellResults, BaseModel):
         if fault_frame is None:
             self.fault_frame = None
             self.fault_activity = None
+            self.damage_zones = []
             return
 
         if self.grid is None:
@@ -503,8 +539,9 @@ class StructuralFrame(_PerCellResults, BaseModel):
 
         self.fault_frame = fault_frame
 
-        # Initialize fault activity to default (all groups affected)
+        # Initialize fault activity to default (all groups affected), without damage zones
         self.fault_activity = {fault.name: 0 for fault in fault_frame.fault_elements}
+        self.damage_zones = []
 
     # @property
     # def fault_activity(self) -> Optional[dict[str, int]]:
@@ -546,6 +583,54 @@ class StructuralFrame(_PerCellResults, BaseModel):
                 return
 
         raise KeyError(f"Structural group '{group_name}' not found.")
+
+    def set_fault_damage_zone(self, fault_name: str, margin: float) -> None:
+        """
+        Give a fault a damage zone, change its margin, or remove it.
+
+        The zone is the lithology ``<fault>_damage_zone``: every cell within
+        ``margin`` of the fault surface, on either side, in the groups the fault
+        cuts. Faults without a damage zone stay 2D surfaces only.
+
+        Args:
+            fault_name: Name of a fault of the attached fault frame.
+            margin: Distance from the fault surface on each side, in model units.
+                ``0`` removes the fault's damage zone.
+
+        Raises:
+            RuntimeError: No fault frame is attached.
+            KeyError: The fault is not in the fault frame.
+            ValueError: ``margin`` is negative or not finite, or the zone's name is
+                already the name of a formation.
+        """
+        if self.fault_frame is None or self.fault_activity is None:
+            raise RuntimeError("Cannot set a damage zone without a FaultFrame attached.")
+        if fault_name not in self.fault_activity:
+            raise KeyError(f"Fault '{fault_name}' not found in fault frame.")
+        margin = float(margin)
+        if not np.isfinite(margin) or margin < 0:
+            raise ValueError(f"The damage zone margin must be a finite number >= 0, got {margin}.")
+
+        zones = {zone.fault_name: zone for zone in self.damage_zones}
+        if margin == 0:
+            zones.pop(fault_name, None)
+        elif fault_name in zones:
+            zones[fault_name].margin = margin
+        else:
+            name = damage_zone_name(fault_name)
+            if any(elem.name == name for group in self.structural_groups for elem in group.structural_elements):
+                raise ValueError(
+                    f"The damage zone of fault '{fault_name}' would be called '{name}', which is already "
+                    "the name of a formation. Rename the formation or the fault."
+                )
+            zones[fault_name] = DamageZone(name=name, fault_name=fault_name, margin=margin,
+                                           color=DAMAGE_ZONE_DEFAULT_COLOR)
+        # Keep the zones in the order of the fault frame's faults.
+        self.damage_zones = [zones[f.name] for f in self.fault_frame.fault_elements if f.name in zones]
+
+    def get_damage_zone(self, fault_name: str) -> Optional[DamageZone]:
+        """The damage zone of a fault, or None if the fault has none."""
+        return next((zone for zone in self.damage_zones if zone.fault_name == fault_name), None)
 
     def get_surface_points_for_element(self, element_name: str) -> pd.DataFrame:
         return self.surface_points[self.surface_points["formation"] == element_name]
@@ -709,6 +794,12 @@ class StructuralFrame(_PerCellResults, BaseModel):
                     print(f"  ├─ {fault_name}: group index {idx} → {group_name}")
             else:
                 print("• Fault activity: default (all groups affected)")
+            if self.damage_zones:
+                print("• Damage zones (margin on each side of the fault):")
+                for zone in self.damage_zones:
+                    print(f"  ├─ {zone.fault_name}: {zone.name}, margin {zone.margin:g}")
+            else:
+                print("• Damage zones: none")
         else:
             print("⚡ No fault frame assigned")
 
