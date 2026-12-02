@@ -71,18 +71,27 @@ heat_capacity.
 Fault handling is an important difference between the two solver
 pipelines.
 
-In the built-in **SfePy** workflow, faults are represented as a
-**volumetric damage zone**. Mesh cells within a specified distance of
-the fault trace are reassigned to a fault-zone material. This is a
-simplified representation of a sealing or conductive fault zone rather
-than an explicit lower-dimensional discontinuity.
+Faults can enter a simulation in two ways: as a **fault damage zone**, a
+rock unit of its own set in the structural model (see the
+[structural modeling manual](../structural_modeling/Manual_structural_modeling.md#fault-damage-zones)),
+and as the **2D fault surface** (fault core) of an explicit unstructured mesh.
 
-In **GOLEM**, an explicit unstructured mesh can contain exported **2D
-fault element blocks**. `GolemFaultProperties` can then be assigned to
-those fault blocks, including an aperture used for the lower-dimensional
-fault formulation. This makes the GOLEM route suitable when the
-explicitly meshed fault surface should participate in the numerical
-model.
+In the built-in **SfePy** workflow, faults act only through their damage
+zones: SfePy has no fault elements. A damage zone is a lithology like any
+other, with its own entry in the rock properties (`<fault>_damage_zone`).
+Faults without a damage zone are not considered; the builder logs a warning
+naming them.
+
+In **GOLEM**, an explicit unstructured mesh contains exported **2D fault
+element blocks**. `GolemFaultProperties` can then be assigned to those
+fault blocks, including an aperture used for the lower-dimensional fault
+formulation. A fault with a damage zone has both: the zone as a volume with
+its own rock properties, and the 2D fault core inside it. A fault without a
+damage zone is the 2D fault only.
+
+A damage zone modelled in the structural model replaces the formations in its
+cells, so a simulation of such a fault with only its 2D core (without the
+zone) is not possible; remove the zone in the structural model instead.
 
 ### Solver execution
 
@@ -135,16 +144,10 @@ the structural model used to generate that mesh.
 
 The component accepts the following parameters:
 -   **`options`** (by clicking on **Update Controls**): Per-rock-unit properties (porosity,
-    permeability, thermal conductivity, volumetric heat capacity),
-    global fluid properties, and fault-zone properties.
+    permeability, thermal conductivity, volumetric heat capacity; fault
+    damage zones are rock units too) and global fluid properties.
 -   **`include_flow`** *(optional)*: If `False`, skips the pressure
     stage and solves pure heat conduction only. Default `True`.
--   **`enable_fault_zone`** *(optional)*: If `True`, gives cells near
-    any fault their own material (the fault-zone properties from
-    `options`) instead of treating them as ordinary lithology. Has no
-    effect if the structural model has no faults. Default `False`.
--   **`fault_zone_n_voxels`** *(optional)*: Width of the fault damage
-    zone, in structural-grid voxels. Default `1`.
 -   **`p_top`**, **`p_bottom`** *(optional)*: Pressure boundary values
     at the model top/bottom, in Pa. Default `p_top=0.0`, `p_bottom=1e6`.
 -   **`t_top`**, **`t_bottom`** *(optional)*: Temperature boundary
@@ -199,34 +202,30 @@ permeability, thermal conductivity, and heat capacity; `fluid` describes
 the pore fluid. `end_time=5e11` overrides the default diffusion-timescale
 estimate for the heat stage's end time, solved over `num_steps=3` steps.
 
-A faulted model additionally enables the damage zone:
+For a faulted model, give the fault a damage zone in the structural model
+(`frame.set_fault_damage_zone("fault", 60)` before computing it) and add the
+zone's properties like those of any rock unit:
 
 ``` python
-fault_zone_properties = RockUnitProperties(
-    name="fault_zone", porosity=0.02, permeability=1e-19, k_solid=0.5, rho_c_solid=2300000
-)
-
-builder = SfepyHydrothermalProblemBuilder(
-    mesh_results=mesh_explicit_unstructured,
-    geomodel_result=structural_model_result,
-    rock_properties=rock_properties,
-    fluid=fluid,
-    fault_zone_properties=fault_zone_properties,
-    fault_zone_n_voxels=1,
+rock_properties["fault_damage_zone"] = RockUnitProperties(
+    name="fault_damage_zone", porosity=0.02, permeability=1e-19, k_solid=0.5, rho_c_solid=2300000
 )
 ```
 
 This gives the fault a low porosity/permeability --- a sealing fault.
 Raising `permeability` above the surrounding rock instead represents a
-fracture-enhanced conduit.
+fracture-enhanced conduit. With damage zones and the PETSc solver, the
+pressure stage uses algebraic multigrid, which copes with the permeability
+contrast; without PETSc, `linear_solver="direct"` is the safer choice for
+strong contrasts.
 
 **SfePy hydrothermal problem limitations:**
 
 -   The built-in model uses a single fluid phase.
 -   Pressure-to-temperature coupling is one-way; temperature does not
     feed back into the flow field.
--   Faults are represented as a combined volumetric damage zone rather
-    than explicit interface elements.
+-   Faults act only through their damage zones (no interface elements);
+    faults without a damage zone are not considered.
 -   Engineering objects such as wells and point sources cannot be
     physically solved by this built-in workflow.
 
@@ -239,12 +238,9 @@ In the Workbench, this component requires connections to both a mesh and
 the structural model used to generate that mesh.
 
 The component accepts the following parameters:
--   **`input_file`**: Path to a complete SfePy input file (`.py`).
--   **`fault_zone_n_voxels`** *(optional)*: If set, gives cells within
-    this many structural-grid voxels of any active fault's trace their
-    own region id --- the same damage-zone cell selection
-    `Build SfePy Hydrothermal Problem` uses, referenceable from the custom
-    file as `cells of group N`.
+-   **`input_file`**: Path to a complete SfePy input file (`.py`). A fault
+    damage zone is a lithology with its own mesh group, referenced like any
+    other (`cells of group N`).
 
 In the codebase, the mesh and structural model are provided through two
 additional parameters:
@@ -259,8 +255,6 @@ Workbench are provided through three separate parameters:
 - **`rock_properties`**: Per-rock-unit hydrothermal properties,
   defined using `RockUnitProperties`.
 - **`fluid`**: Fluid properties, defined using `FluidProperties`.
-- **`fault_zone_properties`** *(optional)*: Properties of the
-  volumetric fault damage zone, defined using `RockUnitProperties`.
 
 The builder validates the mesh type, lithology mapping, and referenced cell
 groups. The equations, material definitions, and solver settings are validated by 
@@ -281,8 +275,7 @@ custom_builder = SfepyCustomBuilder(
 
 **SfePy custom problem limitations:**
 
--   Faults can only be represented as a combined volumetric damage zone
-    rather than explicit interface elements.
+-   Faults act only through their damage zones (no interface elements).
 -   Engineering objects such as wells and point sources cannot be
     physically solved. Only 3D elements can be solved. 
 
@@ -299,8 +292,9 @@ In the Workbench, this component requires connections to both a mesh and
 the structural model used to generate that mesh.
 Important inputs and controls in Workbench include:
 -   **`options`** (by clicking on **Update Controls**): Per-rock-unit properties (porosity,
-    permeability, thermal conductivity, volumetric heat capacity),
-    global fluid properties, and fault-zone properties.
+    permeability, thermal conductivity, volumetric heat capacity; fault
+    damage zones are rock units too), global fluid properties, and the
+    properties of the 2D faults (fault cores).
 -   **`p_top`**, **`p_bottom`**: Pressure boundary values.
 -   **`t_top`**, **`t_bottom`**: Temperature boundary values.
 -   **initial pressure / temperature**: Initial-state controls.

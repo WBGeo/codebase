@@ -104,6 +104,7 @@ This step combines configuration and computation. The input data, grid, and — 
 - **Interpolation method per group** (optional) — defaults to Radial Basis Function. Set per group with `frame["GroupName"].set_interpolation_method("Universal Co-Kriging")`.
 - **Interpolation parameters** (optional) — default values are estimated from the input data. Override with `frame["GroupName"].configure_interpolation_params(nelements=20000)`.
 - **Fault activity** (only relevant when a fault model is attached) — controls which stratigraphic groups are offset by each fault. `frame.set_fault_activity_by_group(fault_name="Fault-1", group_name="Strat_Series2")` marks the specified group as the youngest one affected. Groups older than or equal to it are interpolated separately in each fault domain; groups younger than it are treated as post-fault and interpolated across the full grid.
+- **Fault damage zones** (optional, per fault) — a fault can get a damage zone: every cell within a **margin** of the fault surface, on either side (zone thickness 2 × margin), becomes a lithology of its own, `<fault>_damage_zone`. In the Workbench, set the margin per fault in the options (**Fault Damage Zone Margin**, 0 = none); in the codebase, `frame.set_fault_damage_zone("Fault-1", 20)` (0 removes the zone). See [Fault damage zones](#fault-damage-zones).
 
 The computation runs the following steps in sequence:
 
@@ -119,6 +120,34 @@ The computation runs the following steps in sequence:
 - **Sufficient data required in every active fault domain.** When a fault is active for a group, the interpolation in each fault domain uses only the data points that fall within that domain. The validation step rejects domains with too few surface points for the chosen method, or without orientations for methods that need them (UCK, FDI, PLI, GeoINR); the minimum for each method is given in its section below. A domain without any surface points of a group is skipped: the group is not interpolated there. Even above the minimum, sparse data in a domain gives a less reliable result.
 
 ---
+
+### Fault damage zones
+
+A damage zone turns the rock around a fault into a rock unit of its own, so that
+meshing and simulation can give it its own properties (a sealing fault gouge, or a
+fracture-enhanced conduit).
+
+- **Which cells:** every cell whose centre lies within the margin of the fault
+  surface. The distance is measured to the fault's extended surface, so the zone has
+  no rounded ends at the model boundary.
+- **Fault activity:** the zone only replaces cells of groups the fault cuts (the
+  basement counts as cut). It reaches up to the base of the youngest group the
+  fault does not cut, on both sides of the fault, and ends flat there.
+- **Mixed models:** faults without a margin have no zone and stay 2D surfaces. The
+  2D fault surface is kept for faults with a zone too (the fault core inside the
+  zone).
+- **Overlapping zones:** where the zones of two faults overlap, each cell goes to
+  the zone of the nearest fault.
+- **Ids and surfaces:** the zones get lithology ids after the formations (in the
+  order of the faults), so the ids of the formations don't change. Each zone has
+  its boundary (the surface at the margin, two sheets) as `masked` and
+  `extended_masked` meshes, which the unstructured mesher uses.
+- **Both grids:** on an Octree Grid the octree refines along the zone boundaries.
+
+A modelled damage zone replaces the formations in its cells for everything
+downstream: meshing and simulation treat it as a rock unit. A simulation that uses
+only the 2D fault core (without the zone) is therefore not possible for a fault with
+a damage zone; remove the zone in the structural model instead.
 
 ## Interpolation Methods
 

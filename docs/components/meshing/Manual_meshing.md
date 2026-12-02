@@ -150,6 +150,12 @@ requirements than structured meshing.
 This is the only meshing method that supports embedding engineering
 objects and faults.
 
+Fault damage zones (see the
+[structural modeling manual](../structural_modeling/Manual_structural_modeling.md))
+become volumes of their own, bounded by the zone's boundary surfaces; the fault
+surface stays a 2D fault block inside the zone (the fault core). The implicit mesh
+takes the zones from the lithology block like any other rock unit.
+
 #### Engineering objects
 
 All engineering objects below are optional, loaded from CSV files, and
