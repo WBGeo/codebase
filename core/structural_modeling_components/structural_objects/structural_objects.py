@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from enum import Enum, StrEnum
-from typing import Dict, FrozenSet, List, Optional, Tuple, Union
+from typing import Dict, FrozenSet, List, NamedTuple, Optional, Tuple, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -258,6 +258,25 @@ DAMAGE_ZONE_DEFAULT_COLOR: str = "#B5446E"
 def damage_zone_name(fault_name: str) -> str:
     """Name of the damage zone of a fault, which is also its lithology name: ``<fault>_damage_zone``."""
     return f"{fault_name}_damage_zone"
+
+
+class LithologyUnit(NamedTuple):
+    """
+    One lithology of a structural model, as stored in ``lith_block``.
+
+    Attributes:
+        id: Lithology id (0 = basement).
+        name: Formation or damage zone name; ``"basement"`` for id 0.
+        color: Hex colour; None for the basement (each plot uses its own basement colour).
+        group: Name of the formation's structural group; None for the basement and damage zones.
+        damage_zone: True for a fault damage zone.
+    """
+
+    id: int
+    name: str
+    color: Optional[str]
+    group: Optional[str]
+    damage_zone: bool
 
 
 class DamageZone(StructuralElement):
@@ -631,6 +650,24 @@ class StructuralFrame(_PerCellResults, BaseModel):
     def get_damage_zone(self, fault_name: str) -> Optional[DamageZone]:
         """The damage zone of a fault, or None if the fault has none."""
         return next((zone for zone in self.damage_zones if zone.fault_name == fault_name), None)
+
+    def lithology_units(self) -> List[LithologyUnit]:
+        """
+        Every lithology of the model, in id order: basement (0), the formations
+        (oldest first) and the fault damage zones (after the formations).
+
+        Formations and damage zones get their ids when the model is computed;
+        before that only the basement is listed.
+        """
+        units = [LithologyUnit(0, "basement", None, None, False)]
+        for group in self.structural_groups:
+            for elem in group.structural_elements:
+                if elem.id is not None:
+                    units.append(LithologyUnit(elem.id, elem.name, elem.color, group.name, False))
+        for zone in self.damage_zones:
+            if zone.id is not None:
+                units.append(LithologyUnit(zone.id, zone.name, zone.color, None, True))
+        return sorted(units, key=lambda unit: unit.id)
 
     def get_surface_points_for_element(self, element_name: str) -> pd.DataFrame:
         return self.surface_points[self.surface_points["formation"] == element_name]

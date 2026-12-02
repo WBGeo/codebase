@@ -3,9 +3,10 @@ Export computed structural models: WBGeo's own ``.wbgeo_sm`` file (lossless, can
 surfaces and lithology block for other software (GOCAD TSurf, OBJ, VTK).
 
 The external formats contain the surfaces of all structural elements (``masked`` meshes, i.e. where the
-element exists in the model) and of all faults (``unmasked`` meshes). Each export also contains
-``surfaces.csv``, which lists the surfaces youngest to oldest with their group, kind (horizon or fault),
-colour and file, because these formats do not store the stratigraphic order. The VTK export also contains
+element exists in the model), the boundaries of the fault damage zones (``masked``) and all faults
+(``unmasked`` meshes). Each export also contains ``surfaces.csv``, which lists the surfaces youngest to
+oldest with their group, kind (horizon, damage_zone or fault), colour and file, because these formats do
+not store the stratigraphic order. The VTK export also contains
 the lithology block, the scalar fields and the fault domains as a grid: VTK ImageData (``.vti``) for a
 model on a regular grid, an unstructured grid of hexahedra (``.vtu``) for a model on an octree grid.
 """
@@ -40,7 +41,7 @@ EXPORT_FILE_NAME = "structural_model"
 @dataclass
 class _Surface:
     name: str
-    kind: str              # "horizon" or "fault"
+    kind: str              # "horizon", "damage_zone" (boundary of a fault damage zone) or "fault"
     group: str             # structural group of a horizon, "" for a fault
     color: Optional[str]   # hex colour, e.g. "#5fa040"
     vertices: np.ndarray   # (n, 3) float
@@ -48,7 +49,7 @@ class _Surface:
 
 
 def _surfaces(model: StructuralModelResults) -> List[_Surface]:
-    """All non-empty surfaces, horizons youngest to oldest, then faults."""
+    """All non-empty surfaces: horizons youngest to oldest, the boundaries of the fault damage zones, then faults."""
     frame = model.structural_frame
     surfaces = []
     for group in frame.structural_groups:
@@ -57,6 +58,11 @@ def _surfaces(model: StructuralModelResults) -> List[_Surface]:
             if vertices is not None and triangles is not None and len(vertices) and len(triangles):
                 surfaces.append(_Surface(element.name, "horizon", group.name, element.color,
                                          np.asarray(vertices, dtype=float), np.asarray(triangles, dtype=np.int64)))
+    for zone in frame.damage_zones:
+        vertices, triangles = zone.vertices.get(GeoMeshType.MASKED), zone.edges.get(GeoMeshType.MASKED)
+        if vertices is not None and triangles is not None and len(vertices) and len(triangles):
+            surfaces.append(_Surface(zone.name, "damage_zone", "", zone.color,
+                                     np.asarray(vertices, dtype=float), np.asarray(triangles, dtype=np.int64)))
     if frame.fault_frame is not None:
         for fault in frame.fault_frame.fault_elements:
             vertices, triangles = fault.vertices.get(FaultMeshType.UNMASKED), fault.edges.get(FaultMeshType.UNMASKED)

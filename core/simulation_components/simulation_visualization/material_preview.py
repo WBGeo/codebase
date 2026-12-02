@@ -363,6 +363,8 @@ def _structural_colors(geomodel_result: Optional[StructuralModelResults]) -> Dic
         for group in frame.structural_groups:
             for elem in group.structural_elements:
                 colors[elem.name] = elem.color
+        for zone in frame.damage_zones:
+            colors[zone.name] = zone.color
     return colors
 
 
@@ -385,9 +387,10 @@ def _material_colors(layout: _MaterialLayout) -> List[str]:
 def _legend_labels(layout: _MaterialLayout, colors: List[str], present: set) -> List[Tuple[str, str]]:
     """Legend rows grouped like plot_structural_model_3D's legend.
 
-    Faults first, then the structural groups in their stored order (youngest
-    at the top), basement, rock materials without a lithology, fractures and
-    wells. Each group has a header row followed by "• name" rows.
+    Faults first, then the fault damage zones, the structural groups in their
+    stored order (youngest at the top), basement, rock materials without a
+    lithology, fractures and wells. Each group has a header row followed by
+    "• name" rows.
     """
     sections: Dict[str, List[Tuple[str, str]]] = {}
     group_of = {}
@@ -399,6 +402,9 @@ def _legend_labels(layout: _MaterialLayout, colors: List[str], present: set) -> 
             for elem in group.structural_elements:
                 group_of[elem.name] = group.name
         element_order = [elem.name for group in frame.structural_groups for elem in group.structural_elements]
+        for zone in frame.damage_zones:
+            group_of[zone.name] = "Damage zones"
+        element_order = [zone.name for zone in frame.damage_zones] + element_order
     else:
         element_order = []
 
@@ -422,7 +428,7 @@ def _legend_labels(layout: _MaterialLayout, colors: List[str], present: set) -> 
         if row not in sections.setdefault(header, []):
             sections[header].append(row)
 
-    order = ["Faults"] + group_order + ["Basement", "Materials", "Fractures", "Wells"]
+    order = ["Faults", "Damage zones"] + group_order + ["Basement", "Materials", "Fractures", "Wells"]
     labels: List[Tuple[str, str]] = []
     for header in order:
         if header in sections:

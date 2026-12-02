@@ -268,3 +268,70 @@ def test_no_zone_meshes_without_mesh_extraction():
         result = general.compute_structural_model(frame, extract_meshes=False, verbose=False).structural_frame
     zone = result.get_damage_zone("F")
     assert zone.vertices == {} and np.any(result.lith_block == zone.id)
+
+
+# -----------------------------------------------------------------------------
+# Everything that interprets lithology ids knows the damage zones
+# -----------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def zone_model():
+    """One group cut by a vertical fault with a damage zone (id 3), computed with meshes."""
+    from core.object_components import StructuralModelResults
+    frame = _frame(ONE_GROUP, {"F": VERTICAL})
+    frame.set_fault_damage_zone("F", 0.1)
+    return StructuralModelResults(structural_frame=_compute(frame))
+
+
+def test_lithology_units_list_basement_formations_and_zones_in_id_order(zone_model):
+    units = zone_model.structural_frame.lithology_units()
+    assert [(u.id, u.name, u.group, u.damage_zone) for u in units] == [
+        (0, "basement", None, False), (1, "rock1", "A", False), (2, "rock2", "A", False),
+        (3, "F_damage_zone", None, True)]
+    assert units[3].color == zone_model.structural_frame.get_damage_zone("F").color
+
+
+def test_rock_units_for_simulation_include_the_zone(zone_model):
+    from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import enumerate_rock_units
+    assert enumerate_rock_units(zone_model) == [(0, "basement"), (1, "rock1"), (2, "rock2"), (3, "F_damage_zone")]
+
+
+def test_plots_show_the_zone(zone_model, monkeypatch):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from core.structural_modeling_components.structural_modeling_visualization import \
+        structural_modeling_visualization as viz
+    frame = zone_model.structural_frame
+    id_to_color, id_to_label = viz._lithology_colors(frame)
+    assert id_to_label[3] == "Damage zone | F_damage_zone" and id_to_color[3] == frame.get_damage_zone("F").color
+
+    monkeypatch.setattr(plt, "show", lambda *a, **k: None)
+    viz.plot_structural_model_2D(frame)
+    legend = [t.get_text() for t in plt.gcf().axes[0].get_legend().get_texts()]
+    assert "F_damage_zone" in legend
+    plt.close("all")
+
+    plotter = viz.plot_structural_model_3D(frame, show=False, off_screen=True)
+    assert any(getattr(actor, "prop", None) is not None and abs(actor.prop.opacity - 0.5) < 1e-9
+               for actor in plotter.actors.values())  # the half-transparent zone boundary
+    plotter.close()
+
+
+def test_export_lists_the_zone_boundary(zone_model):
+    import io
+    import zipfile
+    from core.structural_modeling_components.structural_model_export import export_structural_model
+    with zipfile.ZipFile(io.BytesIO(export_structural_model(zone_model, "obj").getvalue())) as archive:
+        table = archive.read("surfaces.csv").decode("utf-8")
+    rows = [line.split(",") for line in table.strip().splitlines()]
+    kinds = {row[1]: row[2] for row in rows[1:]}
+    assert kinds["F_damage_zone"] == "damage_zone" and kinds["F"] == "fault" and kinds["rock1"] == "horizon"
+
+
+def test_implicit_mesh_has_a_block_for_the_zone_and_the_mesh_plot_labels_it(zone_model):
+    from core.meshing_components.implicit.export_implicit import create_implicit_structured_mesh
+    from core.meshing_components.meshing_visualization.meshing_visualization import plot_mesh_3d
+    mesh = create_implicit_structured_mesh(geomodel_result=zone_model)
+    block_ids = sorted({int(i) for arr in mesh.cell_data["block_id"] for i in np.unique(arr)})
+    assert block_ids == [0, 1, 2, 3]
+    plot_mesh_3d(mesh, zone_model, show_plotter=False).close()

@@ -66,27 +66,15 @@ def plot_mesh_3d(
     # -------------------------------------------------
     # BUILD LABELS + COLORS
     # -------------------------------------------------
-    labels_fwd: List[str] = []
-    colors_fwd: List[str] = []
-
-    idx = 0
-
-    for group in frame.structural_groups:
-
-        for elem in group.structural_elements:
-
-            labels_fwd.append(elem.name)
-
-            colors_fwd.append(
-                elem.color
-                if elem.color is not None
-                else _FALLBACK_COLORS[idx % len(_FALLBACK_COLORS)]
-            )
-
-            idx += 1
-
-    labels = ["basement"] + list(reversed(labels_fwd))
-    colors = ["#808080"] + list(reversed(colors_fwd))
+    # In lithology id order: basement, the formations (oldest first), the fault damage zones.
+    labels: List[str] = []
+    colors: List[str] = []
+    for idx, unit in enumerate(frame.lithology_units()):
+        labels.append(unit.name)
+        if unit.id == 0:
+            colors.append("#808080")
+        else:
+            colors.append(unit.color if unit.color is not None else _FALLBACK_COLORS[(idx - 1) % len(_FALLBACK_COLORS)])
 
     # -------------------------------------------------
     # SAFE BLOCK SELECTION

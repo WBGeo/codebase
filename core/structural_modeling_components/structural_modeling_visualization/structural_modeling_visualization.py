@@ -79,14 +79,14 @@ _VTK_HEX_CORNERS = np.array(
 
 
 def _lithology_colors(frame: StructuralFrame) -> Tuple[Dict[int, str], Dict[int, str]]:
-    """Color and label per lithology id: basement (0) grey, every element its own color."""
+    """Color and label per lithology id: basement (0) grey, every formation and damage zone its own color."""
     id_to_color = {0: BASEMENT_COLOR}
     id_to_label = {0: "Basement"}
-    for group in frame.structural_groups:
-        for elem in group.structural_elements:
-            if elem.id:
-                id_to_color[elem.id] = elem.color
-                id_to_label[elem.id] = f"{group.name} | {elem.name}"
+    for unit in frame.lithology_units():
+        if unit.id == 0:
+            continue
+        id_to_color[unit.id] = unit.color
+        id_to_label[unit.id] = f"Damage zone | {unit.name}" if unit.damage_zone else f"{unit.group} | {unit.name}"
     return id_to_color, id_to_label
 
 
@@ -438,6 +438,17 @@ def plot_structural_model_3D(
 
         legend_entries.append((group.name, group_entries))
 
+    # ---------- fault damage zones: their boundary surfaces, half transparent ----------
+    zone_entries = []
+    for zone in frame.damage_zones:
+        zone_entries.append((f"• {zone.name}", zone.color))
+        if show_surface_meshes and len(zone.edges.get(mesh_type, ())):
+            plotter.add_mesh(
+                pv.PolyData(zone.vertices[mesh_type], np.insert(zone.edges[mesh_type], 0, 3, axis=1).ravel()),
+                color=zone.color, opacity=0.5, label=f"Damage zone | {zone.name}")
+    if zone_entries:
+        legend_entries.append(("Damage zones", zone_entries))
+
     if show_surface_meshes and computed and not drew_surface:
         available = sorted({str(t) for g in frame.structural_groups for e in g.structural_elements
                             for t in e.vertices})
@@ -683,6 +694,11 @@ def plot_structural_model_2D(
         legend_handles.append(plt.Line2D([0], [0], color='black', lw=0, label=rf"$\bf{{{group.name}}}$"))
         for elem in group.structural_elements:
             legend_handles.append(plt.Line2D([0], [0], color=elem.color, lw=3, label=f"{elem.name}"))
+
+    if frame.damage_zones:
+        legend_handles.append(plt.Line2D([0], [0], color='black', lw=0, label=r"$\bf{Damage\ zones}$"))
+        for zone in frame.damage_zones:
+            legend_handles.append(plt.Line2D([0], [0], color=zone.color, lw=3, label=zone.name))
 
     # add faults header + lines
     if frame.fault_frame is not None and frame.fault_frame.fault_elements:

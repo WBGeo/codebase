@@ -377,21 +377,15 @@ def check_custom_sfepy_regions(
 
 def enumerate_rock_units(geomodel_result: StructuralModelResults) -> List[Tuple[int, str]]:
     """
-    Ordered (lithology_id, formation_name), oldest(1)->youngest(N), plus
-    basement(0). A module-level function (not just a method on
+    Ordered (lithology_id, name): basement (0), the formations oldest (1) to
+    youngest (N), then the fault damage zones (N+1, ..., named
+    ``<fault>_damage_zone``), which are rock units of their own. A
+    module-level function (not just a method on
     SfepyHydrothermalProblemBuilder) so it can also be used to enumerate rock
     unit names for a smart-options form before a builder is constructed
     (see simulation_workbench_components.py).
     """
-    frame = geomodel_result.structural_frame
-    units: List[Tuple[int, str]] = [(0, "basement")]
-    # structural_groups/elements are stored youngest->oldest
-    for group in reversed(frame.structural_groups):
-        for elem in reversed(group.structural_elements):
-            if elem.id is not None:
-                units.append((elem.id, elem.name))
-    units.sort(key=lambda t: t[0])
-    return units
+    return [(unit.id, unit.name) for unit in geomodel_result.structural_frame.lithology_units()]
 
 
 def lithology_to_group_idx(geomodel_result: StructuralModelResults) -> Dict[int, int]:
