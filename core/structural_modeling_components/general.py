@@ -44,6 +44,7 @@ from scipy.ndimage import binary_dilation
 
 from core.object_components import InputData_StructuralElements, StructuralModelResults, FaultModelResults
 from core.structural_modeling_components.general_faults import check_fault_model_not_crosscutting
+from core.structural_modeling_components.damage_zones import apply_damage_zones
 from core.structural_modeling_components.structural_objects.grids.grid_classes import (
     ModelGrid,
     OctreeGrid,
@@ -990,6 +991,8 @@ def compute_structural_model(
     2) Per-domain age masks
     3) Final lithology block combining domains
     4) Per-domain masked surface meshes (optional)
+    5) Fault damage zones written into the lithology block (if any fault has one;
+       after the meshes, so the formations keep their own surfaces through the zones)
 
     Parameters
     ----------
@@ -1008,6 +1011,11 @@ def compute_structural_model(
     """
     if isinstance(frame.grid, OctreeGrid):
         # Separate octree path; the regular-grid pipeline below stays as it is.
+        if frame.damage_zones:
+            raise NotImplementedError(
+                "Fault damage zones are not available on an OctreeGrid yet. Compute the structural model "
+                "on a RegularGrid, or remove the damage zones."
+            )
         logger.info("Validating interpolation inputs ...")
         validate_interpolation_inputs(frame=frame, fault_frame=frame.fault_frame)
         return compute_structural_model_octree(frame, extract_meshes=extract_meshes)
@@ -1050,6 +1058,13 @@ def compute_structural_model(
     if extract_meshes:
         logger.info("Extracting per-domain masked meshes ...")
         extract_all_meshes_per_domain(frame=frame, component_fields=component_fields)
+
+    # 5) fault damage zones (optional)
+    if frame.damage_zones:
+        logger.info("Applying fault damage zones ...")
+        shape = frame.lith_block.shape
+        frame.lith_block = apply_damage_zones(
+            frame, frame.lith_block.ravel(), frame.grid.grid_coordinates).reshape(shape).astype(np.int32)
 
     logger.info("Pipeline complete.")
 

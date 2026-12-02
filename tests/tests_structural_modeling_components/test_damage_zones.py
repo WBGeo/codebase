@@ -1,0 +1,196 @@
+"""
+Fault damage zones in the structural model (damage_zones.py), on a regular grid.
+
+Faults and layers are generated analytically (planar faults, horizontal
+surfaces); the expected zone cells follow from the exact distance to the fault
+plane. Cells whose distance lies close to the margin are left out of the
+comparison, since the fault surface is a marching-cubes mesh of the
+interpolated fault.
+"""
+from __future__ import annotations
+
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import core.structural_modeling_components.general as general
+import core.structural_modeling_components.general_faults as general_faults
+from core.object_components import InputData_FaultElements, InputData_StructuralElements
+from core.structural_modeling_components.damage_zones import lithology_group_index
+from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid
+
+# Asymmetric resolution to catch axis-order bugs; cell centres at x = 0.025 + 0.05 k.
+GRID = dict(extent=(0.0, 1.0, 0.0, 1.0, 0.0, 1.0), resolution=(20, 6, 15))
+YS = np.linspace(0.05, 0.95, 5)
+
+
+def _plane_fault(name: str, point, normal) -> tuple[list[dict], list[dict]]:
+    """Surface points and orientations of a planar fault through ``point`` with ``normal``."""
+    normal = np.asarray(normal, float) / np.linalg.norm(normal)
+    u = np.cross(normal, [0.0, 1.0, 0.0])
+    if np.linalg.norm(u) < 1e-9:
+        u = np.array([1.0, 0.0, 0.0])
+    u /= np.linalg.norm(u)
+    v = np.cross(normal, u)
+    sp, ori = [], []
+    for a in np.linspace(-0.45, 0.45, 7):
+        for b in np.linspace(-0.45, 0.45, 5):
+            p = np.asarray(point, float) + a * u + b * v
+            sp.append({"X": p[0], "Y": p[1], "Z": p[2], "formation": name})
+            ori.append({"X": p[0], "Y": p[1], "Z": p[2], "G_x": normal[0], "G_y": normal[1], "G_z": normal[2],
+                        "formation": name})
+    return sp, ori
+
+
+def _layers(groups: dict[str, tuple[tuple[str, float], ...]]) -> InputData_StructuralElements:
+    """Horizontal surfaces across the whole model: {group: ((formation, z), ...)}, youngest first."""
+    sp, ori = [], []
+    for surfaces in groups.values():
+        for name, z in surfaces:
+            for x in np.linspace(0.05, 0.95, 6):
+                for y in YS:
+                    sp.append({"X": x, "Y": y, "Z": z, "formation": name})
+                    ori.append({"X": x, "Y": y, "Z": z, "G_x": 0.0, "G_y": 0.0, "G_z": 1.0, "formation": name})
+    return InputData_StructuralElements(
+        name="layers", mapping_object={g: tuple(n for n, _ in s) for g, s in groups.items()},
+        surface_points=pd.DataFrame(sp), orientations=pd.DataFrame(ori))
+
+
+def _frame(groups, faults: dict[str, tuple]):
+    grid = RegularGrid(**GRID)
+    sp, ori = [], []
+    for name, (point, normal) in faults.items():
+        s, o = _plane_fault(name, point, normal)
+        sp += s
+        ori += o
+    data_faults = InputData_FaultElements(name="faults", fault_names=list(faults),
+                                          fault_surface_points=pd.DataFrame(sp), fault_orientations=pd.DataFrame(ori))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        fault_model = general_faults.compute_fault_domains(
+            general_faults.build_fault_frame(input_data_fault_elements=data_faults, grid=grid))
+        return general.build_structural_frame(input_data_elements=_layers(groups), grid=grid,
+                                              fault_model_results=fault_model)
+
+
+def _compute(frame):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return general.compute_structural_model(frame, verbose=False).structural_frame
+
+
+def _distance_to_plane(grid: RegularGrid, point, normal) -> np.ndarray:
+    normal = np.asarray(normal, float) / np.linalg.norm(normal)
+    d = np.abs((grid.grid_coordinates - np.asarray(point, float)) @ normal)
+    return d.reshape(tuple(grid.resolution))
+
+
+ONE_GROUP = {"A": (("rock2", 0.62), ("rock1", 0.31))}
+TWO_GROUPS = {"Young": (("rock3", 0.74),), "Old": (("rock2", 0.52), ("rock1", 0.27))}
+VERTICAL = ((0.5, 0.5, 0.5), (1.0, 0.0, 0.0))
+
+
+def test_zone_cells_are_the_cells_within_the_margin_of_a_vertical_fault():
+    plain = _compute(_frame(ONE_GROUP, {"F": VERTICAL}))
+    frame = _frame(ONE_GROUP, {"F": VERTICAL})
+    frame.set_fault_damage_zone("F", 0.1)
+    result = _compute(frame)
+
+    zone = result.get_damage_zone("F")
+    assert zone.id == 3  # after the formations (rock1 = 1, rock2 = 2)
+    assert [e.id for e in result["A"].structural_elements] == [e.id for e in plain["A"].structural_elements]
+
+    expected = _distance_to_plane(result.grid, *VERTICAL) < 0.1  # |x - 0.5| in {0.025, 0.075, 0.125, ...}
+    assert np.array_equal(result.lith_block == zone.id, expected)
+    # Outside the zone nothing changes; the formations keep their surfaces.
+    assert np.array_equal(result.lith_block[~expected], plain.lith_block[~expected])
+    assert result["A"]["rock2"].vertices.keys() == plain["A"]["rock2"].vertices.keys()
+
+
+def test_zone_follows_a_dipping_fault():
+    fault = ((0.5, 0.5, 0.5), (np.sin(np.radians(60)), 0.0, np.cos(np.radians(60))))
+    frame = _frame(ONE_GROUP, {"F": fault})
+    frame.set_fault_damage_zone("F", 0.12)
+    result = _compute(frame)
+
+    d = _distance_to_plane(result.grid, *fault)
+    in_zone = result.lith_block == result.get_damage_zone("F").id
+    clear = np.abs(d - 0.12) > 0.02  # cells clearly inside or outside
+    assert np.array_equal(in_zone[clear], (d < 0.12)[clear])
+
+
+def test_zone_only_in_cut_groups_and_up_to_the_unconformity_on_both_sides():
+    frame = _frame(TWO_GROUPS, {"F": VERTICAL})
+    frame.set_fault_activity_by_group("F", "Old")  # the fault does not cut the young group
+    frame.set_fault_damage_zone("F", 0.1)
+    plain_frame = _frame(TWO_GROUPS, {"F": VERTICAL})
+    plain_frame.set_fault_activity_by_group("F", "Old")
+    plain = _compute(plain_frame)
+    result = _compute(frame)
+
+    zone_id = result.get_damage_zone("F").id
+    near = _distance_to_plane(result.grid, *VERTICAL) < 0.1
+    old_or_basement = lithology_group_index(plain, plain.lith_block) == 1
+    assert np.array_equal(result.lith_block == zone_id, near & old_or_basement)
+
+    # In every zone column, on both sides of the fault, the zone reaches from the
+    # bottom right up to the first cell of the young group.
+    young_ids = [e.id for e in plain["Young"].structural_elements]
+    nx = result.grid.resolution[0]
+    columns = [i for i in range(nx) if near[i, 0, 0]]
+    xs = result.grid.gridx[columns]
+    assert (xs < 0.5).any() and (xs > 0.5).any()
+    for i in columns:
+        for j in range(result.grid.resolution[1]):
+            col = result.lith_block[i, j, :]
+            top = np.flatnonzero(col == zone_id).max()
+            assert np.all(col[:top + 1] == zone_id)
+            assert col[top + 1] in young_ids
+
+
+def test_overlapping_zones_go_to_the_nearest_fault():
+    faults = {"F1": ((0.35, 0.5, 0.5), (1.0, 0.0, 0.0)), "F2": ((0.65, 0.5, 0.5), (1.0, 0.0, 0.0))}
+    frame = _frame(ONE_GROUP, faults)
+    frame.set_fault_damage_zone("F1", 0.2)
+    frame.set_fault_damage_zone("F2", 0.2)
+    result = _compute(frame)
+
+    d1 = _distance_to_plane(result.grid, *faults["F1"])
+    d2 = _distance_to_plane(result.grid, *faults["F2"])
+    id1, id2 = result.get_damage_zone("F1").id, result.get_damage_zone("F2").id
+    # Zone ids follow the fault frame's order, after the formations (1, 2).
+    order = [f.name for f in result.fault_frame.fault_elements]
+    assert [result.get_damage_zone(name).id for name in order] == [3, 4]
+    assert np.array_equal(result.lith_block == id1, (d1 < 0.2) & (d1 < d2))
+    assert np.array_equal(result.lith_block == id2, (d2 < 0.2) & (d2 < d1))
+    assert np.any((d1 < 0.2) & (d2 < 0.2))  # the zones do overlap
+
+
+def test_mixed_model_only_the_fault_with_a_zone_gets_one():
+    faults = {"F1": ((0.3, 0.5, 0.5), (1.0, 0.0, 0.0)), "F2": ((0.7, 0.5, 0.5), (1.0, 0.0, 0.0))}
+    plain = _compute(_frame(ONE_GROUP, faults))
+    frame = _frame(ONE_GROUP, faults)
+    frame.set_fault_damage_zone("F2", 0.1)
+    result = _compute(frame)
+
+    assert result.get_damage_zone("F1") is None
+    in_zone = result.lith_block == result.get_damage_zone("F2").id
+    assert np.array_equal(in_zone, _distance_to_plane(result.grid, *faults["F2"]) < 0.1)
+    assert np.array_equal(result.lith_block[~in_zone], plain.lith_block[~in_zone])
+
+
+def test_no_damage_zones_leaves_the_model_unchanged():
+    plain = _compute(_frame(ONE_GROUP, {"F": VERTICAL}))
+    frame = _frame(ONE_GROUP, {"F": VERTICAL})
+    frame.set_fault_damage_zone("F", 0.1)
+    frame.set_fault_damage_zone("F", 0)
+    assert np.array_equal(_compute(frame).lith_block, plain.lith_block)
+
+
+def test_octree_models_refuse_damage_zones_for_now(small_model2_octree):
+    frame = small_model2_octree.structural_frame.model_copy(deep=True)
+    frame.set_fault_damage_zone(frame.fault_frame.fault_elements[0].name, 50)
+    with pytest.raises(NotImplementedError, match="OctreeGrid"):
+        general.compute_structural_model(frame, verbose=False)
