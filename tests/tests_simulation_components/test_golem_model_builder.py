@@ -655,3 +655,43 @@ def test_hydrothermal_builder_gives_the_damage_zone_its_own_properties_and_keeps
     generated = path.read_text()
     assert "3.21e-17" in generated and "0.0123" in generated  # the zone's own rock properties
     assert "material_type = FRAC" in generated  # the fault core
+
+
+def test_hydrothermal_builder_matches_the_2d_block_to_its_fault(
+    model2_zone_structural_result, model2_zone_unstructured_mesh
+):
+    builder = GolemHydrothermalProblemBuilder(
+        mesh_results=model2_zone_unstructured_mesh, geomodel_result=model2_zone_structural_result,
+        fault_properties={"fault": GolemFaultProperties(name="fault", aperture=0.02)},
+    )
+    assert [builder.fault_block_faults[i] for i in builder.fault_blocks] == ["fault"]
+    assert list(builder.fault_properties) == ["fault"]
+    assert builder.dropped_fault_blocks == []
+
+
+def test_hydrothermal_builder_zone_only_leaves_the_fault_core_out(
+    model2_zone_structural_result, model2_zone_unstructured_mesh, tmp_path
+):
+    """Zone only: the mesh keeps its 2D block, GOLEM deletes it when reading the mesh."""
+    builder = GolemHydrothermalProblemBuilder(
+        mesh_results=model2_zone_unstructured_mesh, geomodel_result=model2_zone_structural_result,
+        fault_properties=GolemFaultProperties(name="fault", aperture=0.02),
+        zone_only_faults=["fault"],
+    )
+    assert builder.fault_blocks == []
+    assert len(builder.dropped_fault_blocks) == 1
+    assert model2_zone_unstructured_mesh.elements[builder.dropped_fault_blocks[0]].dim == 2
+    path = tmp_path / "zone_only.i"
+    builder.build_input_file(str(path))
+    generated = path.read_text()
+    assert "type = BlockDeletionGenerator" in generated
+    assert f"block = '{builder.dropped_fault_blocks[0] + 1}'" in generated
+    assert "material_type = FRAC" not in generated  # no fault core left
+
+
+def test_hydrothermal_builder_zone_only_needs_a_damage_zone(model2_faulted_structural_result, model2_implicit_mesh):
+    with pytest.raises(ValueError, match="no damage zone"):
+        GolemHydrothermalProblemBuilder(
+            mesh_results=model2_implicit_mesh, geomodel_result=model2_faulted_structural_result,
+            zone_only_faults=["fault"],
+        )

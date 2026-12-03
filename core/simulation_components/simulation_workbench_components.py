@@ -19,7 +19,7 @@ import pydantic
 from py_api_wbgeo import smartcontrols
 from py_api_wbgeo.nodesapi import wbgeo_component, wbgeo_type, wbgeo_inspector, InspectorHelper, \
     AnnotatedScriptType, BasicallyABufferedFile
-from py_api_wbgeo.smartcontrols import CtrlGroup, CtrlLabel, SmartInput, SmartInputFormData
+from py_api_wbgeo.smartcontrols import CtrlGroup, CtrlLabel, CtrlSelect, SmartInput, SmartInputFormData
 
 from core.object_components import MeshResults, StructuralModelResults, SimulationResults, SliceAxis, SliceAxisType
 from core.meshing_components.explicit.unstructured.mesh_data import LithoMappingMode, LithoMappingModeType, WellData
@@ -172,6 +172,8 @@ SmartHydrothermalOptions = typing.Annotated[
 # -----------------------------------------------------------------------------
 
 _DEFAULT_GOLEM_FAULT_PROPERTIES = GolemFaultProperties(name="fault")
+FAULT_ZONE_AND_CORE = "zone + core"
+FAULT_ZONE_ONLY = "zone only"
 
 
 class GolemHydrothermalOptions_Root(pydantic.BaseModel):
@@ -180,6 +182,8 @@ class GolemHydrothermalOptions_Root(pydantic.BaseModel):
     # One template is enough: GolemHydrothermalProblemBuilder duplicates it
     # across multiple exported 2D fault blocks when necessary.
     fault_properties: GolemFaultProperties = _DEFAULT_GOLEM_FAULT_PROPERTIES
+    # fault with a damage zone -> "zone + core" (default) or "zone only"
+    fault_representation: Dict[str, str] = {}
 
 
 @wbgeo_type(name='GolemHydrothermalOptions', color=palette.PARAMETER,
@@ -210,7 +214,27 @@ def golem_hydrothermal_problem_smart_options(geomodel_result: StructuralModelRes
         CtrlLabel(label='Fault Properties (used when the exported mesh contains 2D fault blocks):'),
         CtrlGroup(id='fault_properties', inner=smartcontrols.smart_group_from_type(
             GolemFaultProperties, _DEFAULT_GOLEM_FAULT_PROPERTIES)),
-    ])
+    ] + _fault_representation_controls(geomodel_result))
+
+
+def _fault_representation_controls(geomodel_result: StructuralModelResults) -> list:
+    """Per fault with a damage zone: simulate the zone with its 2D core, or the zone only."""
+    try:
+        zones = list(geomodel_result.structural_frame.damage_zones)
+    except Exception:
+        zones = []
+    if not zones:
+        return []
+    return [
+        CtrlLabel(label='Faults With a Damage Zone:'),
+        CtrlGroup(id='fault_representation', inner=[
+            CtrlSelect(label=zone.fault_name, id=zone.fault_name,
+                       options=[FAULT_ZONE_AND_CORE, FAULT_ZONE_ONLY], defaultValue=FAULT_ZONE_AND_CORE,
+                       description='zone + core: the damage zone (a rock unit) and the 2D fault inside it. '
+                                   'zone only: the damage zone without the 2D fault.')
+            for zone in zones
+        ]),
+    ]
 
 
 @wbgeo_component(identifier='wbgeo:__internal__golem_hydrothermal_problem_smart_options_to_data',
@@ -439,7 +463,9 @@ def run_simulation(problem: SfepyProblem) -> SimulationResults:
     description="Builds the GOLEM hydrothermal problem definition from a mesh "
                 "and structural model. Use the smart options to set the same "
                 "per-rock-unit and fluid properties, plus a fault-property "
-                "template for exported 2D fault blocks. This only prepares "
+                "template for exported 2D fault blocks. A fault with a damage "
+                "zone is simulated as zone + 2D fault (default) or as its zone "
+                "only. This only prepares "
                 "the problem; Docker/GOLEM is started by Run GOLEM Simulation.",
     title='Build GOLEM Hydrothermal Problem',
     color=palette.SIMULATION_BUILDER,
@@ -469,7 +495,8 @@ def build_golem_hydrothermal_problem(
     """
     :param mesh_results: The WBGeo mesh to solve on (implicit, structured, or unstructured).
     :param geomodel_result: Structural model associated with the mesh.
-    :param options: Smart GOLEM fluid/rock/fault properties.
+    :param options: Smart GOLEM fluid/rock/fault properties, and for each fault with a
+        damage zone whether its 2D fault is simulated too (zone + core) or not (zone only).
     :param p_top: Pressure Dirichlet boundary value at the model top (Pa).
     :param p_bottom: Pressure Dirichlet boundary value at the model bottom (Pa).
     :param t_top: Temperature Dirichlet boundary value at the model top (°C).
@@ -492,6 +519,8 @@ def build_golem_hydrothermal_problem(
     rock_properties = options.root.rock_properties if options and options.root.rock_properties else None
     fluid = options.root.fluid if options else None
     fault_properties = options.root.fault_properties if options else _DEFAULT_GOLEM_FAULT_PROPERTIES
+    zone_only_faults = [name for name, choice in (options.root.fault_representation.items() if options else [])
+                        if choice == FAULT_ZONE_ONLY]
 
     return GolemProblem(hydrothermal=GolemHydrothermalProblemBuilder(
         mesh_results=mesh_results,
@@ -510,6 +539,7 @@ def build_golem_hydrothermal_problem(
         num_steps=num_steps,
         output_interval=output_interval,
         print_linear_residuals=print_linear_residuals,
+        zone_only_faults=zone_only_faults,
     ))
 
 

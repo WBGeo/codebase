@@ -970,3 +970,28 @@ def test_smart_options_list_damage_zones_as_rock_units_and_have_no_fault_zone_gr
     assert "fault_zone_properties" not in ids
     rock_group = next(c for c in form.inner if getattr(c, "id", None) == "rock_properties")
     assert "fault_damage_zone" in [c.id for c in rock_group.inner]
+
+
+def test_golem_smart_options_offer_zone_only_for_faults_with_a_damage_zone(
+    model2_zone_structural_result, model2_faulted_structural_result
+):
+    form = golem_hydrothermal_problem_smart_options(model2_zone_structural_result)
+    group = next(c for c in form.inner if getattr(c, "id", None) == "fault_representation")
+    assert [c.id for c in group.inner] == ["fault"]
+    assert set(group.inner[0].options) == {swc.FAULT_ZONE_AND_CORE, swc.FAULT_ZONE_ONLY}
+    form = golem_hydrothermal_problem_smart_options(model2_faulted_structural_result)
+    assert "fault_representation" not in [getattr(c, "id", None) for c in form.inner]
+
+
+def test_build_golem_hydrothermal_problem_passes_zone_only_faults(
+    model2_zone_structural_result, model2_zone_implicit_mesh
+):
+    options = golem_hydrothermal_problem_smart_options_to_data(
+        _input=json.dumps({"root.fault_representation.fault": swc.FAULT_ZONE_ONLY}))
+    builder = build_golem_hydrothermal_problem(
+        mesh_results=model2_zone_implicit_mesh, geomodel_result=model2_zone_structural_result,
+        options=options).inner()
+    assert builder.zone_only_faults == ["fault"]
+    default = build_golem_hydrothermal_problem(
+        mesh_results=model2_zone_implicit_mesh, geomodel_result=model2_zone_structural_result).inner()
+    assert default.zone_only_faults == []

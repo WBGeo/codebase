@@ -89,9 +89,19 @@ formulation. A fault with a damage zone has both: the zone as a volume with
 its own rock properties, and the 2D fault core inside it. A fault without a
 damage zone is the 2D fault only.
 
-A damage zone modelled in the structural model replaces the formations in its
-cells, so a simulation of such a fault with only its 2D core (without the
-zone) is not possible; remove the zone in the structural model instead.
+A fault with a damage zone can also be simulated by its **zone only**: the
+GOLEM builder then leaves the fault's 2D core out of the simulation (the mesh
+itself is unchanged; GOLEM deletes the block when it reads the mesh). The
+builder finds each fault's 2D block by its position on the fault surface of
+the structural model. A damage zone modelled in the structural model replaces
+the formations in its cells, so a simulation of such a fault with only its 2D
+core (without the zone) is not possible; remove the zone in the structural
+model instead.
+
+| Fault in the structural model | SfePy | GOLEM |
+|---|---|---|
+| with damage zone | zone | zone + 2D core (default) or zone only |
+| without damage zone | not considered (warning) | 2D fault only |
 
 ### Solver execution
 
@@ -293,8 +303,10 @@ the structural model used to generate that mesh.
 Important inputs and controls in Workbench include:
 -   **`options`** (by clicking on **Update Controls**): Per-rock-unit properties (porosity,
     permeability, thermal conductivity, volumetric heat capacity; fault
-    damage zones are rock units too), global fluid properties, and the
-    properties of the 2D faults (fault cores).
+    damage zones are rock units too), global fluid properties, the
+    properties of the 2D faults (fault cores), and for each fault with a
+    damage zone whether it is simulated as **zone + core** (default) or
+    **zone only**.
 -   **`p_top`**, **`p_bottom`**: Pressure boundary values.
 -   **`t_top`**, **`t_bottom`**: Temperature boundary values.
 -   **initial pressure / temperature**: Initial-state controls.
@@ -316,7 +328,11 @@ Workbench are provided through three separate parameters:
 -   **rock properties**: Geological-unit hydrothermal properties.
 -   **fluid properties**: Properties of the fluid phase.
 -   **fault properties**: `GolemFaultProperties` for explicit 2D fault
-    blocks.
+    blocks: one template for all of them, or one entry per fault, keyed by
+    fault name.
+-   **`zone_only_faults`** *(optional)*: Faults simulated by their damage
+    zone only (their 2D core is left out); each needs a damage zone in the
+    structural model.
 
 Example call in the codebase:
 

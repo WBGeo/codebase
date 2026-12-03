@@ -1,99 +1,57 @@
 """
-From-scratch custom SfePy input file for model2 (real fault, active damage
-zone, unstructured mesh, include_flow=True) -- a two-stage (pressure -> Darcy
-velocity -> transient heat) solve via SfepyCustomBuilder, written WITHOUT
-using anything SfepyHydrothermalProblemBuilder generates.
+Custom SfePy input file for model 2 (fault with a damage zone, unstructured
+mesh, flow and heat): a two-stage solve (steady Darcy pressure -> Darcy
+velocity -> transient heat with advection) for SfepyCustomBuilder, written
+without anything SfepyHydrothermalProblemBuilder generates.
 
 WHAT THIS FILE DEMONSTRATES
------------------------------
-SfepyHydrothermalProblemBuilder generates its pressure/heat input files itself
-(build_pressure_input_file/build_heat_input_file). This file shows the
-complementary case: a two-stage hydrothermal problem (fault zone, active
-damage zone, unstructured mesh, include_flow=True) written from first
-principles for SfepyCustomBuilder, without calling
-build_pressure_input_file/build_heat_input_file and without any literal
-enumerated vertex-id list. It uses only:
-  - map_mat_id_to_lithology / enumerate_rock_units / compute_fault_zone_cell_mask
-    -- public, standalone helper functions in sfepy_model_builder.py,
-    documented as reusable by any caller wanting the same mesh-block/
-    lithology/fault-zone cell selection a custom file needs.
-  - RockUnitProperties.effective_conductivity/effective_heat_capacity --
-    public methods on a public pydantic model.
-  - SfePy's own coordinate-based boundary selectors ('vertices in (z < ...)'),
-    derived from the mesh's own node z-extent -- the standard way to write a
-    flat-boundary SfePy region by hand, independent of this codebase.
-  - The segregated pressure/heat two-stage physics, dw_advect_div_free
-    advective coupling, and data-driven diffusion-timescale default that
-    SfepyHydrothermalProblemBuilder itself implements (see
-    sfepy_model_builder.py's module docstring and
-    SfepyHydrothermalProblemBuilder's class docstring).
+---------------------------
+SfepyHydrothermalProblemBuilder generates its pressure and heat input files
+itself. This file shows the complementary case: the same kind of problem
+written by hand. It uses only
+  - the mesh groups ('cells of group N'): one group per volume block of the
+    mesh, see `regions` below;
+  - SfePy's coordinate-based boundary selectors ('vertices in (z < ...)');
+  - the segregated pressure/heat physics with dw_advect_div_free advection,
+    as SfepyHydrothermalProblemBuilder implements it (see its docstring).
 
-Verified end-to-end against a real SfepyHydrothermalProblemBuilder run with
-identical settings (same mesh, same rock/fault-zone properties,
-include_flow=True, num_steps=2): T mean agrees to within 2e-6 (36.68905 both
-sides), max node-by-node |T diff| = 9e-6 over a 10-60 range. Not expected to
-match to 0.0: this file is
-independently authored (different solver code paths, different EBC selector
-implementation inside SfePy, different floating-point operation order), so
-close agreement here demonstrates that the same technique reproduces the
-same physics, not that the two files are identical.
+The fault acts through its damage zone, a rock unit of its own
+(fault_damage_zone) set in the structural model; SfePy has no fault elements.
 
-HOW MULTI-STAGE WORKS IN A SINGLE FILE
-------------------------------------------------------------------------
-sfepy-run imports this file as a Python module (see
-sfepy.base.conf.ProblemConf.from_file -> sfepy.base.base.import_file, a real
-__import__ executing all top-level code) before it ever reads the
-module-level regions/materials/equations that define what it will actually
-solve. So "STAGE 1" below solves the steady-state Darcy pressure equation
-in-process, via SfePy's own public library API (ProblemConf.from_file +
-Problem.from_conf + .solve()) -- not sfepy-run, not a subprocess -- using its
-own self-contained conf (a separate temp file, isolated from this file's own
-top-level names). The resulting per-cell Darcy velocity is reconstructed
-directly from the nodal P1 pressure field and held in memory as
-_stage1_velocity.
-"STAGE 2" (regions/fields/variables/materials/equations/
-solvers/options at THIS file's own top level) is what sfepy-run actually
-resolves and solves -- referencing _stage1_velocity via each group's
-velocity_fn_<gid> material function.
+`regions`, `materials` and `equations` are written out literally, so that
+WBGeo can read the material values per group (plot_builder_materials, the
+material preview) without running the file.
 
 WHAT THIS FILE IS TIED TO
---------------------------
-Like every custom SfePy file, this is mesh-specific: mat_id/group numbering
-and the fault-zone cell selection only line up with model2's own
-structural_model_result/mesh_explicit_unstructured (see
-WBGeo1.0_model2.py), built with:
+-------------------------
+Like every custom SfePy file, this file is mesh-specific: the group numbers
+are the volume blocks of the mesh of WBGeo1.0_model2.py (fault damage zone of
+60 m; unstructured mesh with tolerance=50, mesh_size=50, curve_mesh_size=5).
+Another mesh can number its blocks differently (the block order follows the
+meshed volumes). Look the numbers up for your mesh with
 
-    grid = RegularGrid(extent=(0, 2500, 0, 1000, 0, 1000), resolution=(100, 40, 40))
-    data_faults = InputData_FaultElements(name="Faults_Model_2", fault_names=["fault"],
-        fault_surface_points=pd.read_csv(".../model2_surface_points_df.csv"),
-        fault_orientations=pd.read_csv(".../model2_orientations_df.csv"))
-    fault_frame = general_faults.build_fault_frame(input_data_fault_elements=data_faults, grid=grid)
-    fault_model_result = general_faults.compute_fault_domains(fault_frame)
-    data_elements = InputData_StructuralElements(name="Model_2",
-        mapping_object={"Strat_Series2": ("rock4", "rock3"), "Strat_Series1": ("rock2", "rock1")},
-        surface_points=..., orientations=...)
-    frame = general.build_structural_frame(input_data_elements=data_elements, grid=grid,
-        fault_model_results=fault_model_result)
-    structural_model_result = general.compute_structural_model(frame, extract_meshes=True)
-    mesh_explicit_unstructured = create_unstructured_mesh_data(
-        geomodel_result=structural_model_result, tolerance=50, mesh_size=20,
-        curve_mesh_size=5)
+    from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import (
+        enumerate_rock_units, map_mat_id_to_lithology)
+    names = dict(enumerate_rock_units(structural_model_result))
+    print({g: names[lith] for g, lith in map_mat_id_to_lithology(mesh_explicit_unstructured).items()})
 
-Rock/fluid/fault-zone properties (deliberately identical to
-WBGeo1.0_model2.py's own SfepyHydrothermalProblemBuilder call, so this is a fair
-comparison of technique, not different inputs) -- see that script for the
-literal values. Boundary conditions: p_top=0.0, p_bottom=1000000.0,
-t_top=10.0, t_bottom=60.0. t0=0.0, t1=5.0e11, num_steps=3 time
-increments (four stored SFePy states), include_flow=True.
+The rock and fluid properties are those of WBGeo1.0_model2.py (section 3.1).
+Boundary conditions: p_top=0, p_bottom=1e6 Pa, t_top=10, t_bottom=60 degC;
+t0=0, t1=5e11 s in three time steps.
 
-Then:
-    from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import SfepyCustomBuilder
-    from core.simulation_components.simulation_packages.sfepy.sfepy_run import run_simulation_sfepy
-    custom_builder = SfepyCustomBuilder(
-        input_file_contents=open("custom_hydrothermal.py").read(),
-        mesh_results=mesh_explicit_unstructured, geomodel_result=structural_model_result,
-        fault_zone_n_voxels=1,
-    )
+HOW MULTI-STAGE WORKS IN A SINGLE FILE
+--------------------------------------
+sfepy-run imports this file as a Python module before it reads the
+module-level regions/materials/equations it will solve. STAGE 1 below solves
+the steady Darcy pressure in-process with SfePy's library API (its own conf in
+a temporary file) and keeps the per-cell Darcy velocity in memory. STAGE 2
+(the module-level names) is the transient heat problem sfepy-run solves; it
+reads the velocity through one material function per group.
+
+Run it with:
+    custom_builder = SfepyCustomBuilder(input_file_contents=open("custom_hydrothermal.py").read(),
+                                        mesh_results=mesh_explicit_unstructured,
+                                        geomodel_result=structural_model_result)
     result = run_simulation_sfepy(custom_builder)
 """
 import os
@@ -107,329 +65,206 @@ _output_dir = os.environ.get("SFEpy_OUTPUT_DIR", "output")
 os.makedirs(_output_dir, exist_ok=True)
 
 # =======================================================================
-# STAGE 1 (module-level side effect, runs before sfepy-run ever sees this
-# file's "official" conf below): solve steady-state Darcy pressure
-# in-process via SfePy's own public library API. Region/material/equation
-# text below is assembled by THIS file's own code (not read from
-# SfepyHydrothermalProblemBuilder), and Gamma_Top/Gamma_Bottom are
-# coordinate-based selectors, not a captured vertex-id list.
+# Model input: fluid, boundary conditions, time, mesh groups and rocks
 # =======================================================================
-_stage1_conf_text = """\"\"\"
-Stage-1 conf: steady-state Darcy pressure. Authored independently of
-SfepyHydrothermalProblemBuilder.build_pressure_input_file -- coordinate-based
-boundary regions, own material/variable naming.
-\"\"\"
-import os
-import tempfile
-
-filename_mesh = os.environ.get(\'TEMP_MESH_FILE\', \'filename.mesh\')
+VISCOSITY = 1.0e-3          # Pa s
+K_FLUID = 0.6               # W/m/K
+RHO_C_FLUID = 4.186e6       # J/m3/K
+P_TOP = 0.0                 # Pa
+P_BOTTOM = 1.0e6
+T_TOP = 10.0                # degC
+T_BOTTOM = 60.0
+Z_BOTTOM = 0.0              # m, model extent in z
+Z_TOP = 1000.0
+T0 = 0.0                    # s
+T1 = 5.0e11
+N_STEPS = 3
 
 regions = {
     'Omega': 'all',
-    'Omega0': 'cells of group 0',
-    'Omega1': 'cells of group 1',
-    'Omega2': 'cells of group 2',
-    'Omega3': 'cells of group 3',
-    'Omega4': 'cells of group 4',
-    'Omega_fault': 'cells of group 12',
+    'Omega0': 'cells of group 0',  # basement
+    'Omega1': 'cells of group 1',  # fault_damage_zone
+    'Omega2': 'cells of group 2',  # rock1
+    'Omega3': 'cells of group 3',  # rock2
+    'Omega4': 'cells of group 4',  # rock3
+    'Omega5': 'cells of group 5',  # rock4
     'Gamma_Bottom': ('vertices in (z < 0.001)', 'facet'),
-    'Gamma_Top': ('vertices in (z > 999.9990000000003)', 'facet'),
+    'Gamma_Top': ('vertices in (z > 999.999)', 'facet'),
 }
+GROUPS = [int(selector.split()[-1]) for selector in regions.values()
+          if isinstance(selector, str) and selector.startswith('cells of group')]
 
-fields = {
-    \'pressure\': (\'real\', 1, \'Omega\', 1),
-}
-
-t0 = 0.0
-t1 = 500000000000.0
-num_steps = 1
-dt = (t1 - t0) / num_steps
-
-variables = {
-    \'p\': (\'unknown field\', \'pressure\', 1),
-    \'q\': (\'test field\', \'pressure\', \'p\'),
-}
-
+# Per group: bulk thermal conductivity and heat capacity (arithmetic means of solid and fluid,
+# porosity-weighted). Every energy term is divided by rho_f*c_f: better conditioning, same
+# solution; the advection coefficient is then the Darcy velocity itself. Porosity, permeability
+# and viscosity are read by stage 1 and shown by the material preview.
 materials = {
-    'm0': ({'k_over_mu': [[1e-12, 0.0, 0.0], [0.0, 1e-12, 0.0], [0.0, 0.0, 1e-12]]},),
-    'm1': ({'k_over_mu': [[1e-11, 0.0, 0.0], [0.0, 1e-11, 0.0], [0.0, 0.0, 1e-11]]},),
-    'm2': ({'k_over_mu': [[1e-11, 0.0, 0.0], [0.0, 1e-11, 0.0], [0.0, 0.0, 1e-11]]},),
-    'm3': ({'k_over_mu': [[1e-11, 0.0, 0.0], [0.0, 1e-11, 0.0], [0.0, 0.0, 1e-11]]},),
-    'm4': ({'k_over_mu': [[1e-11, 0.0, 0.0], [0.0, 1e-11, 0.0], [0.0, 0.0, 1e-11]]},),
-    'm_fault': ({'k_over_mu': [[1e-16, 0.0, 0.0], [0.0, 1e-16, 0.0], [0.0, 0.0, 1e-16]]},),
+    'therm0': ({  # basement
+        'k_eff': ((1 - 0.05) * 3.0 + 0.05 * K_FLUID) / RHO_C_FLUID,
+        'rho_c_eff': ((1 - 0.05) * 2.2e6 + 0.05 * RHO_C_FLUID) / RHO_C_FLUID,
+        'porosity': 0.05,
+        'permeability': 1e-15,
+        'viscosity': VISCOSITY,
+    },),
+    'darcy0': 'velocity_fn_0',
+    'therm1': ({  # fault_damage_zone: low porosity and permeability (a sealing fault)
+        'k_eff': ((1 - 0.02) * 0.5 + 0.02 * K_FLUID) / RHO_C_FLUID,
+        'rho_c_eff': ((1 - 0.02) * 2.3e6 + 0.02 * RHO_C_FLUID) / RHO_C_FLUID,
+        'porosity': 0.02,
+        'permeability': 1e-19,
+        'viscosity': VISCOSITY,
+    },),
+    'darcy1': 'velocity_fn_1',
+    'therm2': ({  # rock1
+        'k_eff': ((1 - 0.15) * 2.5 + 0.15 * K_FLUID) / RHO_C_FLUID,
+        'rho_c_eff': ((1 - 0.15) * 2.2e6 + 0.15 * RHO_C_FLUID) / RHO_C_FLUID,
+        'porosity': 0.15,
+        'permeability': 1e-14,
+        'viscosity': VISCOSITY,
+    },),
+    'darcy2': 'velocity_fn_2',
+    'therm3': ({  # rock2
+        'k_eff': ((1 - 0.15) * 2.5 + 0.15 * K_FLUID) / RHO_C_FLUID,
+        'rho_c_eff': ((1 - 0.15) * 2.2e6 + 0.15 * RHO_C_FLUID) / RHO_C_FLUID,
+        'porosity': 0.15,
+        'permeability': 1e-14,
+        'viscosity': VISCOSITY,
+    },),
+    'darcy3': 'velocity_fn_3',
+    'therm4': ({  # rock3
+        'k_eff': ((1 - 0.15) * 2.0 + 0.15 * K_FLUID) / RHO_C_FLUID,
+        'rho_c_eff': ((1 - 0.15) * 2.1e6 + 0.15 * RHO_C_FLUID) / RHO_C_FLUID,
+        'porosity': 0.15,
+        'permeability': 1e-14,
+        'viscosity': VISCOSITY,
+    },),
+    'darcy4': 'velocity_fn_4',
+    'therm5': ({  # rock4
+        'k_eff': ((1 - 0.15) * 2.0 + 0.15 * K_FLUID) / RHO_C_FLUID,
+        'rho_c_eff': ((1 - 0.15) * 2.1e6 + 0.15 * RHO_C_FLUID) / RHO_C_FLUID,
+        'porosity': 0.15,
+        'permeability': 1e-14,
+        'viscosity': VISCOSITY,
+    },),
+    'darcy5': 'velocity_fn_5',
 }
 
-ebcs = {
-    \'p_bottom\': (\'Gamma_Bottom\', {\'p.0\': 1000000.0}),
-    \'p_top\': (\'Gamma_Top\', {\'p.0\': 0.0}),
-}
 
-integrals = {
-    \'i\': 1,
-}
+# PETSc if petsc4py is installed (AMG copes with the permeability contrast of the
+# damage zone), otherwise a direct solver (fine for this mesh size).
+try:
+    import petsc4py  # noqa: F401
+    _HAS_PETSC = True
+except ImportError:
+    _HAS_PETSC = False
 
-equations = {
-    \'flow\': \"\"\"dw_diffusion.i.Omega0(m0.k_over_mu, q, p)
-  + dw_diffusion.i.Omega1(m1.k_over_mu, q, p)
-  + dw_diffusion.i.Omega2(m2.k_over_mu, q, p)
-  + dw_diffusion.i.Omega3(m3.k_over_mu, q, p)
-  + dw_diffusion.i.Omega4(m4.k_over_mu, q, p)
-  + dw_diffusion.i.Omega_fault(m_fault.k_over_mu, q, p)
-  = 0\"\"\",
-}
 
-solvers = {
-    # Fault pressure has a very large permeability contrast. AMG avoids
-    # the zero-pivot failures that an ILU preconditioner can produce.
-    \'ls\': (\'ls.petsc\', {
-        \'method\': \'fgmres\',
-        \'precond\': \'gamg\',
-        \'ksp_gmres_restart\': 100,
-        \'ksp_divtol\': 1.0e12,
-        \'i_max\': 500,
-        \'eps_a\': 1.0e-12,
-        \'eps_r\': 1e-8,
-        \'verbose\': 2,
-        \'ksp_monitor\': \'\',
-    }),
-    \'newton\': (\'nls.newton\', {
-        \'i_max\': 1,
-        \'eps_a\': 1e-6,
-        \'eps_r\': 1e-8,
-        \'is_linear\': True,
-        \'report_status\': True,
-    }),
-    \'ts\': (\'ts.simple\', {
-        \'t0\': t0,
-        \'t1\': t1,
-        \'n_step\': num_steps,
-        \'verbose\': 1,
-    }),
-}
+def _linear_solver(precond):
+    if not _HAS_PETSC:
+        return ('ls.scipy_direct', {})
+    options = {'method': 'fgmres', 'precond': precond, 'ksp_gmres_restart': 100, 'ksp_divtol': 1.0e12,
+               'i_max': 500, 'eps_a': 1.0e-12, 'eps_r': 1e-8, 'verbose': 2}
+    if precond == 'asm':
+        options.update({'sub_precond': 'ilu', 'pc_asm_overlap': 2, 'sub_pc_factor_levels': 3})
+    return ('ls.petsc', options)
 
+
+# =======================================================================
+# STAGE 1 (runs when sfepy-run imports this file): steady Darcy pressure,
+# solved in-process with its own conf; keeps the per-cell Darcy velocity.
+# =======================================================================
+_k_over_mu = {g: materials[f'therm{g}'][0]['permeability'] / VISCOSITY for g in GROUPS}
+_stage1_materials = {f'm{g}': ({'k_over_mu': (np.eye(3) * k).tolist()},) for g, k in _k_over_mu.items()}
+_stage1_equation = "\n  + ".join(f"dw_diffusion.i.Omega{g}(m{g}.k_over_mu, q, p)" for g in GROUPS) + "\n  = 0"
 _stage1_output_dir = tempfile.mkdtemp(prefix="stage1_pressure_")
-
-options = {
-    \'nls\': \'newton\',
-    \'ls\': \'ls\',
-    \'ts\': \'ts\',
-    \'save_times\': \'all\',
-    \'output_dir\': _stage1_output_dir,
-}
+_stage1_conf_text = f"""
+import os
+filename_mesh = os.environ.get('TEMP_MESH_FILE', 'filename.mesh')
+regions = {regions!r}
+fields = {{'pressure': ('real', 1, 'Omega', 1)}}
+variables = {{'p': ('unknown field', 'pressure', 1), 'q': ('test field', 'pressure', 'p')}}
+materials = {_stage1_materials!r}
+ebcs = {{'p_bottom': ('Gamma_Bottom', {{'p.0': {P_BOTTOM!r}}}), 'p_top': ('Gamma_Top', {{'p.0': {P_TOP!r}}})}}
+integrals = {{'i': 1}}
+equations = {{'flow': '''{_stage1_equation}'''}}
+solvers = {{
+    'ls': {_linear_solver('gamg')!r},
+    'newton': ('nls.newton', {{'i_max': 1, 'eps_a': 1e-6, 'eps_r': 1e-8, 'is_linear': True}}),
+}}
+options = {{'nls': 'newton', 'ls': 'ls', 'output_dir': {_stage1_output_dir!r}}}
 """
-_stage1_conf_path = tempfile.mktemp(suffix="_stage1_pressure.py")
+_stage1_conf_path = os.path.join(_stage1_output_dir, "stage1_pressure.py")
 with open(_stage1_conf_path, "w") as _f:
     _f.write(_stage1_conf_text)
 
 from sfepy.base.conf import ProblemConf
 from sfepy.discrete import Problem
 
-_stage1_conf = ProblemConf.from_file(_stage1_conf_path)
-_stage1_problem = Problem.from_conf(_stage1_conf, init_equations=True)
+_stage1_problem = Problem.from_conf(ProblemConf.from_file(_stage1_conf_path), init_equations=True)
 _stage1_problem.time_update()
 _stage1_state = _stage1_problem.solve()
-
-_stage1_vtk_dir = tempfile.mkdtemp()
-_stage1_vtk_path = os.path.join(_stage1_vtk_dir, "pressure.0.vtk")
+_stage1_vtk_path = os.path.join(_stage1_output_dir, "pressure.vtk")
 _stage1_problem.save_state(_stage1_vtk_path, state=_stage1_state)
 
-# Darcy velocity from the solved pressure field: v = -(k/mu) * grad(p).
-# Reconstruct grad(p) directly from the nodal P1 field. Differentiating
-# cell-averaged VTK pressure would create artificial interface jumps.
+# Darcy velocity v = -(k/mu) grad(p), with grad(p) from the nodal P1 pressure of each tetrahedron
+# (differentiating cell-averaged pressure would create artificial jumps at material interfaces).
 _grid = pv.read(_stage1_vtk_path)
 _pressure = np.asarray(_grid.point_data["p"], dtype=float).reshape(-1)
-_flat_cells = np.asarray(_grid.cells, dtype=np.int64)
-_connectivity = []
-_cursor = 0
-while _cursor < _flat_cells.size:
-    _n_cell_nodes = int(_flat_cells[_cursor])
-    _connectivity.append(_flat_cells[_cursor + 1:_cursor + 1 + _n_cell_nodes])
-    _cursor += _n_cell_nodes + 1
-if not _connectivity or any(len(_conn) != 4 for _conn in _connectivity):
-    raise ValueError(
-        "custom_hydrothermal.py expects model2's tetrahedral volume mesh"
-    )
-_connectivity = np.stack(_connectivity)
-_xyz = np.asarray(_grid.points, dtype=float)[_connectivity]
-_p_el = _pressure[_connectivity]
+_cells = _grid.cells_dict.get(pv.CellType.TETRA)
+if _cells is None or len(_cells) != _grid.n_cells:
+    raise ValueError("custom_hydrothermal.py expects a tetrahedral volume mesh")
+_xyz = np.asarray(_grid.points, dtype=float)[_cells]
 _dx = _xyz - _xyz.mean(axis=1, keepdims=True)
-_dp = _p_el - _p_el.mean(axis=1, keepdims=True)
-_normal = np.einsum("nki,nkj->nij", _dx, _dx)
-_rhs = np.einsum("nki,nk->ni", _dx, _dp)
-try:
-    _grad_p = np.linalg.solve(_normal, _rhs)
-except np.linalg.LinAlgError:
-    _grad_p = np.stack([
-        np.linalg.lstsq(_a, _b, rcond=None)[0]
-        for _a, _b in zip(_dx, _dp)
-    ])
+_dp = _pressure[_cells] - _pressure[_cells].mean(axis=1, keepdims=True)
+_grad_p = np.linalg.solve(np.einsum("nki,nkj->nij", _dx, _dx), np.einsum("nki,nk->ni", _dx, _dp))
 
-# Split by SFePy's actual global region cell IDs. Sequential offsets are
-# incorrect whenever cells belonging to material groups are interleaved.
-_group_ids_and_k_over_mu = [(0, 1e-12), (1, 1e-11), (2, 1e-11), (3, 1e-11), (4, 1e-11), (12, 1e-16)]
-_gid_to_region_name = {0: 'Omega0', 1: 'Omega1', 2: 'Omega2', 3: 'Omega3', 4: 'Omega4', 12: 'Omega_fault'}
-_stage1_velocity = {}
-for _gid, _k_over_mu in _group_ids_and_k_over_mu:
-    _region_cells = _stage1_problem.domain.regions[_gid_to_region_name[_gid]].get_cells()
-    _stage1_velocity[_gid] = -_k_over_mu * _grad_p[_region_cells]
-
-# =======================================================================
-# STAGE 2 (the "official" conf sfepy-run resolves): transient heat with
-# advection from _stage1_velocity above.
-# =======================================================================
-regions = {
-    'Omega': 'all',
-    'Omega0': 'cells of group 0',
-    'Omega1': 'cells of group 1',
-    'Omega2': 'cells of group 2',
-    'Omega3': 'cells of group 3',
-    'Omega4': 'cells of group 4',
-    'Omega_fault': 'cells of group 12',
-    'Gamma_Bottom': ('vertices in (z < 0.001)', 'facet'),
-    'Gamma_Top': ('vertices in (z > 999.9990000000003)', 'facet'),
+# Split by SfePy's own region cell ids (cells of the groups can be interleaved).
+_stage1_velocity = {
+    g: -_k_over_mu[g] * _grad_p[_stage1_problem.domain.regions[f'Omega{g}'].get_cells()]
+    for g in GROUPS
 }
 
+# =======================================================================
+# STAGE 2 (the conf sfepy-run solves): transient heat with advection
+# =======================================================================
 fields = {
     'temperature': ('real', 1, 'Omega', 1),
 }
 
-t0 = 0.0
-t1 = 500000000000.0
-# model2 requests three increments; SfePy n_step counts points including t0.
-num_steps = 3 + 1
-dt = (t1 - t0) / (num_steps - 1)
+t0 = T0
+t1 = T1
+num_steps = N_STEPS + 1  # SfePy's n_step counts the time points, including t0
+dt = (t1 - t0) / N_STEPS
 
 variables = {
     'T': ('unknown field', 'temperature', 0, 1),
     's': ('test field', 'temperature', 'T'),
 }
 
-def velocity_fn_0(ts, coors, mode=None, problem=None, **kwargs):
-    if mode != 'qp':
-        return
-    v_cells = _stage1_velocity[0]  # (n_cells_in_region, 3), from stage 1
-    n_qp_per_cell = coors.shape[0] // v_cells.shape[0]
-    v = np.repeat(v_cells, n_qp_per_cell, axis=0)
-    return {'v': v.reshape(v.shape[0], v.shape[1], 1)}
 
-def velocity_fn_1(ts, coors, mode=None, problem=None, **kwargs):
-    if mode != 'qp':
-        return
-    v_cells = _stage1_velocity[1]  # (n_cells_in_region, 3), from stage 1
-    n_qp_per_cell = coors.shape[0] // v_cells.shape[0]
-    v = np.repeat(v_cells, n_qp_per_cell, axis=0)
-    return {'v': v.reshape(v.shape[0], v.shape[1], 1)}
-
-def velocity_fn_2(ts, coors, mode=None, problem=None, **kwargs):
-    if mode != 'qp':
-        return
-    v_cells = _stage1_velocity[2]  # (n_cells_in_region, 3), from stage 1
-    n_qp_per_cell = coors.shape[0] // v_cells.shape[0]
-    v = np.repeat(v_cells, n_qp_per_cell, axis=0)
-    return {'v': v.reshape(v.shape[0], v.shape[1], 1)}
-
-def velocity_fn_3(ts, coors, mode=None, problem=None, **kwargs):
-    if mode != 'qp':
-        return
-    v_cells = _stage1_velocity[3]  # (n_cells_in_region, 3), from stage 1
-    n_qp_per_cell = coors.shape[0] // v_cells.shape[0]
-    v = np.repeat(v_cells, n_qp_per_cell, axis=0)
-    return {'v': v.reshape(v.shape[0], v.shape[1], 1)}
-
-def velocity_fn_4(ts, coors, mode=None, problem=None, **kwargs):
-    if mode != 'qp':
-        return
-    v_cells = _stage1_velocity[4]  # (n_cells_in_region, 3), from stage 1
-    n_qp_per_cell = coors.shape[0] // v_cells.shape[0]
-    v = np.repeat(v_cells, n_qp_per_cell, axis=0)
-    return {'v': v.reshape(v.shape[0], v.shape[1], 1)}
-
-def velocity_fn_12(ts, coors, mode=None, problem=None, **kwargs):
-    if mode != 'qp':
-        return
-    v_cells = _stage1_velocity[12]  # (n_cells_in_region, 3), from stage 1
-    n_qp_per_cell = coors.shape[0] // v_cells.shape[0]
-    v = np.repeat(v_cells, n_qp_per_cell, axis=0)
-    return {'v': v.reshape(v.shape[0], v.shape[1], 1)}
+def _velocity_function(group):
+    def velocity(ts, coors, mode=None, problem=None, **kwargs):
+        if mode != 'qp':
+            return
+        v_cells = _stage1_velocity[group]  # (n_cells_in_region, 3), from stage 1
+        v = np.repeat(v_cells, coors.shape[0] // v_cells.shape[0], axis=0)
+        return {'v': v.reshape(v.shape[0], v.shape[1], 1)}
+    return velocity
 
 
 def ic_temp(coor, ic=None):
-    z_min, z_max = float(np.min(coor[:, 2])), float(np.max(coor[:, 2]))
-    T_top, T_bottom = 10.0, 60.0
-    return T_top + (T_bottom - T_top) * (z_max - coor[:, 2]) / (z_max - z_min)
+    return T_TOP + (T_BOTTOM - T_TOP) * (Z_TOP - coor[:, 2]) / (Z_TOP - Z_BOTTOM)
 
-functions = {
-    'ic_temp': (ic_temp,),
-    'velocity_fn_0': (velocity_fn_0,),
-    'velocity_fn_1': (velocity_fn_1,),
-    'velocity_fn_2': (velocity_fn_2,),
-    'velocity_fn_3': (velocity_fn_3,),
-    'velocity_fn_4': (velocity_fn_4,),
-    'velocity_fn_12': (velocity_fn_12,)
-}
 
-# Normalize every energy term by rho_f*c_f. This improves conditioning but
-# does not alter the solution; the normalized advection coefficient is q.
-_rho_c_fluid = 4.186e6
-# Scalar plotting metadata does not alter the governing equations.
-materials = {
-    'therm0': ({
-        'k_eff': 2.8799999999999994 / _rho_c_fluid,
-        'rho_c_eff': 2299300 / _rho_c_fluid,
-        'porosity': 0.05,
-        'permeability': 1e-15,
-        'viscosity': 1.0e-3,
-    },),
-    'darcy0': 'velocity_fn_0',
-    'therm1': ({
-        'k_eff': 2.215 / _rho_c_fluid,
-        'rho_c_eff': 2497900 / _rho_c_fluid,
-        'porosity': 0.15,
-        'permeability': 1e-14,
-        'viscosity': 1.0e-3,
-    },),
-    'darcy1': 'velocity_fn_1',
-    'therm2': ({
-        'k_eff': 2.215 / _rho_c_fluid,
-        'rho_c_eff': 2497900 / _rho_c_fluid,
-        'porosity': 0.15,
-        'permeability': 1e-14,
-        'viscosity': 1.0e-3,
-    },),
-    'darcy2': 'velocity_fn_2',
-    'therm3': ({
-        'k_eff': 1.79 / _rho_c_fluid,
-        'rho_c_eff': 2412900 / _rho_c_fluid,
-        'porosity': 0.15,
-        'permeability': 1e-14,
-        'viscosity': 1.0e-3,
-    },),
-    'darcy3': 'velocity_fn_3',
-    'therm4': ({
-        'k_eff': 1.79 / _rho_c_fluid,
-        'rho_c_eff': 2412900 / _rho_c_fluid,
-        'porosity': 0.15,
-        'permeability': 1e-14,
-        'viscosity': 1.0e-3,
-    },),
-    'darcy4': 'velocity_fn_4',
-    'therm12': ({
-        'k_eff': 0.502 / _rho_c_fluid,
-        'rho_c_eff': 2337720 / _rho_c_fluid,
-        'porosity': 0.02,
-        'permeability': 1e-19,
-        'viscosity': 1.0e-3,
-    },),
-    'darcy12': 'velocity_fn_12',
-}
+functions = {'ic_temp': (ic_temp,), **{f'velocity_fn_{g}': (_velocity_function(g),) for g in GROUPS}}
 
 ics = {
     'ic': ('Omega', {'T.0': 'ic_temp'}),
 }
 
 ebcs = {
-    'T_bottom': ('Gamma_Bottom', {'T.0': 60.0}),
-    'T_top': ('Gamma_Top', {'T.0': 10.0}),
+    'T_bottom': ('Gamma_Bottom', {'T.0': T_BOTTOM}),
+    'T_top': ('Gamma_Top', {'T.0': T_TOP}),
 }
 
 integrals = {
@@ -452,27 +287,14 @@ equations = {
   + dw_volume_dot.i.Omega4(therm4.rho_c_eff, s, dT/dt)
   + dw_laplace.i.Omega4(therm4.k_eff, s, T)
   + dw_advect_div_free.i.Omega4(darcy4.v, s, T)
-  + dw_volume_dot.i.Omega_fault(therm12.rho_c_eff, s, dT/dt)
-  + dw_laplace.i.Omega_fault(therm12.k_eff, s, T)
-  + dw_advect_div_free.i.Omega_fault(darcy12.v, s, T)
+  + dw_volume_dot.i.Omega5(therm5.rho_c_eff, s, dT/dt)
+  + dw_laplace.i.Omega5(therm5.k_eff, s, T)
+  + dw_advect_div_free.i.Omega5(darcy5.v, s, T)
   = 0""",
 }
 
 solvers = {
-    'ls': ('ls.petsc', {
-        'method': 'fgmres',
-        'precond': 'asm',
-        'sub_precond': 'ilu',
-        'pc_asm_overlap': 2,
-        'sub_pc_factor_levels': 3,
-        'ksp_gmres_restart': 100,
-        'ksp_divtol': 1.0e12,
-        'i_max': 500,
-        'eps_a': 1.0e-12,
-        'eps_r': 1e-8,
-        'verbose': 2,
-        'ksp_monitor': '',
-    }),
+    'ls': _linear_solver('asm'),
     'newton': ('nls.newton', {
         'i_max': 1,
         'eps_a': 1e-6,

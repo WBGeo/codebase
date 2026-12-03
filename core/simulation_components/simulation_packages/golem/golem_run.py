@@ -170,7 +170,19 @@ def validate_golem_input(content: str, mesh_results, mesh_type: MeshType) -> Non
             "No material 'block = ...' assignments found inside [Materials]"
         )
 
-    expected_block_ids = set(range(1, n_mesh_blocks + 1))
+    # Blocks a BlockDeletionGenerator removes (e.g. the 2D cores of faults simulated
+    # by their damage zone only) need no material.
+    deleted_block_ids = set()
+    for section in re.finditer(
+        r"type\s*=\s*BlockDeletionGenerator(?P<body>.*?)(?=^\s*\[\]\s*$)",
+        content,
+        re.MULTILINE | re.DOTALL,
+    ):
+        block_match = re.search(r"^\s*block\s*=\s*['\"]?([^'\"#\n]+)", section.group("body"), re.MULTILINE)
+        if block_match:
+            deleted_block_ids.update(int(t) for t in block_match.group(1).split() if t.isdigit())
+
+    expected_block_ids = set(range(1, n_mesh_blocks + 1)) - deleted_block_ids
     missing_material_ids = sorted(expected_block_ids - material_block_ids)
     extra_material_ids = sorted(material_block_ids - expected_block_ids)
 

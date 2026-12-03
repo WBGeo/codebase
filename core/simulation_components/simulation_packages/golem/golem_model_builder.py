@@ -1,8 +1,10 @@
 """Build GOLEM/MOOSE model input files from WBGeo mesh and structural results.
 
-Unlike the SfePy implementation, faults remain any lower-dimensional material
-blocks already present in a WBGeo mesh. No neighbouring volume cells are
-relabelled and no fracture-zone distance search is performed.
+Faults are the lower-dimensional (2D) material blocks already present in a
+WBGeo mesh (the fault cores), plus their damage zones, which the structural
+model makes rock units of their own. No neighbouring volume cells are
+relabelled here. A fault can be simulated by its damage zone only: the builder
+then leaves its 2D core out of the simulation (the mesh itself is unchanged).
 """
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ import numpy as np
 from pydantic.dataclasses import dataclass
 
 from core.object_components import MeshResults, MeshType, StructuralModelResults
+from core.structural_modeling_components.damage_zones import distance_to_surface, fault_surface
 from core.meshing_components.explicit.unstructured.mesh_data import (
     create_unstructured_mesh_data,
 )
@@ -47,6 +50,39 @@ class GolemFaultProperties(RockUnitProperties):
     porosity: float = 1.0
     permeability: float = 1.0e-10
     aperture: float = 0.05                   # GOLEM scaling_factor_initial, m
+
+
+def _match_fault_blocks(mesh: MeshResults, geomodel_result: StructuralModelResults,
+                        block_indices: List[int]) -> Dict[int, Optional[str]]:
+    """
+    The fault each 2D mesh block lies on, by geometry: the fault surface (of the
+    structural model) closest to the block's triangles. None for a block that
+    lies on no fault (e.g. an extra plane), or when the model has no faults.
+    """
+    frame = geomodel_result.structural_frame
+    faults = list(frame.fault_frame.fault_elements) if frame.fault_frame is not None else []
+    if not block_indices or not faults:
+        return {index: None for index in block_indices}
+    surfaces = {}
+    for fault in faults:
+        try:
+            surfaces[fault.name] = fault_surface(fault)
+        except ValueError:
+            continue
+    extent = np.asarray(frame.grid.extent, dtype=float)
+    tolerance = 0.05 * float(np.linalg.norm(extent[1::2] - extent[0::2]))
+    nodes = np.asarray(mesh.nodes, dtype=float)
+    matches: Dict[int, Optional[str]] = {}
+    for index in block_indices:
+        cells = np.asarray(mesh.elements[index].data, dtype=np.int64)
+        centroids = nodes[cells].mean(axis=1)
+        if len(centroids) > 2000:
+            centroids = centroids[np.linspace(0, len(centroids) - 1, 2000).astype(np.int64)]
+        distances = {name: float(np.median(distance_to_surface(surface, centroids)))
+                     for name, surface in surfaces.items()}
+        name = min(distances, key=distances.get) if distances else None
+        matches[index] = name if name is not None and distances[name] <= tolerance else None
+    return matches
 
 
 def _block_lithology_ids(mesh: MeshResults) -> Dict[int, int]:
@@ -307,10 +343,19 @@ class GolemHydrothermalProblemBuilder:
 
     The Exodus block numbering is assumed to follow ``mesh_results.elements``.
     Implicit, structured and unstructured WBGeo meshes are accepted.
-    Three-dimensional blocks are rock units. Any exported two-dimensional
-    material blocks are faults and receive ``material_type = frac``. For an
-    unstructured mesh, WBGeo's six trailing exterior-boundary blocks are not
-    materials and are excluded before detecting faults.
+    Three-dimensional blocks are rock units, fault damage zones included. Any
+    exported two-dimensional material blocks are faults (fault cores) and receive
+    ``material_type = frac``. For an unstructured mesh, WBGeo's six trailing
+    exterior-boundary blocks are not materials and are excluded before detecting
+    faults.
+
+    ``fault_properties`` is one template for every 2D fault block, or one entry per
+    block. Entries keyed by fault name are assigned to that fault's blocks (matched
+    by geometry); otherwise they are assigned in dictionary insertion order.
+
+    ``zone_only_faults`` names faults simulated by their damage zone only: their
+    2D core is left out of the simulation (deleted when GOLEM reads the mesh).
+    Each needs a damage zone in the structural model.
     """
 
     mesh_results: MeshResults
@@ -340,6 +385,8 @@ class GolemHydrothermalProblemBuilder:
     num_steps: int = 3
     output_interval: int = 1
     print_linear_residuals: bool = False
+    # Faults simulated by their damage zone only (their 2D core is left out).
+    zone_only_faults: Optional[List[str]] = None
 
     def __post_init__(self) -> None:
         if self.mesh_results.mesh_type not in GOLEM_SUPPORTED_MESH_TYPES:
@@ -413,6 +460,23 @@ class GolemHydrothermalProblemBuilder:
         if unsupported:
             raise ValueError(f"Unsupported GOLEM material blocks: {unsupported}")
 
+        # Zone only: leave the 2D cores of these faults out of the simulation.
+        self.zone_only_faults = list(self.zone_only_faults or [])
+        frame = self.geomodel_result.structural_frame
+        for fault_name in self.zone_only_faults:
+            if frame.get_damage_zone(fault_name) is None:
+                raise ValueError(
+                    f"Fault {fault_name!r} is set to 'zone only' but has no damage zone in the "
+                    "structural model. Give it a damage zone there, or simulate its 2D core."
+                )
+        self.fault_block_faults = _match_fault_blocks(
+            self.mesh_results, self.geomodel_result, self.fault_blocks
+        )
+        self.dropped_fault_blocks = [
+            i for i in self.fault_blocks if self.fault_block_faults.get(i) in self.zone_only_faults
+        ]
+        self.fault_blocks = [i for i in self.fault_blocks if i not in self.dropped_fault_blocks]
+
         if isinstance(self.fault_properties, GolemFaultProperties):
             supplied_fault_properties = {
                 self.fault_properties.name: self.fault_properties
@@ -426,9 +490,21 @@ class GolemHydrothermalProblemBuilder:
                 "GolemFaultProperties entry per 2D fault block. Entries are "
                 "assigned in dictionary insertion order."
             )
+        # Entries keyed by fault name go to that fault's blocks.
+        block_faults = [self.fault_block_faults.get(i) for i in self.fault_blocks]
+        if (self.fault_blocks and not isinstance(self.fault_properties, GolemFaultProperties)
+                and all(name in supplied_fault_properties for name in block_faults)):
+            counts = {name: block_faults.count(name) for name in set(block_faults)}
+            seen: Dict[str, int] = {}
+            by_block = {}
+            for name in block_faults:
+                seen[name] = seen.get(name, 0) + 1
+                key = name if counts[name] == 1 else f"{name}_{seen[name]}"
+                by_block[key] = supplied_fault_properties[name]
+            supplied_fault_properties = by_block
         # One property object can represent several element blocks belonging
         # to the same physical fault.
-        if self.fault_blocks and len(supplied_fault_properties) == 1:
+        elif self.fault_blocks and len(supplied_fault_properties) == 1:
             template = next(iter(supplied_fault_properties.values()))
             supplied_fault_properties = {
                 f"{template.name}_{index + 1}": template
@@ -580,6 +656,15 @@ class GolemHydrothermalProblemBuilder:
     type = SideSetsFromNodeSetsGenerator
     input = input_mesh
   []"""
+        if self.dropped_fault_blocks:
+            # Zone only: the 2D cores of these faults are not simulated.
+            dropped = " ".join(str(i + 1) for i in self.dropped_fault_blocks)
+            boundary_generator += f"""
+  [delete_fault_cores]
+    type = BlockDeletionGenerator
+    input = create_sideset
+    block = '{dropped}'
+  []"""
 
         materials = []
         property_user_objects = []
@@ -674,7 +759,7 @@ class GolemHydrothermalProblemBuilder:
             supg_user_object = ""
 
         content = f"""# Auto-generated by GolemHydrothermalProblemBuilder.
-# Faults are the mesh's actual 2D blocks; no volume-cell damage zone is used.
+# Fault cores are the mesh's 2D blocks; fault damage zones are rock units.
 [Mesh]
   [input_mesh]
     type = FileMeshGenerator
