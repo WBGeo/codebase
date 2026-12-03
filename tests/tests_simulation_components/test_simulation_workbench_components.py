@@ -717,6 +717,41 @@ def test_inspect_plot_variable_at_a_time_uses_final_time(monkeypatch, model1_imp
     assert received["time"] == pytest.approx(max(sim.nodes_by_time))
 
 
+def _two_step_sim():
+    """Nodes on [0, 4] x [0, 2] x [0, 6] with centroid (2, 1, 3), two saved steps."""
+    sim = SimulationResults()
+    nodes = np.array([[0, 0, 0], [4, 0, 0], [0, 2, 0], [4, 2, 6]], dtype=float)
+    for t in (0.0, 10.0):
+        sim.nodes_by_time[t] = nodes
+        sim.node_data_by_time[t] = {"temperature": np.zeros(4)}
+    return sim
+
+
+@pytest.mark.parametrize("kwargs, clip_normal, clip_origin", [
+    ({}, (0.0, 1.0, 0.0), (2.0, 1.0, 1.5)),                                # cut open at the centroid by default
+    ({"cut_axis": "x", "cut_position": 3.0}, (1.0, 0.0, 0.0), (3.0, 1.0, 1.5)),
+    ({"cut_axis": "z"}, (0.0, 0.0, 1.0), (2.0, 1.0, 1.5)),
+    ({"cut_open": False, "cut_position": 99.0}, None, None),                # outer faces only, position ignored
+])
+def test_inspect_plot_variable_at_a_time_forwards_the_cut(monkeypatch, kwargs, clip_normal, clip_origin):
+    sim = _two_step_sim()
+    received = {}
+    monkeypatch.setattr(swc, "plot_variable_at_a_time", lambda simulation_result, **kw: received.update(kw))
+
+    swc.inspect_simulation_result_plot_variable_at_a_time(simulation_result=sim, **kwargs)
+
+    assert received["clip_normal"] == clip_normal
+    assert received["clip_origin"] == (pytest.approx(clip_origin) if clip_origin else None)
+    assert received["time"] == 10.0
+
+
+def test_inspect_plot_variable_at_a_time_rejects_a_cut_outside_the_mesh(monkeypatch):
+    monkeypatch.setattr(swc, "plot_variable_at_a_time", lambda simulation_result, **kw: None)
+    with pytest.raises(ValueError, match="cut_position=7 is outside the mesh: along z it must be between 0 and 6"):
+        swc.inspect_simulation_result_plot_variable_at_a_time(simulation_result=_two_step_sim(), cut_axis="z",
+                                                              cut_position=7.0)
+
+
 @pytest.mark.integration
 @pytest.mark.slow
 def test_inspect_plot_cross_section_2D_uses_mesh_centroid_as_origin(

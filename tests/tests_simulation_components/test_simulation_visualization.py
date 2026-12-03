@@ -182,3 +182,43 @@ def test_cross_section_raises_when_the_plane_misses_the_mesh():
     u_axis, v_axis, _ = _in_plane_axes((0, 1, 0))
     with pytest.raises(RuntimeError, match="does not cut the mesh"):
         _cross_sections_on_plane(sim, "T", (0.0,), (0.0, 50.0, 0.0), (0, 1, 0), u_axis, v_axis, 11)
+
+
+# -----------------------------------------------------------------------------
+# _cut_open / _line_cells -- cutting the 3D plot open and drawing wells
+# -----------------------------------------------------------------------------
+
+def test_cut_open_removes_the_side_the_normal_points_to():
+    from core.simulation_components.simulation_visualization.simulation_visualization import _cut_open
+    grid = build_grid_from_class(_hex_sim(times=(0.0,)), 0.0)
+    cut = _cut_open(grid, (0, 1, 0))  # default origin: centre, y = 1.5
+    assert cut.bounds[2] == pytest.approx(0.0)
+    assert cut.bounds[3] == pytest.approx(1.5)
+    assert "T" in cut.point_data
+    cut = _cut_open(grid, (-1, 0, 0), origin=(1.0, 0.0, 0.0))
+    assert cut.bounds[0] == pytest.approx(1.0)
+    assert cut.bounds[1] == pytest.approx(4.0)
+
+
+@pytest.mark.parametrize("normal, origin, match", [
+    ((0, 0, 0), None, "must not be"),
+    ((0, 0, 1), (0.0, 0.0, -1.0), "removes the whole mesh"),
+])
+def test_cut_open_rejects_invalid_planes(normal, origin, match):
+    from core.simulation_components.simulation_visualization.simulation_visualization import _cut_open
+    grid = build_grid_from_class(_hex_sim(times=(0.0,)), 0.0)
+    with pytest.raises(ValueError, match=match):
+        _cut_open(grid, normal, origin)
+
+
+def test_line_cells_returns_only_the_1d_elements():
+    import pyvista as pv
+    from core.simulation_components.simulation_visualization.simulation_visualization import _line_cells
+    points = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [0.2, 0.2, 0.0], [0.2, 0.2, 0.8]], dtype=float)
+    cells = np.array([4, 0, 1, 2, 3, 2, 4, 5])
+    grid = pv.UnstructuredGrid(cells, np.array([pv.CellType.TETRA, pv.CellType.LINE]), points)
+    lines = _line_cells(grid)
+    assert lines.n_cells == 1
+    assert int(lines.celltypes[0]) == pv.CellType.LINE
+    assert _line_cells(build_grid_from_class(_hex_sim(times=(0.0,)), 0.0)) is None
+    assert _line_cells(pv.PolyData(points)) is None

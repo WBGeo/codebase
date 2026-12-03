@@ -25,9 +25,9 @@ jobs:
       MKL_NUM_THREADS: "1"
       NUMBA_NUM_THREADS: "1"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -61,7 +61,7 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-results
           path: |
@@ -71,22 +71,20 @@ jobs:
 
       - name: Upload coverage HTML
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: htmlcov
           path: htmlcov/
           retention-days: 14
 
-  # Builds the docs (with the coverage report under /coverage) on every run;
-  # deploys them to https://wbgeo.github.io/ only from main, and only once the repository
-  # variable DEPLOY_DOCS is "true" (GitLab CI still deploys the docs while both pipelines run).
+  # Builds the docs (with the coverage report under /coverage) on every run.
   docs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -97,20 +95,36 @@ jobs:
           pip install mkdocs-material "mkdocstrings[python]" mkdocs-gen-files mkdocs-literate-nav
           mkdocs build --site-dir public
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: htmlcov
           path: public/coverage
 
       - name: Upload site
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: site
           path: public/
           retention-days: 14
 
+  # Deploys the docs to https://wbgeo.github.io/.
+  # Only from the main branch and the main environment,
+  # and only once the variable DEPLOY_DOCS  is "true" (and the secret DOCS_DEPLOY_KEY is set).
+  # DEPLOY_DOCS and the secret DOCS_DEPLOY_KEY live in that environment.
+  deploy-docs:
+    needs: docs
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: main
+    steps:
+      - uses: actions/download-artifact@v4
+        if: vars.DEPLOY_DOCS == 'true'
+        with:
+          name: site
+          path: public
+
       - name: Deploy to wbgeo.github.io
-        if: vars.DEPLOY_DOCS == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: vars.DEPLOY_DOCS == 'true'
         uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453
         with:
           deploy_key: ${{ secrets.DOCS_DEPLOY_KEY }}

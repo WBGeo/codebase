@@ -69,7 +69,7 @@ python -m pytest tests -q                             # full suite, roughly 8-15
 ```
 
 - Run the tests of the code you touched after each change; run the full suite
-  before opening or updating a merge request.
+  before opening or updating a pull request.
 - Long-running end-to-end tests are marked `@pytest.mark.integration` and
   `@pytest.mark.slow`.
 - `--show-plots` / `--show-plots-always` open plots from tests that support them.
@@ -208,21 +208,24 @@ The essentials:
   docker compose up -d py_runner
   ```
 
-## Git, issues and merge requests
+## Git, issues and pull requests
 
-- The public home of the project is https://github.com/WBGeo/codebase; the
-  **issues** live there. The team currently still develops on an internal GitLab
-  instance and mirrors `main` to GitHub; the full move is tracked in
-  https://github.com/WBGeo/codebase/issues/10.
-- Work on a branch, open a merge (pull) request against `main`, and run the full
-  test suite first.
-- **Reference issues by full URL** in commits and merge requests, e.g.
-  `Closes https://github.com/WBGeo/codebase/issues/4`. While development still
-  runs through the internal instance, a bare `#4` would point to the wrong issue
-  tracker; the URL form works everywhere and closes the GitHub issue once the
-  commit reaches `main`.
+- The project lives at https://github.com/WBGeo/codebase: code, issues, pull
+  requests and CI (GitHub Actions). The former GitLab instance is archived.
+- Work on a branch (or a fork), run the full test suite, and open a pull request
+  against `main`. `main` only accepts pull requests: one approving review by a
+  code owner (`.github/CODEOWNERS`), resolved review threads and the checks
+  `test`, `docs` and `dependency-review`. New commits dismiss earlier approvals.
+  Merge with a merge commit or rebase.
+- **Reference issues** in commits and pull requests with `Closes #4` (closes the
+  issue once the change reaches `main`) or `Part of #4`; use the full URL for
+  issues in other repositories, e.g.
+  `https://github.com/WBGeo/case-studies/issues/1`.
+- The Docker images (`docker-compose.yml`, GOLEM) and the package index for
+  `py_api_wbgeo` (`requirements.txt`) are still hosted in the GitLab registry;
+  keep those URLs until they move.
 - Don't commit local files: the Docker dev mounts, `own_data/`, caches such as
   `*/input_data/topography_cache/`, or credentials (a local
   `.env` holds tokens, e.g. for LiquidEarth).
 - Docs and docstrings link to https://wbgeo.github.io/ and to github.com URLs,
-  never to the internal GitLab instance (it is not publicly accessible).
+  never to the archived GitLab instance (it is not publicly accessible).
