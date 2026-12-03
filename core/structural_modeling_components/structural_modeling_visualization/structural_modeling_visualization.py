@@ -442,9 +442,13 @@ def plot_structural_model_3D(
     zone_entries = []
     for zone in frame.damage_zones:
         zone_entries.append((f"• {zone.name}", zone.color))
-        if show_surface_meshes and len(zone.edges.get(mesh_type, ())):
+        # Zones store only masked and extended masked surfaces (they never cross the unconformity);
+        # for the other mesh types show the masked ones.
+        zone_mesh_type = mesh_type if len(zone.edges.get(mesh_type, ())) else GeoMeshType.MASKED
+        if show_surface_meshes and len(zone.edges.get(zone_mesh_type, ())):
             plotter.add_mesh(
-                pv.PolyData(zone.vertices[mesh_type], np.insert(zone.edges[mesh_type], 0, 3, axis=1).ravel()),
+                pv.PolyData(zone.vertices[zone_mesh_type],
+                            np.insert(zone.edges[zone_mesh_type], 0, 3, axis=1).ravel()),
                 color=zone.color, opacity=0.5, label=f"Damage zone | {zone.name}")
     if zone_entries:
         legend_entries.append(("Damage zones", zone_entries))

@@ -141,7 +141,11 @@ fracture-enhanced conduit).
 - **Ids and surfaces:** the zones get lithology ids after the formations (in the
   order of the faults), so the ids of the formations don't change. Each zone has
   its boundary (the surface at the margin, two sheets) as `masked` and
-  `extended_masked` meshes, which the unstructured mesher uses.
+  `extended_masked` meshes, which the unstructured mesher uses. A zone never crosses
+  the unconformity, so it has no unmasked surfaces; for the other mesh types, the 3D
+  plot shows its masked surfaces.
+- **Colours:** each zone gets its own default colour, by the position of its fault in
+  the fault model; `frame.get_damage_zone("Fault-1").set_color("#123456")` changes it.
 - **Both grids:** on an Octree Grid the octree refines along the zone boundaries.
 
 A modelled damage zone replaces the formations in its cells for everything

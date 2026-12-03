@@ -251,8 +251,12 @@ class StructuralElement(BaseModel):
             raise KeyError(f"Mesh '{mesh_type}' not found in element '{self.name}'.")
 
 
-#: Colour of a damage zone until one is set with ``set_color``.
-DAMAGE_ZONE_DEFAULT_COLOR: str = "#B5446E"
+#: Default colours of damage zones, by the position of their fault in the fault frame (cycled),
+#: so the zones of different faults differ; ``set_color`` overrides them. Strong colours that stand
+#: out from the formation colours.
+DAMAGE_ZONE_COLORS: Tuple[str, ...] = ("#B5446E", "#6A3D9A", "#C0392B", "#0E7C86", "#D35400", "#2C3E9E")
+#: Default colour of the damage zone of the first fault.
+DAMAGE_ZONE_DEFAULT_COLOR: str = DAMAGE_ZONE_COLORS[0]
 
 
 def damage_zone_name(fault_name: str) -> str:
@@ -642,8 +646,9 @@ class StructuralFrame(_PerCellResults, BaseModel):
                     f"The damage zone of fault '{fault_name}' would be called '{name}', which is already "
                     "the name of a formation. Rename the formation or the fault."
                 )
+            fault_index = [f.name for f in self.fault_frame.fault_elements].index(fault_name)
             zones[fault_name] = DamageZone(name=name, fault_name=fault_name, margin=margin,
-                                           color=DAMAGE_ZONE_DEFAULT_COLOR)
+                                           color=DAMAGE_ZONE_COLORS[fault_index % len(DAMAGE_ZONE_COLORS)])
         # Keep the zones in the order of the fault frame's faults.
         self.damage_zones = [zones[f.name] for f in self.fault_frame.fault_elements if f.name in zones]
 

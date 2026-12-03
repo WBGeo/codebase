@@ -10,6 +10,7 @@ from pydantic_core import to_jsonable_python
 from core.object_components import StructuralModelResults
 from core.structural_modeling_components import structural_model_file as smf
 from core.structural_modeling_components.structural_objects.structural_objects import (  # type: ignore
+    DAMAGE_ZONE_COLORS,
     DAMAGE_ZONE_DEFAULT_COLOR,
     DamageZone,
     StructuralElement,
@@ -412,7 +413,7 @@ def test_set_change_and_remove_a_damage_zone():
     zone = sf.get_damage_zone("F1")
     assert isinstance(zone, DamageZone) and isinstance(zone, StructuralElement)
     assert (zone.name, zone.fault_name, zone.margin) == ("F1_damage_zone", "F1", 20.0)
-    assert zone.color == DAMAGE_ZONE_DEFAULT_COLOR
+    assert zone.color in DAMAGE_ZONE_COLORS
     assert zone.id is None  # assigned when the model is computed
     assert sf.get_damage_zone("F2") is None  # mixed model: F2 stays a 2D fault only
 
@@ -499,3 +500,15 @@ def test_damage_zones_survive_the_structural_model_file():
         smf.structural_model_to_bytes(StructuralModelResults(structural_frame=frame)))
     _assert_same_zones(loaded.structural_frame, frame)
 
+
+def test_damage_zones_of_different_faults_get_different_default_colours():
+    sf = _frame_with_faults("F1", "F2")
+    sf.set_fault_damage_zone("F1", 20)
+    sf.set_fault_damage_zone("F2", 20)
+    colours = [sf.get_damage_zone(f).color for f in ("F1", "F2")]
+    assert len(set(colours)) == 2 and set(colours) <= set(DAMAGE_ZONE_COLORS)
+    # by the fault's position, so removing and re-adding a zone gives it the same colour again
+    sf.set_fault_damage_zone("F1", 0)
+    sf.set_fault_damage_zone("F1", 30)
+    assert sf.get_damage_zone("F1").color == colours[0]
+    assert DAMAGE_ZONE_DEFAULT_COLOR == DAMAGE_ZONE_COLORS[0]

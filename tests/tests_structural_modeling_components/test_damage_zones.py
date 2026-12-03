@@ -455,3 +455,21 @@ def test_mesh_plot_colours_each_block_by_its_rock_unit_not_its_position(zone_mod
     for actor, unit in zip(actors, units):
         assert actor.prop.color == pv.Color(expected[unit])
     plotter.close()
+
+
+def test_3d_plot_shows_masked_zone_surfaces_for_mesh_types_a_zone_does_not_have(zone_model):
+    """Zones store only masked and extended masked surfaces; other mesh types fall back to masked."""
+    import pyvista as pv
+    from core.structural_modeling_components.structural_objects.structural_objects import GeoMeshType
+    from core.structural_modeling_components.structural_modeling_visualization.structural_modeling_visualization import (
+        plot_structural_model_3D)
+    zone = zone_model.structural_frame.damage_zones[0]
+    assert len(zone.edges.get(GeoMeshType.UNMASKED, ())) == 0
+    counts = {}
+    for mesh_type in (GeoMeshType.MASKED, GeoMeshType.UNMASKED):
+        plotter = plot_structural_model_3D(zone_model.structural_frame, mesh_type=mesh_type, show_points=False,
+                                           show_orientations=False, off_screen=True, show=False)
+        counts[mesh_type] = sum(1 for a in plotter.renderer.actors.values()
+                                if hasattr(a, "prop") and a.prop.color == pv.Color(zone.color))
+        plotter.close()
+    assert counts[GeoMeshType.MASKED] == counts[GeoMeshType.UNMASKED] >= 1
