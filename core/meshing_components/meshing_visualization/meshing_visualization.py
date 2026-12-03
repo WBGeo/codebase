@@ -126,7 +126,23 @@ def plot_mesh_3d(
     # -------------------------------------------------
     plotter = pv.Plotter(off_screen=not show_plotter)
 
-    plotted: List[int] = []
+    # The rock unit of each mesh block is its block_id (the block order does not follow the
+    # lithology ids, e.g. a damage zone between formations or a formation split by a fault).
+    block_ids = (mesh_results.cell_data or {}).get("block_id")
+
+    def unit_of_block(i: int) -> int:
+        if block_ids is not None and i < len(block_ids) and len(block_ids[i]):
+            values = np.unique(np.asarray(block_ids[i]))
+            if len(values) == 1 and values[0] >= 0:
+                return int(values[0])
+        return i
+
+    def label_and_color(unit: int):
+        label = labels[unit] if unit < len(labels) else f"Block {unit}"
+        color = colors[unit] if unit < len(colors) else _FALLBACK_COLORS[unit % len(_FALLBACK_COLORS)]
+        return label, color
+
+    plotted_units: List[int] = []
 
     for i in block_indices:
 
@@ -135,33 +151,21 @@ def plot_mesh_3d(
         if block is None:
             continue
 
-        color = (
-            colors[i]
-            if i < len(colors)
-            else _FALLBACK_COLORS[i % len(_FALLBACK_COLORS)]
-        )
-
+        unit = unit_of_block(i)
         plotter.add_mesh(
             block,
             show_edges=True,
             style=style,
-            color=color,
+            color=label_and_color(unit)[1],
         )
 
-        plotted.append(i)
+        if unit not in plotted_units:
+            plotted_units.append(unit)
 
     # -------------------------------------------------
     # LEGEND
     # -------------------------------------------------
-    legend_entries = [
-        [
-            labels[i] if i < len(labels) else f"Block {i}",
-            colors[i]
-            if i < len(colors)
-            else _FALLBACK_COLORS[i % len(_FALLBACK_COLORS)],
-        ]
-        for i in reversed(plotted)
-    ]
+    legend_entries = [list(label_and_color(unit)) for unit in sorted(plotted_units, reverse=True)]
 
     if legend_entries:
 

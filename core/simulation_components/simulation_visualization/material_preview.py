@@ -467,22 +467,24 @@ def _plot_property(layout: _MaterialLayout, property_name: str, *, style: str, s
     if not valid.any():
         raise ValueError(f"No mesh cells have a numeric value for {name!r}.")
 
+    # One actor per material on a shared colour range: a single semi-transparent grid would
+    # show only its outer surface, hiding interior boundaries such as those of fault damage
+    # zones. Faults, fractures and wells are drawn nearly opaque.
+    clim = (float(values[valid].min()), float(values[valid].max()))
     plotter = pv.Plotter(off_screen=not show_plotter)
-    part = layout.grid.extract_cells(np.flatnonzero(valid))
-    part.cell_data[name] = values[valid]
-    plotter.add_mesh(part, scalars=name, cmap=cmap, style=style, show_edges=show_edges,
-                     opacity=opacity, scalar_bar_args={"title": name})
-    # A single semi-transparent grid shows interior faults, fractures and
-    # wells only where they reach the outer surface. Draw them again as a
-    # separate, nearly opaque actor on the same colour range.
-    feature = np.array([m.category != "rock" for m in layout.materials] + [False])[layout.cell_material]
-    feature_cells = np.flatnonzero(feature & valid)
-    if feature_cells.size:
-        features = layout.grid.extract_cells(feature_cells)
-        features.cell_data[name] = values[feature_cells]
-        plotter.add_mesh(features, scalars=name, cmap=cmap, style=style, show_edges=False,
-                         clim=(float(values[valid].min()), float(values[valid].max())),
-                         opacity=min(1.0, max(opacity, 0.9)), show_scalar_bar=False)
+    first = True
+    for index, material in enumerate(layout.materials):
+        cells = np.flatnonzero((layout.cell_material == index) & valid)
+        if cells.size == 0:
+            continue
+        part = layout.grid.extract_cells(cells)
+        part.cell_data[name] = values[cells]
+        rock = material.category == "rock"
+        plotter.add_mesh(part, scalars=name, cmap=cmap, clim=clim, style=style,
+                         show_edges=show_edges if rock else False,
+                         opacity=opacity if rock else min(1.0, max(opacity, 0.9)),
+                         show_scalar_bar=first, scalar_bar_args={"title": name})
+        first = False
     return _finish(plotter, show_plotter)
 
 

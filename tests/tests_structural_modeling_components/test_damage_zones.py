@@ -432,3 +432,26 @@ def test_unstructured_mesh_has_a_zone_volume_and_keeps_the_fault_as_2d_core(zone
                  if b.type == "tetra" and int(np.unique(ids)[0]) == zone_id]
     centres = np.vstack([nodes[t].mean(axis=1) for t in zone_tets])
     assert np.mean(np.abs(centres[:, 0] - 0.5) < 0.1 + 0.05) > 0.95  # the zone volume lies within the margin
+
+
+def test_mesh_plot_colours_each_block_by_its_rock_unit_not_its_position(zone_model):
+    """The block order of a mesh need not follow the lithology ids (e.g. a damage zone meshed
+    between formations): reversed blocks must keep their unit colours."""
+    import pyvista as pv
+    from core.object_components import MeshResults
+    from core.meshing_components.implicit.export_implicit import create_implicit_structured_mesh
+    from core.meshing_components.meshing_visualization.meshing_visualization import plot_mesh_3d
+    mesh = create_implicit_structured_mesh(geomodel_result=zone_model)
+    reversed_mesh = MeshResults(nodes=mesh.nodes, elements=mesh.elements[::-1], mesh_type=mesh.mesh_type,
+                                point_sets=mesh.point_sets,
+                                cell_data={k: v[::-1] for k, v in mesh.cell_data.items()})
+    expected = {}
+    for unit in zone_model.structural_frame.lithology_units():
+        expected[unit.id] = "#808080" if unit.id == 0 else unit.color
+    plotter = plot_mesh_3d(reversed_mesh, zone_model, show_plotter=False)
+    actors = [a for a in plotter.renderer.actors.values() if isinstance(a, pv.Actor)]
+    units = [int(np.unique(ids)[0]) for ids in reversed_mesh.cell_data["block_id"]]
+    assert len(actors) == len(units)
+    for actor, unit in zip(actors, units):
+        assert actor.prop.color == pv.Color(expected[unit])
+    plotter.close()

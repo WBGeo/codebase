@@ -160,6 +160,35 @@ def test_cross_section_leaves_points_outside_a_concave_mesh_empty():
     np.testing.assert_allclose(Z[inside], (UG + 2 * VG)[inside], atol=1e-9)
 
 
+def test_cross_section_ignores_2d_fault_elements_inside_the_mesh():
+    """A GOLEM result also holds the 2D fault elements (fault core); next to them the probe used
+    to pick a triangle as the containing cell and left the point empty."""
+    from core.simulation_components.simulation_visualization.simulation_visualization import _cross_sections_on_plane
+    sim = _hex_sim(times=(0.0,))
+    nodes = sim.nodes_by_time[0.0]
+    # a dipping fault surface x = 1 + 0.4 z through the cells, as its own (non-conforming) triangles
+    ys, zs = np.linspace(0, 3, 7), np.linspace(0, 5, 11)
+    fault = np.array([[1 + 0.4 * z, y, z] for y in ys for z in zs])
+    first = len(nodes)
+    triangles = []
+    for i in range(len(ys) - 1):
+        for j in range(len(zs) - 1):
+            a, b = first + i * len(zs) + j, first + (i + 1) * len(zs) + j
+            triangles += [3, a, b, b + 1, 3, a, b + 1, a + 1]
+    nodes = np.vstack([nodes, fault])
+    sim.nodes_by_time[0.0] = nodes
+    sim.node_data_by_time[0.0] = {"T": nodes[:, 0] + 2 * nodes[:, 2]}
+    sim.cells_by_time[0.0] = np.concatenate([sim.cells_by_time[0.0], np.asarray(triangles, dtype=np.int64)])
+    sim.celltypes_by_time[0.0] = np.concatenate([sim.celltypes_by_time[0.0],
+                                                 np.full(len(triangles) // 4, 5, dtype=np.int64)])
+    u_axis, v_axis, _ = _in_plane_axes((0, 1, 0))
+
+    UG, VG, (Z,) = _cross_sections_on_plane(sim, "T", (0.0,), (0.0, 1.3, 0.0), (0, 1, 0), u_axis, v_axis, 41)
+
+    assert not np.isnan(Z).any()
+    np.testing.assert_allclose(Z, UG + 2 * VG, atol=1e-9)
+
+
 def test_cross_section_on_an_oblique_plane():
     from core.simulation_components.simulation_visualization.simulation_visualization import _cross_sections_on_plane
     sim = _hex_sim(times=(0.0,))
@@ -222,3 +251,10 @@ def test_line_cells_returns_only_the_1d_elements():
     assert int(lines.celltypes[0]) == pv.CellType.LINE
     assert _line_cells(build_grid_from_class(_hex_sim(times=(0.0,)), 0.0)) is None
     assert _line_cells(pv.PolyData(points)) is None
+
+
+def test_section_titles_name_an_axis_plane_by_its_coordinate():
+    from core.simulation_components.simulation_visualization.simulation_visualization import _format_plane
+    assert _format_plane((1250.0, 500.0, 500.0), (0, 1, 0)) == "y = 500"
+    assert _format_plane((10.0, 0.0, 0.0), (-1, 0, 0)) == "x = 10"
+    assert _format_plane((1.0, 2.0, 3.0), (1, 1, 0)) == "origin=(1, 2, 3), normal=(1, 1, 0)"
