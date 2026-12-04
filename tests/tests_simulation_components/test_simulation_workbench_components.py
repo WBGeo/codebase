@@ -983,6 +983,21 @@ def test_golem_smart_options_offer_zone_only_for_faults_with_a_damage_zone(
     assert "fault_representation" not in [getattr(c, "id", None) for c in form.inner]
 
 
+
+def test_golem_smart_options_show_a_note_instead_of_the_choice_for_a_mesh_without_2d_faults(
+    model2_zone_structural_result, model2_zone_implicit_mesh
+):
+    """Only the unstructured mesh has 2D faults; with any other mesh a zone can only be simulated as zone only."""
+    form = golem_hydrothermal_problem_smart_options(model2_zone_structural_result, model2_zone_implicit_mesh)
+    assert "fault_representation" not in [getattr(c, "id", None) for c in form.inner]
+    notes = [c.label for c in form.inner if "zone only" in (getattr(c, "label", "") or "")]
+    assert len(notes) == 1 and "fault" in notes[0] and "no 2D faults" in notes[0]
+
+
+def test_golem_smart_options_read_the_mesh_as_well():
+    assert swc.SmartGolemHydrothermalOptions.__metadata__[0].inputs == ["geomodel_result", "mesh_results"]
+
+
 def test_build_golem_hydrothermal_problem_passes_zone_only_faults(
     model2_zone_structural_result, model2_zone_implicit_mesh
 ):

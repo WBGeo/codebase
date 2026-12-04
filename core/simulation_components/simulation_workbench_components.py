@@ -37,7 +37,7 @@ from core.simulation_components.simulation_packages.simulation_export import (
 )
 from core.simulation_components.simulation_packages.golem.golem_model_builder import (
     GolemCustomBuilder, GolemFaultProperties, GolemHydrothermalProblemBuilder,
-    GolemSimpleReservoirBuilder,
+    GolemSimpleReservoirBuilder, mesh_has_2d_fault_blocks,
 )
 from core.simulation_components.simulation_packages.golem.golem_run import (
     run_simulation_golem as _run_simulation_golem,
@@ -194,8 +194,13 @@ class GolemHydrothermalOptions(pydantic.BaseModel):
 
 @wbgeo_component(identifier='wbgeo:__internal__golem_hydrothermal_problem_smart_options',
                  title='golem_hydrothermal_problem_smart_options')
-def golem_hydrothermal_problem_smart_options(geomodel_result: StructuralModelResults) -> CtrlGroup:
-    """(Internal) smart form for GOLEM fluid/rock/fault properties."""
+def golem_hydrothermal_problem_smart_options(geomodel_result: StructuralModelResults,
+                                             mesh_results: Optional[MeshResults] = None) -> CtrlGroup:
+    """(Internal) smart form for GOLEM fluid/rock/fault properties.
+
+    The mesh decides whether the faults with a damage zone get a choice: only a mesh with 2D fault
+    blocks (the unstructured mesh) can simulate a zone with its 2D core.
+    """
     try:
         rock_units = enumerate_rock_units(geomodel_result)
     except Exception:
@@ -214,17 +219,27 @@ def golem_hydrothermal_problem_smart_options(geomodel_result: StructuralModelRes
         CtrlLabel(label='Fault Properties (used when the exported mesh contains 2D fault blocks):'),
         CtrlGroup(id='fault_properties', inner=smartcontrols.smart_group_from_type(
             GolemFaultProperties, _DEFAULT_GOLEM_FAULT_PROPERTIES)),
-    ] + _fault_representation_controls(geomodel_result))
+    ] + _fault_representation_controls(geomodel_result, mesh_results))
 
 
-def _fault_representation_controls(geomodel_result: StructuralModelResults) -> list:
-    """Per fault with a damage zone: simulate the zone with its 2D core, or the zone only."""
+def _fault_representation_controls(geomodel_result: StructuralModelResults,
+                                   mesh_results: Optional[MeshResults] = None) -> list:
+    """Per fault with a damage zone: simulate the zone with its 2D core, or the zone only.
+
+    A mesh without 2D fault blocks (implicit, structured) can only simulate the zone: no choice then,
+    just a note. Without a mesh (not connected or not computed yet) the choice is offered.
+    """
     try:
         zones = list(geomodel_result.structural_frame.damage_zones)
     except Exception:
         zones = []
     if not zones:
         return []
+    if mesh_results is not None and not mesh_has_2d_fault_blocks(mesh_results):
+        return [CtrlLabel(label='Faults With a Damage Zone: '
+                                + ', '.join(zone.fault_name for zone in zones)
+                                + ' (simulated as zone only: this mesh has no 2D faults; '
+                                  'use the unstructured mesh for zone + core).')]
     return [
         CtrlLabel(label='Faults With a Damage Zone:'),
         CtrlGroup(id='fault_representation', inner=[
@@ -247,7 +262,7 @@ def golem_hydrothermal_problem_smart_options_to_data(
 
 SmartGolemHydrothermalOptions = typing.Annotated[
     GolemHydrothermalOptions,
-    SmartInput(inputs=['geomodel_result'],
+    SmartInput(inputs=['geomodel_result', 'mesh_results'],
                to_form=golem_hydrothermal_problem_smart_options,
                to_data=golem_hydrothermal_problem_smart_options_to_data),
 ]

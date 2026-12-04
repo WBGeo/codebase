@@ -9,6 +9,7 @@ then leaves its 2D core out of the simulation (the mesh itself is unchanged).
 from __future__ import annotations
 
 import inspect
+import logging
 import re
 from typing import Any, ClassVar, Dict, List, Optional, Tuple, Union
 
@@ -37,6 +38,8 @@ from core.simulation_components.simulation_packages.golem.golem_input_parser imp
 )
 from core import workbench_palette as palette
 
+logger = logging.getLogger(__name__)
+
 #: Mesh types GOLEM builders accept (the single place to extend, e.g. for octree meshes).
 GOLEM_SUPPORTED_MESH_TYPES = frozenset({
     MeshType.IMPLICIT,
@@ -50,6 +53,44 @@ class GolemFaultProperties(RockUnitProperties):
     porosity: float = 1.0
     permeability: float = 1.0e-10
     aperture: float = 0.05                   # GOLEM scaling_factor_initial, m
+
+
+def mesh_has_2d_fault_blocks(mesh: MeshResults) -> bool:
+    """Whether the mesh embeds faults as 2D blocks (only the unstructured mesh does).
+
+    The unstructured mesh ends with six 2D boundary blocks; they are not faults.
+    """
+    n_material = len(mesh.elements) - 6 if mesh.mesh_type == MeshType.UNSTRUCTURED else len(mesh.elements)
+    return any(block.dim == 2 for block in mesh.elements[:max(n_material, 0)])
+
+
+def _warn_about_faults_without_2d_blocks(frame, faults_with_blocks: set, zone_only_faults: set) -> None:
+    """Warn about faults the simulation can't represent as chosen because the mesh has no 2D block for them.
+
+    Only the unstructured mesh embeds faults as 2D blocks; implicit and structured meshes have none.
+    A fault with a damage zone set to "zone + core" then runs as zone only, and a fault without a
+    damage zone only offsets the rock units.
+    """
+    if frame.fault_frame is None:
+        return
+    with_zone = {zone.fault_name for zone in frame.damage_zones}
+    missing = [fault.name for fault in frame.fault_frame.fault_elements if fault.name not in faults_with_blocks]
+    as_zone_only = [name for name in missing if name in with_zone and name not in zone_only_faults]
+    not_considered = [name for name in missing if name not in with_zone]
+    if as_zone_only:
+        logger.warning(
+            "Fault(s) %s are simulated as zone only (their damage zone, without a 2D core): the mesh has "
+            "no 2D fault block for them. Only the unstructured mesh embeds faults as 2D blocks; use it to "
+            "simulate a fault as zone + core.",
+            ", ".join(as_zone_only),
+        )
+    if not_considered:
+        logger.warning(
+            "Fault(s) %s have no damage zone and the mesh has no 2D fault block for them: they are NOT "
+            "considered as faults in this simulation (they only offset the rock units). To include a fault, "
+            "use the unstructured mesh (2D fault) or give it a damage zone in the structural model.",
+            ", ".join(not_considered),
+        )
 
 
 def _match_fault_blocks(mesh: MeshResults, geomodel_result: StructuralModelResults,
@@ -476,6 +517,8 @@ class GolemHydrothermalProblemBuilder:
             i for i in self.fault_blocks if self.fault_block_faults.get(i) in self.zone_only_faults
         ]
         self.fault_blocks = [i for i in self.fault_blocks if i not in self.dropped_fault_blocks]
+        _warn_about_faults_without_2d_blocks(frame, set(self.fault_block_faults.values()),
+                                             set(self.zone_only_faults))
 
         if isinstance(self.fault_properties, GolemFaultProperties):
             supplied_fault_properties = {

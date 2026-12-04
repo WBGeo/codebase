@@ -98,10 +98,15 @@ the formations in its cells, so a simulation of such a fault with only its 2D
 core (without the zone) is not possible; remove the zone in the structural
 model instead.
 
-| Fault in the structural model | SfePy | GOLEM |
-|---|---|---|
-| with damage zone | zone | zone + 2D core (default) or zone only |
-| without damage zone | not considered (warning) | 2D fault only |
+Only the **unstructured mesh** contains 2D fault blocks. With an implicit or
+structured mesh, GOLEM simulates a fault with a damage zone as zone only, and
+a fault without a damage zone only through the offset of the rock units; the
+builder logs a warning naming these faults.
+
+| Fault in the structural model | SfePy | GOLEM, unstructured mesh | GOLEM, implicit or structured mesh |
+|---|---|---|---|
+| with damage zone | zone | zone + 2D core (default) or zone only | zone only (warning) |
+| without damage zone | not considered (warning) | 2D fault only | not considered (warning) |
 
 ### Solver execution
 
@@ -306,7 +311,9 @@ Important inputs and controls in Workbench include:
     damage zones are rock units too), global fluid properties, the
     properties of the 2D faults (fault cores), and for each fault with a
     damage zone whether it is simulated as **zone + core** (default) or
-    **zone only**.
+    **zone only**. With a mesh without 2D faults (implicit or structured),
+    the form shows a note instead of this choice: the zones are simulated as
+    zone only.
 -   **`p_top`**, **`p_bottom`**: Pressure boundary values.
 -   **`t_top`**, **`t_bottom`**: Temperature boundary values.
 -   **initial pressure / temperature**: Initial-state controls.

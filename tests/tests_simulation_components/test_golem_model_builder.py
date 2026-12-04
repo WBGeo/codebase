@@ -695,3 +695,51 @@ def test_hydrothermal_builder_zone_only_needs_a_damage_zone(model2_faulted_struc
             mesh_results=model2_implicit_mesh, geomodel_result=model2_faulted_structural_result,
             zone_only_faults=["fault"],
         )
+
+
+# -----------------------------------------------------------------------------
+# Faults the mesh has no 2D block for: zone only, or not considered (warnings)
+# -----------------------------------------------------------------------------
+_BUILDER_LOGGER = "core.simulation_components.simulation_packages.golem.golem_model_builder"
+
+
+def test_only_the_unstructured_mesh_has_2d_fault_blocks(model2_zone_unstructured_mesh, model2_zone_implicit_mesh):
+    assert golem_builder.mesh_has_2d_fault_blocks(model2_zone_unstructured_mesh)
+    assert not golem_builder.mesh_has_2d_fault_blocks(model2_zone_implicit_mesh)
+
+
+def test_a_zone_without_a_2d_block_runs_as_zone_only_with_a_warning(
+    model2_zone_structural_result, model2_zone_implicit_mesh, caplog
+):
+    """Implicit mesh: no 2D faults, so "zone + core" (the default) can only simulate the zone."""
+    with caplog.at_level("WARNING", logger=_BUILDER_LOGGER):
+        builder = GolemHydrothermalProblemBuilder(
+            mesh_results=model2_zone_implicit_mesh, geomodel_result=model2_zone_structural_result)
+    assert builder.fault_blocks == []
+    assert "fault are simulated as zone only" in caplog.text
+    assert "NOT considered" not in caplog.text
+
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=_BUILDER_LOGGER):
+        GolemHydrothermalProblemBuilder(mesh_results=model2_zone_implicit_mesh,
+                                        geomodel_result=model2_zone_structural_result, zone_only_faults=["fault"])
+    assert "zone only" not in caplog.text  # chosen explicitly: nothing to warn about
+
+
+def test_a_fault_without_zone_and_2d_block_is_reported_as_not_considered(
+    model2_faulted_structural_result, model2_implicit_mesh, caplog
+):
+    with caplog.at_level("WARNING", logger=_BUILDER_LOGGER):
+        GolemHydrothermalProblemBuilder(mesh_results=model2_implicit_mesh,
+                                        geomodel_result=model2_faulted_structural_result)
+    assert "fault have no damage zone" in caplog.text and "NOT considered" in caplog.text
+
+
+def test_no_warning_when_every_fault_has_its_2d_block(
+    model2_zone_structural_result, model2_zone_unstructured_mesh, caplog
+):
+    with caplog.at_level("WARNING", logger=_BUILDER_LOGGER):
+        GolemHydrothermalProblemBuilder(
+            mesh_results=model2_zone_unstructured_mesh, geomodel_result=model2_zone_structural_result,
+            fault_properties=GolemFaultProperties(name="fault", aperture=0.02))
+    assert "zone only" not in caplog.text and "NOT considered" not in caplog.text
