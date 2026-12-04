@@ -826,6 +826,7 @@ class StructuralFrame(_PerCellResults, BaseModel):
             vmin=0,
             vmax=1,
             aspect="equal",
+            interpolation="nearest",  # a mask is True or False: no smoothed grey edges
         )
 
         cbar = plt.colorbar(im, ax=ax, ticks=[0, 1])
