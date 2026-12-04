@@ -870,6 +870,29 @@ models it is about as accurate as a uniform mesh with the same number of
 cells. The refinement follows the geology only, not physical features
 such as thermal boundary layers.
 
+Trade-offs at a glance:
+
+-   **Structured mesh (the main advantage):** the cells are hexahedra in
+    rows, columns and layers that share whole faces with their
+    neighbours, exactly as in the implicit mesh. The mesh therefore
+    works directly with SfePy and GOLEM, needs no surface meshing, and
+    its edge coordinates can be passed to other structured mesh
+    generators (see below).
+-   **Layer boundaries are approximated, not followed:** each cell takes
+    the lithology at its centre, so boundaries become staircases along
+    the cell faces, as in the implicit mesh. Finer cells near a boundary
+    make the steps smaller, but dipping or curved boundaries are never
+    followed exactly. A high `alpha` concentrates cells at the
+    interfaces and coarsens the rest of the model, which can place some
+    boundaries worse than a uniform mesh does; `alpha = 0.7` was the best
+    compromise in our tests. For a mesh that follows the boundaries, use
+    the unstructured mesh, which also accepts octree models.
+-   **Refinement where it may not be needed:** a refined slab spans the
+    whole model along the other two axes, so cells are also fine far
+    away from the contact or fault that caused the refinement. For
+    structures that are local or oblique this spends cells where they
+    add little.
+
 The inputs are:
 
 -   **`geomodel_result`**: A structural model computed on an Octree
