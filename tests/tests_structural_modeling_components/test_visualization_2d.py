@@ -138,3 +138,33 @@ def test_show_grid_before_computing_warns_and_plots_without_outlines(uncomputed)
             plot(f, show_grid=True)
         assert all(not _outlines(ax) for ax in plt.gcf().axes)
         plt.close("all")
+
+
+def test_2d_plots_draw_into_given_axes_and_return_them(results, monkeypatch):
+    """ax= puts a section into a subplot of the caller's figure; show=False leaves it unshown for more drawing."""
+    shown = []
+    monkeypatch.setattr(plt, "show", lambda *args, **kwargs: shown.append(True))
+    frame = results["regular"]
+    fig, (ax_model, ax_faults) = plt.subplots(1, 2)
+
+    returned = viz.plot_structural_model_2D(frame, ax=ax_model, show=False)
+    assert returned == (fig, ax_model)
+    returned = viz.plot_fault_model_2D(frame.fault_frame, ax=ax_faults, show=False)
+    assert returned == (fig, ax_faults)
+
+    assert plt.get_fignums() == [fig.number]  # no figure of their own
+    assert ax_model.images and ax_faults.images
+    assert not shown
+
+
+def test_2d_plots_return_their_own_figure_for_additions(results, monkeypatch):
+    """Without ax the plot makes and returns its own figure; show=False lets the caller add e.g. an image."""
+    shown = []
+    monkeypatch.setattr(plt, "show", lambda *args, **kwargs: shown.append(True))
+    fig, ax = viz.plot_structural_model_2D(results["regular"], show=False)
+    assert fig.axes[0] is ax and not shown
+    ax.imshow(np.zeros((2, 2)), extent=ax.get_xlim() + ax.get_ylim(), alpha=0.5)
+    assert len(ax.images) == 2
+
+    viz.plot_structural_model_2D(results["regular"])
+    assert shown == [True]  # shown by default, as before
