@@ -335,11 +335,25 @@ plot_structural_model_3D(structural_model_result.structural_frame, mesh_type="ma
 - **`show_input_data`** *(optional)*: Overlay input surface points and orientation arrows. Default `True`.
 - **`show_grid`** *(optional)*: Outline the grid cells the slice cuts — uniform voxels on a Regular Grid, cells of different sizes on an Octree Grid. Default `False`.
 - **`title_suffix`** *(optional)*: Text appended to the plot title. Default `""`.
+- **`ax`** *(optional, Python only)*: Matplotlib axes to draw into, e.g. one subplot of a larger figure, instead of a new figure. You then arrange and show the figure yourself. Default `None`.
+- **`show`** *(optional, Python only)*: Show the figure. Set `False` to add to the plot first. Default `True`.
 
-The Workbench version exposes `axis` (a choice of x, y or z), `index` (empty = the mid-point) and `show_grid`; the other options keep their defaults.
+The function returns the figure and the axes, `(fig, ax)`. The Workbench version exposes `axis` (a choice of x, y or z), `index` (empty = the mid-point) and `show_grid`; the other options keep their defaults.
 
 ```python
 plot_structural_model_2D(structural_model_result.structural_frame, axis="x", index=20)
+
+# Draw the section on top of an outcrop photo (image extent in model coordinates)
+fig, ax = plot_structural_model_2D(structural_model_result.structural_frame, show=False)
+ax.imshow(outcrop_image, extent=[0, 50, 0, 35], alpha=0.5)
+plt.show()
+
+# Compare two models side by side
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 5))
+plot_structural_model_2D(result_rbf.structural_frame, ax=ax1, show=False)
+plot_structural_model_2D(result_kriging.structural_frame, ax=ax2, show=False)
+plt.tight_layout()
+plt.show()
 ```
 
 ### Inspect the fault model
@@ -383,6 +397,7 @@ plot_fault_model_3D(fault_model_result.fault_frame, show_domain_map=True, domain
 - **`show_input_data`** *(optional)*: Plot input surface points, if available. Default `True`.
 - **`show_fault_contours`** *(optional)*: Overlay fault isolines. Default `True`.
 - **`show_grid`** *(optional)*: Outline the grid cells the slice cuts, as in `plot_structural_model_2D`. Default `False`.
+- **`ax`**, **`show`** *(optional, Python only)*: As in `plot_structural_model_2D`; the function returns `(fig, ax)`.
 
 The Workbench version exposes `axis` (a choice of x, y or z), `index` (empty = the mid-point) and `show_grid`, as in `Plot Model Result 2D`.
 

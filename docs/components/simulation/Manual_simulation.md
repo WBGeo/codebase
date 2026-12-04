@@ -1091,6 +1091,17 @@ The relevant parameters in the codebase are:
 - **`n_contours`** *(default: `15`)*: Number of contour levels.
 - **`resolution`** *(default: `200`)*: Resolution of the interpolated
   2D grid used for plotting.
+- **`axes`** *(optional, Python only)*: Two matplotlib axes to draw the
+  two panels into, e.g. subplots of a larger figure. Default `None`
+  (a new figure).
+- **`show`** *(optional, Python only, default: `True`)*: Show the
+  figure. Set `False` to add to the plot first.
+
+The function returns `(fig, axes)`. All 2D simulation plots
+(`plot_cross_section_difference_2D`, `plot_variable_along_line`,
+`plot_variable_time_series`) take `ax` (one axes) and `show` the same
+way and return `(fig, ax)`, so several of them can share one figure, for
+example temperature logs of several time steps in one plot.
 
 The Workbench inspector shows axis-aligned sections, like the structural
 2D plots: choose the **`axis`** (x, y or z) and a **`position`** along it
@@ -1263,6 +1274,8 @@ The relevant parameters are:
 - **`n_contours`** *(default: `15`)*: Number of contour levels.
 - **`resolution`** *(default: `200`)*: Resolution of the
   interpolated 2D grid.
+- **`ax`**, **`show`** *(optional)*: Draw into existing axes / skip
+  showing, as for `plot_cross_section_2D`; returns `(fig, ax)`.
 
 Example call in the codebase:
 
