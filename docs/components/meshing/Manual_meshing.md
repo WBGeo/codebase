@@ -874,10 +874,7 @@ Trade-offs at a glance:
 
 -   **Structured mesh (the main advantage):** the cells are hexahedra in
     rows, columns and layers that share whole faces with their
-    neighbours, exactly as in the implicit mesh. The mesh therefore
-    works directly with SfePy and GOLEM, needs no surface meshing, and
-    its edge coordinates can be passed to other structured mesh
-    generators (see below).
+    neighbours, exactly as in the implicit mesh.
 -   **Layer boundaries are approximated, not followed:** each cell takes
     the lithology at its centre, so boundaries become staircases along
     the cell faces, as in the implicit mesh. Finer cells near a boundary
@@ -887,11 +884,16 @@ Trade-offs at a glance:
     boundaries worse than a uniform mesh does; `alpha = 0.7` was the best
     compromise in our tests. For a mesh that follows the boundaries, use
     the unstructured mesh, which also accepts octree models.
--   **Refinement where it may not be needed:** a refined slab spans the
-    whole model along the other two axes, so cells are also fine far
-    away from the contact or fault that caused the refinement. For
-    structures that are local or oblique this spends cells where they
-    add little.
+-   **Unnecessary refinement due to global axis-wise subdivision:**
+    unlike the adaptive octree grid of a structural model, where
+    refinement is localized around geological contacts and faults, the
+    octree-informed structured mesh propagates refinement along entire
+    coordinate planes. Consequently, cells are refined even in regions
+    far from geological features, so for a given number of cells fewer
+    of them end up near the features, without necessarily improving
+    local accuracy.
+    This limitation is particularly pronounced for localized, inclined,
+    or irregular geological structures.
 
 The inputs are:
 
