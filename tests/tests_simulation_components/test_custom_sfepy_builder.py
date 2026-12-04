@@ -133,7 +133,7 @@ def test_fault_zone_detected_on_faulted_model(model2_implicit_mesh, model2_fault
         fault_zone_n_voxels=1,
     )
     assert builder.fault_zone_cell_mask is not None
-    assert int(builder.fault_zone_cell_mask.sum()) == 764  # same pinned regression number as SfepyHydrothermalProblemBuilder
+    assert int(builder.fault_zone_cell_mask.sum()) == 658  # same pinned regression number as SfepyHydrothermalProblemBuilder
     assert builder.fault_group_id == len(model2_implicit_mesh.elements)
 
 

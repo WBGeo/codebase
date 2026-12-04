@@ -26,6 +26,7 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial import ConvexHull, cKDTree
 
 from core.object_components import StructuralModelResults
+from core.structural_modeling_components.structural_objects.grids.grid_classes import OctreeGrid, to_regular
 
 logger = logging.getLogger(__name__)
 
@@ -71,9 +72,18 @@ class SurfacePiece:
     faces: NDArray[np.int64]
 
 
+def _cell_spacing(grid) -> NDArray[np.float64]:
+    """Size of the structural grid cells as (dx, dy, dz): the finest cells on an OctreeGrid."""
+    return np.asarray(grid.finest_spacing if isinstance(grid, OctreeGrid) else grid.spacing, dtype=float)
+
+
 def build_grid_litho(geomodel_result: StructuralModelResults) -> pd.DataFrame:
     """
     Lithology of every structural grid cell, used to assign lithologies to the mesh volumes.
+
+    On an OctreeGrid the lithology is sampled exactly at the centres of the finest
+    cells (each octree cell covers whole finest cells), so the table looks like the
+    one of a RegularGrid at the finest resolution.
 
     Args:
         geomodel_result: Structural model result.
@@ -82,10 +92,17 @@ def build_grid_litho(geomodel_result: StructuralModelResults) -> pd.DataFrame:
         DataFrame with columns ``x``, ``y``, ``z`` (cell centres) and ``lithology``.
     """
     frame = geomodel_result.structural_frame
-    # grid_coordinates is (N, 3); lith_block is (nx, ny, nz) -- flatten to (N,).
+    grid = frame.grid
+    if isinstance(grid, OctreeGrid):
+        coordinates = grid.equivalent_regular_grid().grid_coordinates
+        lithology = to_regular(grid, frame.cells, frame.lith_block).flatten()
+    else:
+        # grid_coordinates is (N, 3); lith_block is (nx, ny, nz) -- flatten to (N,).
+        coordinates = grid.grid_coordinates
+        lithology = frame.lith_block.flatten()
     return pd.concat([
-        pd.DataFrame(frame.grid.grid_coordinates, columns=["x", "y", "z"]),
-        pd.DataFrame(frame.lith_block.flatten(), columns=["lithology"]),
+        pd.DataFrame(coordinates, columns=["x", "y", "z"]),
+        pd.DataFrame(lithology, columns=["lithology"]),
     ], axis=1)
 
 
@@ -132,7 +149,7 @@ def collect_surface_pieces(geomodel_result: StructuralModelResults) -> List[Surf
             structural model was computed with an older version.
     """
     frame = geomodel_result.structural_frame
-    spacing = np.asarray(frame.grid.spacing, dtype=float)
+    spacing = _cell_spacing(frame.grid)
     min_area = _MIN_PIECE_AREA_CELLS * float(np.sort(spacing)[:2].prod())
 
     sources: List[Tuple[str, bool, object]] = [
@@ -352,7 +369,7 @@ def import_structural_surfaces(geomodel_result: StructuralModelResults) -> Tuple
         reference_surface_indices: Fault pieces as {label: position in ``surfaces``};
             used by ``fragment_surfaces`` for fault physical groups and fault refinement.
     """
-    spacing = np.asarray(geomodel_result.structural_frame.grid.spacing, dtype=float)
+    spacing = _cell_spacing(geomodel_result.structural_frame.grid)
     cell = float(spacing.min())
     step = _BSPLINE_STEP_CELLS * float(spacing.max())
 
