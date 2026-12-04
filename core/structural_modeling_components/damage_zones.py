@@ -5,9 +5,11 @@ A fault with a damage zone (``StructuralFrame.set_fault_damage_zone``) turns
 every cell within ``margin`` of its surface, on either side, into the lithology
 ``<fault>_damage_zone``, but only in the groups the fault cuts: a cell counts
 if the group of its lithology is cut by the fault
-(``group_idx >= fault_activity[fault]``); basement counts as cut by every
-fault. The zone therefore reaches up to the base of the youngest group the fault
-doesn't cut, on both sides of the fault, and ends flat there.
+(``group_idx >= fault_activity[fault]``); the basement counts as cut unless the
+fault is set to end at it (``StructuralFrame.set_fault_cuts_basement``). The zone
+therefore reaches up to the base of the youngest group the fault doesn't cut, on
+both sides of the fault, and ends flat there (and, for a fault that does not cut
+the basement, at the top of the basement).
 
 The distance is the exact distance to the fault's extended surface (which
 reaches beyond the model), so the zone has no rounded ends at the model
@@ -146,8 +148,12 @@ def apply_damage_zones(frame: StructuralFrame, lith: IntArray, points: FloatArra
     best_distance = np.full(len(lith), np.inf)
     zone_id = np.zeros(len(lith), dtype=lith.dtype)
     for zone in frame.damage_zones:
-        # Only points in groups the fault cuts can be in the zone.
-        candidates = np.flatnonzero(group_idx >= frame.fault_activity[zone.fault_name])
+        # Only points in groups the fault cuts can be in the zone; the basement (id 0)
+        # only if the fault cuts it.
+        cut = group_idx >= frame.fault_activity[zone.fault_name]
+        if not frame.fault_cuts_basement(zone.fault_name):
+            cut &= lith != 0
+        candidates = np.flatnonzero(cut)
         distance = zone_distance(frame, zone, points[candidates])
         take = (distance <= zone.margin) & (distance < best_distance[candidates])
         best_distance[candidates[take]] = distance[take]

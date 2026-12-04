@@ -9,6 +9,7 @@ import pyvista as pv
 import matplotlib.pyplot as plt
 from matplotlib.collections import PolyCollection
 from matplotlib.colors import ListedColormap, BoundaryNorm, to_hex, to_rgb
+from scipy.ndimage import binary_dilation
 import warnings
 
 from core.structural_modeling_components.structural_objects.grids.grid_classes import (
@@ -666,6 +667,11 @@ def plot_structural_model_2D(
                     fault_mask = frame.section(frame.structural_groups[group_index].get_mask(), dim, index).T
                 else:
                     fault_mask = np.zeros_like(f_slice, dtype=bool)
+                if not frame.fault_cuts_basement(fault.name):
+                    # ends where there is basement (id 0) on both sides: hide it in basement cells
+                    # more than one cell away from any other cell, as the fault's masked mesh
+                    basement = frame.section(np.asarray(frame.lith_block) == 0, dim, index).T
+                    fault_mask = fault_mask | ~binary_dilation(~basement, iterations=1)
 
                 f_slice_masked = np.ma.array(f_slice, mask=fault_mask)
             else:

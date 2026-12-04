@@ -473,3 +473,101 @@ def test_3d_plot_shows_masked_zone_surfaces_for_mesh_types_a_zone_does_not_have(
                                 if hasattr(a, "prop") and a.prop.color == pv.Color(zone.color))
         plotter.close()
     assert counts[GeoMeshType.MASKED] == counts[GeoMeshType.UNMASKED] >= 1
+
+
+# -----------------------------------------------------------------------------
+# Faults that end at the basement (StructuralFrame.set_fault_cuts_basement)
+# -----------------------------------------------------------------------------
+# The base of the oldest formation (= top of the basement) is offset by the fault:
+# deeper on the left. Values lie between cell centres (multiples of 1/15 + 1/30).
+BASE_LEFT, BASE_RIGHT, TOP = 0.267, 0.467, 0.735
+
+
+def _offset_layers() -> InputData_StructuralElements:
+    """rock2 above rock1 across the model; rock1's base (the basement top) at BASE_LEFT / BASE_RIGHT."""
+    sp, ori = [], []
+    for name, z_left, z_right in (("rock2", TOP, TOP), ("rock1", BASE_LEFT, BASE_RIGHT)):
+        for x in np.r_[np.linspace(0.05, 0.4, 4), np.linspace(0.6, 0.95, 4)]:
+            z = z_left if x < 0.5 else z_right
+            for y in YS:
+                sp.append({"X": x, "Y": y, "Z": z, "formation": name})
+                ori.append({"X": x, "Y": y, "Z": z, "G_x": 0.0, "G_y": 0.0, "G_z": 1.0, "formation": name})
+    return InputData_StructuralElements(name="layers", mapping_object={"A": ("rock2", "rock1")},
+                                        surface_points=pd.DataFrame(sp), orientations=pd.DataFrame(ori))
+
+
+def _offset_basement_frame(cuts_basement: bool, grid=None):
+    frame = _frame(ONE_GROUP, {"F": VERTICAL}, grid=grid)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        frame = general.build_structural_frame(input_data_elements=_offset_layers(), grid=frame.grid,
+                                               fault_model_results=_fault_model_of(frame))
+    frame.set_fault_damage_zone("F", 0.1)
+    frame.set_fault_cuts_basement("F", cuts_basement)
+    return _compute(frame)
+
+
+def _fault_model_of(frame):
+    from core.object_components import FaultModelResults
+    return FaultModelResults(fault_frame=frame.fault_frame)
+
+
+def _expected_basement(grid: RegularGrid) -> np.ndarray:
+    xyz = grid.grid_coordinates
+    base = np.where(xyz[:, 0] < 0.5, BASE_LEFT, BASE_RIGHT)
+    return (xyz[:, 2] < base).reshape(tuple(grid.resolution))
+
+
+def test_a_fault_ending_at_the_basement_keeps_its_zone_out_of_the_basement_on_each_side():
+    result = _offset_basement_frame(cuts_basement=False)
+    zone_id = result.get_damage_zone("F").id
+    near = _distance_to_plane(result.grid, *VERTICAL) < 0.1
+    basement = _expected_basement(result.grid)
+    assert np.array_equal(result.lith_block == zone_id, near & ~basement)
+    assert np.array_equal(result.lith_block == 0, basement)  # the lithology of the formations is unchanged
+
+    default = _offset_basement_frame(cuts_basement=True)
+    assert np.array_equal(default.lith_block == default.get_damage_zone("F").id, near)
+
+
+def test_a_fault_ending_at_the_basement_reaches_down_to_where_the_basement_is_on_both_sides():
+    """Where the fault offsets the basement top, it must still separate rock1 (left) from the basement (right)."""
+    result = _offset_basement_frame(cuts_basement=False)
+    fault = result.fault_frame.get_element_by_name("F")
+    masked = np.asarray(fault.get_mesh("masked")[0])
+    assert BASE_LEFT - 2 * DZ <= masked[:, 2].min() <= BASE_LEFT + DZ  # the deeper basement top, not BASE_RIGHT
+    extended = np.asarray(fault.get_mesh("extended_masked")[0])
+    assert BASE_LEFT - 3 * DZ <= extended[:, 2].min() < BASE_LEFT  # overshoots the basement top a little
+
+    zone_sheets = _mesh(result.get_damage_zone("F"), "masked")  # the zone ends per side
+    for side, base in ((zone_sheets[:, 0] < 0.5, BASE_LEFT), (zone_sheets[:, 0] > 0.5, BASE_RIGHT)):
+        assert side.any() and base - 2 * DZ <= zone_sheets[side, 2].min() <= base + DZ
+
+    default = _offset_basement_frame(cuts_basement=True).fault_frame.get_element_by_name("F")
+    assert np.asarray(default.get_mesh("masked")[0])[:, 2].min() <= DZ  # cuts the basement down to the bottom
+
+
+def test_2d_plot_ends_the_fault_line_at_the_basement(monkeypatch):
+    import matplotlib.pyplot as plt
+    from core.structural_modeling_components.structural_modeling_visualization.structural_modeling_visualization \
+        import plot_structural_model_2D
+    plt.switch_backend("Agg")
+    monkeypatch.setattr(plt, "show", lambda *a, **k: None)
+    for cuts, lowest in ((True, DZ), (False, BASE_LEFT - 2 * DZ)):
+        _, ax = plot_structural_model_2D(_offset_basement_frame(cuts), show_input_data=False, show=False)
+        line_z = np.concatenate([p.vertices[:, 1] for c in ax.collections if hasattr(c, "get_paths")
+                                 and c.get_zorder() == 10000 for p in c.get_paths() if len(p.vertices)])
+        assert (line_z.min() <= lowest) if cuts else (lowest <= line_z.min() <= BASE_LEFT + DZ)
+        plt.close("all")
+
+
+def test_octree_fault_ending_at_the_basement():
+    result = _offset_basement_frame(cuts_basement=False, grid=OctreeGrid(**OCTREE))
+    lith = _on_finest(result, result.lith_block)
+    finest = result.grid.equivalent_regular_grid()
+    near = _distance_to_plane(finest, *VERTICAL) < 0.1
+    basement = _expected_basement(finest)
+    assert np.array_equal(lith == result.get_damage_zone("F").id, near & ~basement)
+    masked = np.asarray(result.fault_frame.get_element_by_name("F").get_mesh("masked")[0])
+    dz = 1.0 / finest.resolution[2]
+    assert BASE_LEFT - 2 * dz <= masked[:, 2].min() <= BASE_LEFT + dz

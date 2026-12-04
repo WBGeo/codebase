@@ -467,6 +467,32 @@ def test_attaching_or_detaching_the_fault_frame_removes_the_damage_zones():
     assert sf.damage_zones == []
 
 
+def test_faults_cut_the_basement_unless_set_to_end_at_it():
+    sf = _frame_with_faults("F1", "F2", "F3")
+    assert all(sf.fault_cuts_basement(name) for name in ("F1", "F2", "F3"))
+    sf.set_fault_cuts_basement("F3", False)
+    sf.set_fault_cuts_basement("F1", False)
+    assert sf.faults_ending_at_basement == ["F1", "F3"]  # in the fault frame's order
+    assert not sf.fault_cuts_basement("F1") and sf.fault_cuts_basement("F2")
+    sf.set_fault_cuts_basement("F1", True)
+    assert sf.faults_ending_at_basement == ["F3"]
+    assert StructuralFrame().faults_ending_at_basement == []
+
+
+def test_basement_setting_needs_a_fault_frame_and_a_known_fault_and_resets_with_it():
+    with pytest.raises(RuntimeError, match="without a FaultFrame"):
+        StructuralFrame(structural_groups=[]).set_fault_cuts_basement("F1", False)
+    sf = _frame_with_faults("F1")
+    with pytest.raises(KeyError, match="not found in fault frame"):
+        sf.set_fault_cuts_basement("missing", False)
+    sf.set_fault_cuts_basement("F1", False)
+    sf.set_fault_frame(sf.fault_frame)
+    assert sf.faults_ending_at_basement == []
+    sf.set_fault_cuts_basement("F1", False)
+    sf.set_fault_frame(None)
+    assert sf.faults_ending_at_basement == []
+
+
 def _assert_same_zones(restored: StructuralFrame, frame: StructuralFrame) -> None:
     assert [type(z) for z in restored.damage_zones] == [DamageZone] * len(frame.damage_zones)
     for got, want in zip(restored.damage_zones, frame.damage_zones):
@@ -475,12 +501,14 @@ def _assert_same_zones(restored: StructuralFrame, frame: StructuralFrame) -> Non
         for key in want.vertices:
             np.testing.assert_allclose(got.vertices[key], want.vertices[key])
             np.testing.assert_array_equal(got.edges[key], want.edges[key])
+    assert restored.faults_ending_at_basement == frame.faults_ending_at_basement
 
 
 def _frame_with_zones() -> StructuralFrame:
     sf = _frame_with_faults("F1", "F2")
     sf.surface_points = surface_points_df(["e1", "e2"])
     sf.set_fault_damage_zone("F2", 12.5)
+    sf.set_fault_cuts_basement("F1", False)
     zone = sf.get_damage_zone("F2")
     zone.set_id(3)
     zone.set_mesh("masked", np.array([[0.0, 0, 0], [1, 0, 0], [0, 1, 0]]), np.array([[0, 1, 2]], dtype=np.int32))

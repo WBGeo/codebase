@@ -72,6 +72,12 @@ class StructuralFrameInputOptions_Root(pydantic.BaseModel):
   faults: typing.Dict[str, str] = {} # fault -> group name
   # fault -> damage zone margin (distance on each side of the fault, model units); 0 or missing = no zone
   damage_zones: typing.Dict[str, typing.Optional[float]] = {}
+  # fault -> FAULT_CUTS_BASEMENT (default) or FAULT_ENDS_AT_BASEMENT
+  basement: typing.Dict[str, str] = {}
+
+
+FAULT_CUTS_BASEMENT = "cuts the basement"
+FAULT_ENDS_AT_BASEMENT = "ends at the basement"
 
 
 @wbgeo_type(name='StructuralFrameInputOptions', color=palette.PARAMETER,
@@ -187,6 +193,16 @@ def structural_modeling_smart_options(data_elements: InputData_StructuralElement
                            'a 2D surface only.')
      for fault_elem in fault_model.fault_frame.fault_elements]
                          ))
+    ret.append(CtrlGroup(id='basement', inner=
+    [CtrlLabel(label='Fault and Basement: ')]
+    +
+    [CtrlSelect(label=fault_elem.name, id=fault_elem.name,
+                options=[FAULT_CUTS_BASEMENT, FAULT_ENDS_AT_BASEMENT], defaultValue=FAULT_CUTS_BASEMENT,
+                description='cuts the basement: the fault and its damage zone continue into the basement '
+                            '(below the oldest formation). ends at the basement: both end at the top of the '
+                            'basement, where there is basement on both sides of the fault.')
+     for fault_elem in fault_model.fault_frame.fault_elements]
+                         ))
   return CtrlGroup(id='root', inner=ret)
     # CtrlGroup(id='faults', inner=[CtrlLabel(label='Faults: (WIP) ')]) # show nothing for faults
 
@@ -250,6 +266,11 @@ def _build_frame_with_options(elements: InputData_StructuralElements,
       if margin:
         frame.set_fault_damage_zone(fault_name, margin)
 
+  if options and options.root and options.root.basement and frame.fault_frame is not None:
+    for fault_name, choice in options.root.basement.items():
+      if choice == FAULT_ENDS_AT_BASEMENT and fault_name in (frame.fault_activity or {}):
+        frame.set_fault_cuts_basement(fault_name, False)
+
   return frame
 
 
@@ -310,7 +331,9 @@ def structural_modeling(
   selecting the interpolation method (e.g. RBF, Kriging) and tuning its
   parameters per stratigraphic group, the groups each fault cuts, and a damage
   zone per fault: with a margin above 0, every cell within that distance of the
-  fault, in the groups it cuts, becomes the lithology <fault>_damage_zone.
+  fault, in the groups it cuts, becomes the lithology <fault>_damage_zone. Per
+  fault you can also choose whether it cuts the basement (default) or ends at
+  the top of the basement, together with its damage zone.
 
   The output contains the lithology block, scalar fields, and surface meshes
   for all geological formations, damage zones and — if present — fault surfaces.
@@ -321,7 +344,7 @@ def structural_modeling(
       Must have cross_cutting=False (raises ValueError otherwise) -- a
       cross-cutting fault model has no domain map to interpolate against.
   :param options: Optional smart options: interpolation method and parameters per group, fault activity
-      and damage zone margin per fault.
+      damage zone margin and whether the fault cuts the basement, per fault.
   :return: StructuralModelResults containing scalar fields, lithology block, and surface meshes.
 
   Raises:

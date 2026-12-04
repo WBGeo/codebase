@@ -507,6 +507,9 @@ class StructuralFrame(_PerCellResults, BaseModel):
         _fault_activity: Optional mapping of fault name -> the youngest affected group index.
         damage_zones: The damage zones of the faults that have one, in the order
             of the fault frame's faults (see :meth:`set_fault_damage_zone`).
+        faults_ending_at_basement: Faults that do not cut the basement: their
+            surface and damage zone end at the top of the basement (see
+            :meth:`set_fault_cuts_basement`). Every other fault cuts it.
     """
 
     structural_groups: List[StructuralGroup] = Field(default_factory=list)
@@ -519,13 +522,14 @@ class StructuralFrame(_PerCellResults, BaseModel):
     fault_frame: Optional["FaultFrame"] = Field(default=None)
     fault_activity: Optional[dict[str, int]] = Field(default=None)
     damage_zones: List[DamageZone] = Field(default_factory=list)
+    faults_ending_at_basement: List[str] = Field(default_factory=list)
 
     def set_fault_frame(self, fault_frame: Optional["FaultFrame"]) -> None:
         """
         Attach/detach a FaultFrame with consistency checks.
 
-        Attaching or detaching resets the fault activity (all groups affected)
-        and removes all damage zones.
+        Attaching or detaching resets the fault activity (all groups affected),
+        removes all damage zones and lets every fault cut the basement again.
 
         Notes:
             The checks in this method enforce that both frames share the *same* grid
@@ -535,6 +539,7 @@ class StructuralFrame(_PerCellResults, BaseModel):
             self.fault_frame = None
             self.fault_activity = None
             self.damage_zones = []
+            self.faults_ending_at_basement = []
             return
 
         if self.grid is None:
@@ -565,6 +570,7 @@ class StructuralFrame(_PerCellResults, BaseModel):
         # Initialize fault activity to default (all groups affected), without damage zones
         self.fault_activity = {fault.name: 0 for fault in fault_frame.fault_elements}
         self.damage_zones = []
+        self.faults_ending_at_basement = []
 
     # @property
     # def fault_activity(self) -> Optional[dict[str, int]]:
@@ -606,6 +612,33 @@ class StructuralFrame(_PerCellResults, BaseModel):
                 return
 
         raise KeyError(f"Structural group '{group_name}' not found.")
+
+    def set_fault_cuts_basement(self, fault_name: str, cuts_basement: bool) -> None:
+        """
+        Let a fault cut the basement (the default) or end at its top.
+
+        The basement is everything below the base of every group: the cells no
+        formation claims (lithology id 0). A fault that does not cut it ends at
+        the top of the basement, whichever formation lies directly above it,
+        and so does its damage zone. The lithology of the formations does not
+        change.
+
+        Raises:
+            RuntimeError: No fault frame is attached.
+            KeyError: The fault is not in the fault frame.
+        """
+        if self.fault_frame is None or self.fault_activity is None:
+            raise RuntimeError("Cannot set whether a fault cuts the basement without a FaultFrame attached.")
+        if fault_name not in self.fault_activity:
+            raise KeyError(f"Fault '{fault_name}' not found in fault frame.")
+        ending = [name for name in self.faults_ending_at_basement if name != fault_name]
+        if not cuts_basement:
+            ending.append(fault_name)
+        self.faults_ending_at_basement = [f.name for f in self.fault_frame.fault_elements if f.name in ending]
+
+    def fault_cuts_basement(self, fault_name: str) -> bool:
+        """Whether the fault cuts the basement (True unless set otherwise with :meth:`set_fault_cuts_basement`)."""
+        return fault_name not in self.faults_ending_at_basement
 
     def set_fault_damage_zone(self, fault_name: str, margin: float) -> None:
         """

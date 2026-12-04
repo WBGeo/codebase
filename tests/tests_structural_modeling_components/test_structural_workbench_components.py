@@ -100,6 +100,31 @@ def test_options_give_the_frame_its_damage_zones(fault_model):
         assert _build_frame_with_options(_elements(8), _grid(), fault_model, _zone_options(margin)).damage_zones == []
 
 
+
+def test_smart_form_lets_each_fault_end_at_the_basement(fault_model):
+    from core.structural_modeling_components import structural_workbench_components as swc
+    form = swc.structural_modeling_smart_options(_elements(8), _grid(), fault_model)
+    group = next(c for c in form.inner if getattr(c, "id", None) == "basement")
+    selects = [c for c in group.inner if getattr(c, "id", None) == "F"]
+    assert len(selects) == 1
+    assert selects[0].options == [swc.FAULT_CUTS_BASEMENT, swc.FAULT_ENDS_AT_BASEMENT]
+    assert selects[0].defaultValue == swc.FAULT_CUTS_BASEMENT
+
+
+def test_options_let_a_fault_end_at_the_basement(fault_model):
+    from core.structural_modeling_components import structural_workbench_components as swc
+    def options(basement):
+        return StructuralFrameInputOptions(**{"root": {"frame": {"Series": {"method": "Radial Basis Function"}},
+                                                       "faults": {}, "basement": basement}})
+    assert swc._build_frame_with_options(_elements(8), _grid(), fault_model,
+                                         options({"F": swc.FAULT_ENDS_AT_BASEMENT})).faults_ending_at_basement == ["F"]
+    assert swc._build_frame_with_options(_elements(8), _grid(), fault_model,
+                                         options({"F": swc.FAULT_CUTS_BASEMENT})).faults_ending_at_basement == []
+    # a saved choice for a fault the fault model no longer has is ignored
+    assert swc._build_frame_with_options(_elements(8), _grid(), fault_model,
+                                         options({"gone": swc.FAULT_ENDS_AT_BASEMENT})).faults_ending_at_basement == []
+    assert StructuralFrameInputOptions(**{"root": {"frame": {}, "faults": {}}}).root.basement == {}  # old saves
+
 def test_pre_check_damage_zones(fault_model):
     from core.structural_modeling_components.structural_workbench_components import pre_check_damage_zones
     pre_check_damage_zones(_elements(8), _grid(), fault_model, _zone_options(25.0))  # must not raise

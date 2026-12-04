@@ -922,16 +922,9 @@ def extract_all_meshes_per_domain(
     # ---- masked meshes for faults using existing age masks ----
     if fault_frame is not None:
         for fault in fault_frame.fault_elements:
-            # This mask is the age mask defined by youngest group affected by this fault
-            index = frame.fault_activity_verbose[fault.name]["youngest_group_index"] - 1
-            mc_fault_mask = frame.structural_groups[index].get_mask() if index >= 0 else np.ones_like(sf, dtype=bool)
-            # inverse
-            mc_fault_mask = ~mc_fault_mask
-
-            # add a check to see if mc_fault_maks has any True values, if not skip marching cubes for this fault
-            if not np.any(mc_fault_mask):
-                # inverse again
-                mc_fault_mask = ~mc_fault_mask
+            # Where the fault cuts: below the youngest group it does not cut (and above the
+            # basement for a fault that does not cut it), on the grid and on the padded grid.
+            mc_fault_mask, padded_mask = _fault_age_masks(frame, fault.name, basement_reach=1)
 
             verts, faces = marching_cubes_per_element(
                 fault.scalar_field,  # scalar field
@@ -947,18 +940,6 @@ def extract_all_meshes_per_domain(
                 x0, x1, y0, y1, z0, z1 = frame.grid.extent
                 p = _SURFACE_PADDING_CELLS
                 padded_extent = (x0 - p*dx, x1 + p*dx, y0 - p*dy, y1 + p*dy, z0 - p*dz, z1 + p*dz)
-                # Derive the padded age mask from the younger groups' extended scalar fields
-                # so the mask boundary follows the actual scalar field extrapolation rather
-                # than being artificially forced to True at the border. Like the extended
-                # masked meshes of the elements, the fault overshoots the unconformity so
-                # it reliably intersects it.
-                below_younger = _below_younger_groups_padded(frame, index + 1)
-                if below_younger is not None:
-                    padded_mask = binary_dilation(below_younger, iterations=_EXTENDED_MASKED_OVERSHOOT_CELLS)
-                elif index >= 0:
-                    padded_mask = np.pad(mc_fault_mask, p, mode='edge')
-                else:
-                    padded_mask = np.ones(fault.extended_scalar_field.shape, dtype=bool)
                 verts_ext, faces_ext = marching_cubes_per_element(
                     fault.extended_scalar_field,
                     fault.scalar_value,
@@ -971,27 +952,86 @@ def extract_all_meshes_per_domain(
                 fault.set_mesh(FaultMeshType.EXTENDED_MASKED, verts_ext, faces_ext)
 
 
-def _fault_age_masks(frame: StructuralFrame, fault_name: str) -> Tuple[BoolArray, BoolArray]:
-    """
-    Where a fault cuts the model: below the base of the youngest group it does not cut.
+def _group_base_value(group) -> Optional[float]:
+    """The scalar value of a group's base: the lowest value of its elements (cells at or above it are the group's)."""
+    values = [elem.get_scalar_value() for elem in group.structural_elements]
+    values = [v for v in values if v is not None]
+    return min(values) if values else None
 
-    The same masks as the fault's MASKED and EXTENDED_MASKED meshes: on the grid,
-    and on the padded grid (overshooting the unconformity by
-    ``_EXTENDED_MASKED_OVERSHOOT_CELLS``).
+
+def _basement_mask(frame: StructuralFrame) -> Optional[BoolArray]:
+    """
+    The basement on the grid: the cells no group claims, i.e. lithology id 0 of the formations.
+
+    Uses the same rule as ``compute_lithology_block_with_domains`` (a group claims the cells
+    of its age mask where its scalar field reaches its base value), so it does not depend on
+    the damage zones already written into the lithology block. None if no group has a
+    scalar field.
+    """
+    claimed: Optional[BoolArray] = None
+    for group in frame.structural_groups:
+        sf, gm, base = group.get_scalar_field(), group.get_mask(), _group_base_value(group)
+        if sf is None or gm is None or base is None:
+            continue
+        here = (sf >= base) & gm
+        claimed = here if claimed is None else claimed | here
+    return None if claimed is None else ~claimed
+
+
+def _basement_mask_padded(frame: StructuralFrame) -> Optional[BoolArray]:
+    """The basement on the padded grid: below the base of every group, from their extended scalar fields."""
+    region: Optional[BoolArray] = None
+    for group in frame.structural_groups:
+        esf, base = group.extended_scalar_field, _group_base_value(group)
+        if esf is None or base is None:
+            continue
+        below = ~(esf >= base)
+        region = below if region is None else region & below
+    return region
+
+
+def _fault_age_masks(frame: StructuralFrame, fault_name: str,
+                     basement_reach: int = 0) -> Tuple[BoolArray, BoolArray]:
+    """
+    Where a fault cuts the model: below the base of the youngest group it does not cut,
+    and above the basement for a fault that does not cut the basement.
+
+    The masks of the fault's MASKED and EXTENDED_MASKED meshes and of its damage zone's
+    meshes: on the grid, and on the padded grid (overshooting the unconformity and the top
+    of the basement by ``_EXTENDED_MASKED_OVERSHOOT_CELLS``, so the surface reliably
+    intersects them).
+
+    ``basement_reach`` keeps the grid mask this many cells into the basement. The fault
+    surface uses 1: where the fault offsets the top of the basement, it lies deeper on one
+    side, and the fault must reach down to where there is basement on both sides, or the
+    offset formation would touch the basement across the fault without a fault between
+    them. The damage zone uses 0: its cells end at the basement on each side.
     """
     shape = tuple(map(int, frame.grid.resolution))
     p = _SURFACE_PADDING_CELLS
+    o = _EXTENDED_MASKED_OVERSHOOT_CELLS
     index = frame.fault_activity[fault_name] - 1  # youngest group the fault does not cut
     mask = ~frame.structural_groups[index].get_mask() if index >= 0 else np.ones(shape, dtype=bool)
     if not np.any(mask):
         mask = ~mask
     below_younger = _below_younger_groups_padded(frame, index + 1)
     if below_younger is not None:
-        padded = binary_dilation(below_younger, iterations=_EXTENDED_MASKED_OVERSHOOT_CELLS)
+        padded = binary_dilation(below_younger, iterations=o)
     elif index >= 0:
         padded = np.pad(mask, p, mode="edge")
     else:
         padded = np.ones(tuple(n + 2 * p for n in shape), dtype=bool)
+
+    if not frame.fault_cuts_basement(fault_name):
+        basement = _basement_mask(frame)
+        if basement is not None:
+            above = ~basement
+            if basement_reach > 0:
+                above = binary_dilation(above, iterations=basement_reach)
+            mask = mask & above
+        basement_padded = _basement_mask_padded(frame)
+        if basement_padded is not None:
+            padded = padded & binary_dilation(~basement_padded, iterations=o)
     return mask, padded
 
 

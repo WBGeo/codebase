@@ -850,6 +850,14 @@ def _extract_fault_masked_meshes(frame: StructuralFrame, fields: GroupFields, st
                 kept_vertex = _near_cells_where(
                     frame, vertices, lambda points: _below_younger_groups(frame, fields, group_idx + 1, points),
                     _EXTENDED_MASKED_OVERSHOOT_CELLS)
+            if not frame.fault_cuts_basement(fault.name):
+                # Down to where there is basement on both sides (within one finest cell of a cell
+                # above it), as on the regular grid: where the fault offsets the top of the
+                # basement, it must still separate the offset formation from the basement.
+                kept_vertex &= _near_cells_where(frame, vertices,
+                                                 lambda points: _above_basement(frame, fields, points),
+                                                 1 if target == FaultMeshType.MASKED
+                                                 else _EXTENDED_MASKED_OVERSHOOT_CELLS)
             kept_vertices, kept_faces, _ = select_faces(vertices, faces, kept_vertex[faces].all(axis=1))
             fault.set_mesh(target, kept_vertices, kept_faces.astype(np.int32))
 
@@ -871,6 +879,16 @@ def _below_younger_groups(frame: StructuralFrame, fields: GroupFields, group_idx
             continue
         below &= ~(_group_values(fields[younger_idx], points, domains) >= sval)
     return below
+
+
+def _above_basement(frame: StructuralFrame, fields: GroupFields, points: FloatArray) -> BoolArray:
+    """
+    Whether the points lie above the basement: not below the base of every group.
+
+    The pointwise counterpart of ``general._basement_mask_padded``; used for faults that
+    do not cut the basement (``StructuralFrame.set_fault_cuts_basement``).
+    """
+    return ~_below_younger_groups(frame, fields, len(frame.structural_groups), points)
 
 
 def _near_cells_where(
@@ -1013,7 +1031,10 @@ def _extract_damage_zone_meshes(frame: StructuralFrame, fields: GroupFields, cel
         """In a group the zone's fault cuts (the formations' lithology at the points)."""
         domains = _point_domains(frame, points)
         lith, _ = _lithology_and_masks(frame, _evaluate_groups(frame, fields, points, domains), domains)
-        return lithology_group_index(frame, lith) >= frame.fault_activity[zone.fault_name]
+        cut_here = lithology_group_index(frame, lith) >= frame.fault_activity[zone.fault_name]
+        if not frame.fault_cuts_basement(zone.fault_name):
+            cut_here &= lith != 0
+        return cut_here
 
     def in_zone(zone, points: FloatArray) -> BoolArray:
         return (distance(zone, points) <= zone.margin) & cut(zone, points)
@@ -1027,12 +1048,17 @@ def _extract_damage_zone_meshes(frame: StructuralFrame, fields: GroupFields, cel
         return keep
 
     def below_uncut(zone, points: FloatArray) -> BoolArray:
+        """Below the youngest group the fault does not cut, and above the basement if the fault ends at it."""
         youngest_uncut = frame.fault_activity[zone.fault_name] - 1
-        if youngest_uncut < 0:
-            return np.ones(points.shape[0], dtype=bool)
-        return _near_cells_where(frame, points,
-                                 lambda p: _below_younger_groups(frame, fields, youngest_uncut + 1, p),
-                                 _EXTENDED_MASKED_OVERSHOOT_CELLS)
+        keep = np.ones(points.shape[0], dtype=bool)
+        if youngest_uncut >= 0:
+            keep &= _near_cells_where(frame, points,
+                                      lambda p: _below_younger_groups(frame, fields, youngest_uncut + 1, p),
+                                      _EXTENDED_MASKED_OVERSHOOT_CELLS)
+        if not frame.fault_cuts_basement(zone.fault_name):
+            keep &= _near_cells_where(frame, points, lambda p: _above_basement(frame, fields, p),
+                                      _EXTENDED_MASKED_OVERSHOOT_CELLS)
+        return keep
 
     def kept(mesh, keep_vertex: BoolArray) -> Tuple[FloatArray, npt.NDArray[np.int32]]:
         vertices, faces, _ = select_faces(mesh.vertices, mesh.faces, keep_vertex[mesh.faces].all(axis=1))
