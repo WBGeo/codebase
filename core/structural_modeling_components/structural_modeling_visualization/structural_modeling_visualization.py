@@ -16,6 +16,7 @@ from core.structural_modeling_components.structural_objects.grids.grid_classes i
     OctreeGrid,
 )
 from core.structural_modeling_components.structural_modeling_utility.surface_mesh_gradients import normalize_vectors
+from core.utility.figures import figure_and_axes, finish_figure
 from core.structural_modeling_components.structural_objects.structural_objects import (
     FaultFrame,
     StructuralFrame,
@@ -543,7 +544,9 @@ def plot_structural_model_2D(
         show_input_data: bool = True,
         show_grid: bool = False,
         title_suffix: str = "",
-) -> None:
+        ax: Optional[plt.Axes] = None,
+        show: bool = True,
+) -> Tuple[plt.Figure, plt.Axes]:
     """
     2D slice plot of a structural model showing lithology block, scalar contours, and input data.
 
@@ -567,6 +570,17 @@ def plot_structural_model_2D(
         grid, cells of different sizes on an octree.
     title_suffix : str, default ""
         Optional string appended to the plot title.
+    ax : matplotlib Axes, optional
+        Draw into these axes (e.g. one subplot of a larger figure) instead of
+        a new figure. The caller then arranges and shows the figure.
+    show : bool, default True
+        Show the figure. Pass False to add to the plot before showing it,
+        e.g. an image or extra lines drawn into the returned axes.
+
+    Returns
+    -------
+    (fig, ax)
+        The figure and the axes the section was drawn into.
     """
     warnings.simplefilter("always", UserWarning)
 
@@ -606,7 +620,7 @@ def plot_structural_model_2D(
         )
         x_coords, y_coords = np.meshgrid(x, y, indexing='ij')
 
-    fig, ax = plt.subplots(figsize=(10, 6))
+    fig, ax, own_figure = figure_and_axes(ax, figsize=(10, 6))
 
     # ---- lithology (optional) ----
     if show_result:
@@ -723,8 +737,8 @@ def plot_structural_model_2D(
     ax.set_xlim(extent[0], extent[1])
     ax.set_ylim(extent[2], extent[3])
 
-    plt.tight_layout()
-    plt.show()
+    finish_figure(fig, own_figure, show)
+    return fig, ax
 
 
 def plot_fault_model_3D(
@@ -1017,7 +1031,9 @@ def plot_fault_model_2D(
         show_input_data: bool = True,
         show_fault_contours: bool = True,
         show_grid: bool = False,
-) -> None:
+        ax: Optional[plt.Axes] = None,
+        show: bool = True,
+) -> Tuple[plt.Figure, plt.Axes]:
     """
     2D slice plot for a FaultFrame.
 
@@ -1034,6 +1050,10 @@ def plot_fault_model_2D(
     Extent is computed from the cell-center coordinates with half-cell padding,
     so imshow/contour align properly. On an octree, ``index`` and the centers
     refer to the finest resolution.
+
+    ``ax`` draws into existing axes (e.g. a subplot) instead of a new figure;
+    ``show=False`` returns without showing, so more can be added to the plot.
+    Returns ``(fig, ax)``.
     """
 
     assert axis in ("x", "y", "z"), "Axis must be 'x', 'y', or 'z'."
@@ -1085,7 +1105,7 @@ def plot_fault_model_2D(
             UserWarning,
         )
 
-    fig, ax = plt.subplots(figsize=(10, 6))
+    fig, ax, own_figure = figure_and_axes(ax, figsize=(10, 6))
 
     # ---------------------------
     # RESULTS: domain map
@@ -1111,7 +1131,7 @@ def plot_fault_model_2D(
                 norm=norm,
                 alpha=1.0,
             )
-            cbar = plt.colorbar(im, ax=ax, ticks=domain_values)
+            cbar = fig.colorbar(im, ax=ax, ticks=domain_values)
             cbar.set_label("Fault Domain")
 
     if show_grid:
@@ -1218,5 +1238,5 @@ def plot_fault_model_2D(
     ax.set_xlim(extent[0], extent[1])
     ax.set_ylim(extent[2], extent[3])
 
-    plt.tight_layout()
-    plt.show()
+    finish_figure(fig, own_figure, show)
+    return fig, ax

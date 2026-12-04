@@ -23,6 +23,7 @@ import pyvista as pv
 from matplotlib.ticker import FormatStrFormatter, MaxNLocator
 
 from core.object_components import SimulationResults
+from core.utility.figures import figure_and_axes, finish_figure
 from core.simulation_components.simulation_visualization.material_preview import (  # noqa: F401  (re-export)
     plot_builder_materials,
 )
@@ -656,7 +657,9 @@ def plot_cross_section_2D(
     cmap: str = "coolwarm",
     n_contours: int = 15,
     resolution: int = 200,
-) -> None:
+    axes: Optional[Sequence[plt.Axes]] = None,
+    show: bool = True,
+) -> Tuple[plt.Figure, Sequence[plt.Axes]]:
     """
     Slice var_name at two time steps on the same plane and plot them side by
     side with matplotlib -- filled contours plus contour lines, sharing one
@@ -684,6 +687,10 @@ def plot_cross_section_2D(
     T_bottom]-type background range, so a real but modest change can still
     be subtle here -- see plot_cross_section_difference_2D for a version
     that isolates just the change itself.
+
+    axes: two matplotlib axes (e.g. two subplots of a larger figure) to draw
+    the panels into instead of a new figure. show=False returns without
+    showing, so more can be added. Returns (fig, axes).
     """
     times = sorted(sim.nodes_by_time.keys())
     if not times:
@@ -706,7 +713,12 @@ def plot_cross_section_2D(
     vmax = float(np.nanmax([np.nanmax(Za), np.nanmax(Zb)]))
     levels = np.linspace(vmin, vmax, n_contours)
 
-    fig, axes = plt.subplots(1, 2, figsize=(12, 5), sharex=True, sharey=True)
+    if axes is None:
+        fig, axes = plt.subplots(1, 2, figsize=(12, 5), sharex=True, sharey=True)
+    else:
+        if len(axes) != 2:
+            raise ValueError(f"axes must be two axes, one per time step; got {len(axes)}.")
+        fig = axes[0].figure
     last_cf = None
     for ax, Z, t in zip(axes, (Za, Zb), (time_a, time_b)):
         last_cf = ax.contourf(UG, VG, Z, levels=levels, cmap=cmap, vmin=vmin, vmax=vmax)
@@ -719,7 +731,9 @@ def plot_cross_section_2D(
 
     fig.colorbar(last_cf, ax=axes, orientation="vertical", label=_variable_label(var_name), fraction=0.046, pad=0.04)
     fig.suptitle(f"{_variable_label(var_name)} cross-section ({_format_plane(origin, normal)}): initial vs final")
-    plt.show()
+    if show:
+        plt.show()
+    return fig, axes
 
 
 def plot_cross_section_difference_2D(
@@ -732,7 +746,9 @@ def plot_cross_section_difference_2D(
     cmap: str = "RdBu_r",
     n_contours: int = 15,
     resolution: int = 200,
-) -> None:
+    ax: Optional[plt.Axes] = None,
+    show: bool = True,
+) -> Tuple[plt.Figure, plt.Axes]:
     """
     Single-panel 2D cross-section of value(time_b) - value(time_a) (default:
     first/last saved step), diverging colormap symmetric around zero. Unlike
@@ -742,6 +758,9 @@ def plot_cross_section_difference_2D(
     background out entirely and shows only what actually moved, so the
     change's own spatial pattern (e.g. tracking a fold/unconformity) is not
     competing visually with the dominant vertical gradient.
+
+    ax draws into existing axes instead of a new figure; show=False returns
+    without showing. Returns (fig, ax).
     """
     times = sorted(sim.nodes_by_time.keys())
     if not times:
@@ -766,7 +785,7 @@ def plot_cross_section_difference_2D(
         max_abs = 1.0  # degenerate all-zero diff -- avoid a zero-width color range
     levels = np.linspace(-max_abs, max_abs, n_contours)
 
-    fig, ax = plt.subplots(figsize=(7, 5))
+    fig, ax, own_figure = figure_and_axes(ax, figsize=(7, 5))
     cf = ax.contourf(UG, VG, Z, levels=levels, cmap=cmap, vmin=-max_abs, vmax=max_abs)
     cs = ax.contour(UG, VG, Z, levels=levels, colors="k", linewidths=0.5)
     ax.clabel(cs, inline=True, fontsize=7, fmt="%.1f")
@@ -775,7 +794,8 @@ def plot_cross_section_difference_2D(
     ax.set_aspect("equal")
     fig.colorbar(cf, ax=ax, orientation="vertical", label=f"Δ {_variable_label(var_name)}", fraction=0.046, pad=0.04)
     fig.suptitle(f"Δ {_variable_label(var_name)} cross-section ({_format_plane(origin, normal)}): step {_time_step_index(sim, time_a)} -> step {_time_step_index(sim, time_b)}")
-    plt.show()
+    finish_figure(fig, own_figure, show, tight=False)
+    return fig, ax
 
 
 # ----------------------------------------------------------------------
@@ -793,11 +813,16 @@ def plot_variable_along_line(
     p0: Tuple[float, float, float],
     p1: Tuple[float, float, float],
     n_samples: int = 200,
-) -> None:
+    ax: Optional[plt.Axes] = None,
+    show: bool = True,
+) -> Tuple[plt.Figure, plt.Axes]:
     """
     Sample var_name along the straight line from p0 to p1 at one time step
     and plot it against distance along the line (via PyVista's own
     pv.Line(...).sample(grid), which linearly interpolates from the mesh).
+
+    ax draws into existing axes (e.g. to compare several lines or time steps
+    in one plot); show=False returns without showing. Returns (fig, ax).
     """
     _validate_saved_time(sim, time, "time")
     var_name = _resolve_var_name(sim, time, var_name)
@@ -821,14 +846,14 @@ def plot_variable_along_line(
     values = np.where(valid.reshape((-1,) + (1,) * (values.ndim - 1)), values, np.nan)
     distances = sampled["Distance"]
 
-    plt.figure(figsize=(7, 4))
-    plt.plot(distances, values, "-k")
-    plt.xlabel("Distance along line")
-    plt.ylabel(_variable_label(var_name))
-    plt.title(f"{_variable_label(var_name)} along line at time step {_time_step_index(sim, time)}")
-    plt.grid(True)
-    plt.tight_layout()
-    plt.show()
+    fig, ax, own_figure = figure_and_axes(ax, figsize=(7, 4))
+    ax.plot(distances, values, "-k")
+    ax.set_xlabel("Distance along line")
+    ax.set_ylabel(_variable_label(var_name))
+    ax.set_title(f"{_variable_label(var_name)} along line at time step {_time_step_index(sim, time)}")
+    ax.grid(True)
+    finish_figure(fig, own_figure, show)
+    return fig, ax
 
 
 def _sample_point_on_mesh(
@@ -882,12 +907,17 @@ def plot_variable_time_series(
     decimals: int = 3,
     time_step_start: Optional[int] = None,
     time_step_end: Optional[int] = None,
-) -> None:
+    ax: Optional[plt.Axes] = None,
+    show: bool = True,
+) -> Tuple[plt.Figure, plt.Axes]:
     """
     Sample var_name at a single point across every saved time step and plot
     the time series. A point outside the mesh's bounds at a given step is
     plotted as a gap (NaN) rather than raising, so one bad step doesn't
     prevent seeing the rest of the series.
+
+    ax draws into existing axes (e.g. to compare several points in one plot);
+    show=False returns without showing. Returns (fig, ax).
     """
     times = sorted(sim.nodes_by_time.keys())
     if not times:
@@ -934,7 +964,7 @@ def plot_variable_time_series(
     if np.all(np.isnan(values)):
         raise ValueError(f"Point {_format_point(point)} lies outside the mesh ({_format_bounds(mesh.bounds)}).")
 
-    fig, ax = plt.subplots(figsize=(7, 4))
+    fig, ax, own_figure = figure_and_axes(ax, figsize=(7, 4))
     ax.plot(range(start, end + 1), values, "-o", color="tab:red")
     ax.set_xlabel("Time step")
     ax.set_ylabel(_variable_label(var_name))
@@ -942,5 +972,5 @@ def plot_variable_time_series(
     ax.grid(True)
     ax.xaxis.set_major_locator(MaxNLocator(integer=True))  # steps are whole numbers
     ax.yaxis.set_major_formatter(FormatStrFormatter(f"%.{decimals}f"))
-    plt.tight_layout()
-    plt.show()
+    finish_figure(fig, own_figure, show)
+    return fig, ax

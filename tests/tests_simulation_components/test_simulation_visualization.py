@@ -258,3 +258,39 @@ def test_section_titles_name_an_axis_plane_by_its_coordinate():
     assert _format_plane((1250.0, 500.0, 500.0), (0, 1, 0)) == "y = 500"
     assert _format_plane((10.0, 0.0, 0.0), (-1, 0, 0)) == "x = 10"
     assert _format_plane((1.0, 2.0, 3.0), (1, 1, 0)) == "origin=(1, 2, 3), normal=(1, 1, 0)"
+
+
+def test_2d_simulation_plots_draw_into_given_axes_and_return_them(monkeypatch):
+    """ax= / axes= put the plots into the caller's figure; show=False leaves it unshown; each returns its axes."""
+    import matplotlib
+    import matplotlib.pyplot as plt
+    from core.simulation_components.simulation_visualization import simulation_visualization as sv
+
+    backend = matplotlib.get_backend()
+    plt.switch_backend("Agg")
+    shown = []
+    monkeypatch.setattr(plt, "show", lambda *args, **kwargs: shown.append(True))
+    try:
+        sim = _hex_sim()
+        fig, axes = plt.subplots(2, 3)
+        a = axes.flat
+
+        assert sv.plot_cross_section_2D(sim, "T", origin=(0, 1.5, 0), axes=[a[0], a[1]], show=False,
+                                        resolution=11) == (fig, [a[0], a[1]])
+        assert sv.plot_cross_section_difference_2D(sim, "T", origin=(0, 1.5, 0), normal=(0, 1, 0), ax=a[2],
+                                                   show=False, resolution=11) == (fig, a[2])
+        assert sv.plot_variable_along_line(sim, "T", 1.0, (0, 1.5, 1), (4, 1.5, 1), n_samples=10, ax=a[3],
+                                           show=False) == (fig, a[3])
+        assert sv.plot_variable_time_series(sim, "T", (1, 1.5, 1), ax=a[4], show=False) == (fig, a[4])
+
+        assert plt.get_fignums() == [fig.number]  # nothing drew into a figure of its own
+        assert a[0].collections and a[2].collections and a[3].lines and a[4].lines
+        assert not shown
+        with pytest.raises(ValueError, match="two axes"):
+            sv.plot_cross_section_2D(sim, "T", origin=(0, 1.5, 0), axes=[a[5]], show=False, resolution=11)
+
+        fig_line, ax_line = sv.plot_variable_along_line(sim, "T", 1.0, (0, 1.5, 1), (4, 1.5, 1), n_samples=10)
+        assert fig_line is not fig and fig_line.axes == [ax_line] and shown == [True]  # own figure, shown by default
+    finally:
+        plt.close("all")
+        plt.switch_backend(backend)
