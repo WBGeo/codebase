@@ -1,9 +1,9 @@
 # Solving hydrothermal problem
 #
 # Written for the unstructured mesh of WBGeo1.0_model2.py (fault damage zone of 60 m;
-# tolerance=50, mesh_size=50, curve_mesh_size=5). Blocks: 1 basement, 2 fault_damage_zone,
-# 3 rock1, 4 rock2, 5 rock3, 6 rock4 (3D), 7 the fault (2D, material_type = FRAC).
-# Another mesh can number its blocks differently.
+# tolerance=50, mesh_size=50, curve_mesh_size=5). Blocks are referred to by name: the rock
+# units basement, fault_damage_zone, rock1-rock4 (3D) and the fault (2D, material_type = FRAC),
+# so the file keeps working when other mesh settings change the block order.
 
 [Mesh]
   [input_mesh]
@@ -130,9 +130,9 @@
 []
 
 [Materials]
-  [./block_1]
+  [./basement]
     type = GolemMaterialTHSUPG
-    block = 1
+    block = basement
     porosity_initial = 0.05
     porosity_uo = porosity_1
     permeability_initial = 1e-15
@@ -148,9 +148,9 @@
     solid_density_uo = solid_density_1
   [../]
   # fault_damage_zone (the fault rock, as a volume)
-  [./block_2]
+  [./fault_damage_zone]
     type = GolemMaterialTHSUPG
-    block = 2
+    block = fault_damage_zone
     porosity_initial = 0.02
     porosity_uo = porosity_2
     permeability_initial = 1e-19
@@ -165,9 +165,9 @@
     solid_heat_capacity_uo = solid_heat_capacity_2
     solid_density_uo = solid_density_2
   [../]
-  [./block_3]
+  [./rock1]
     type = GolemMaterialTHSUPG
-    block = 3
+    block = rock1
     porosity_initial = 0.15
     porosity_uo = porosity_3
     permeability_initial = 1e-14
@@ -182,9 +182,9 @@
     solid_heat_capacity_uo = solid_heat_capacity_3
     solid_density_uo = solid_density_3
   [../]
-  [./block_4]
+  [./rock2]
     type = GolemMaterialTHSUPG
-    block = 4
+    block = rock2
     porosity_initial = 0.15
     porosity_uo = porosity_4
     permeability_initial = 1e-14
@@ -199,9 +199,9 @@
     solid_heat_capacity_uo = solid_heat_capacity_4
     solid_density_uo = solid_density_4
   [../]
-  [./block_5]
+  [./rock3]
     type = GolemMaterialTHSUPG
-    block = 5
+    block = rock3
     porosity_initial = 0.15
     porosity_uo = porosity_5
     permeability_initial = 1e-14
@@ -216,9 +216,9 @@
     solid_heat_capacity_uo = solid_heat_capacity_5
     solid_density_uo = solid_density_5
   [../]
-  [./block_6]
+  [./rock4]
     type = GolemMaterialTHSUPG
-    block = 6
+    block = rock4
     porosity_initial = 0.15
     porosity_uo = porosity_6
     permeability_initial = 1e-14
@@ -233,9 +233,9 @@
     solid_heat_capacity_uo = solid_heat_capacity_6
     solid_density_uo = solid_density_6
   [../]
-  [./block_7]
+  [./fault]
     type = GolemMaterialTHSUPG
-    block = 7
+    block = fault
     material_type = FRAC
     fracture_aperture_uo = fracture_aperture_7
     porosity_initial = 0.02

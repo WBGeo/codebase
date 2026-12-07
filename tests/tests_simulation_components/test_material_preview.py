@@ -280,6 +280,15 @@ def test_custom_material_blocks_rejects_ambiguous_input(change, message):
         custom_material_blocks(_GOLEM_INPUT.replace(*change), block_count=3)
 
 
+def test_custom_material_blocks_resolves_block_names_of_the_mesh():
+    """block = rock1 refers to the mesh's own block names (MeshResults.block_names)."""
+    named = _GOLEM_INPUT.replace("block = 1\n", "block = 'basement'\n").replace("old_block = '2 3'", "old_block = 'rock1 3'")
+    blocks = custom_material_blocks(named, block_count=3, block_names=["basement", "rock1", "fault", "boundary_xmin"])
+    assert {i: m.name for i, m in blocks.items()} == {0: "lower", 1: "upper", 2: "frac"}
+    with pytest.raises(ValueError, match="unresolved block 'basement'"):
+        custom_material_blocks(named.replace("old_block = 'rock1 3'", "old_block = '2 3'"), block_count=3)
+
+
 _SFEPY_INPUT = """
 scale = 2.0
 regions = {

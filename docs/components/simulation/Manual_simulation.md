@@ -66,6 +66,33 @@ heat capacity, depending on the solver-specific builder. Fluid
 properties include viscosity, thermal_conductivity, density, and
 heat_capacity.
 
+### Mesh block names
+
+Every mesh names its element blocks, so custom input files can refer to
+a block by name instead of by number. Block numbers change with the
+mesh: an unstructured mesh, for example, orders its rock units differently
+from an implicit mesh, and a damage zone adds a block.
+
+| Block | Name |
+| --- | --- |
+| Rock unit (volume) | the formation or damage zone name, e.g. `rock1`, `fault_damage_zone`; `basement` for the basement |
+| Fault surface (2D, unstructured mesh) | the fault name, e.g. `fault`; further pieces of the same fault `fault_2`, ... |
+| Well, source | `well_1`, `well_2`, ... and `source_1`, ... in input order |
+| Boundary (unstructured mesh) | `boundary_xmin`, `boundary_xmax`, ..., `boundary_zmax` |
+
+Spaces and special characters in a name become `_`; names longer than 32
+characters are cut. The names are stored on the mesh
+(`MeshResults.block_names`) and written to the Exodus file. Use them as:
+
+-   **GOLEM**: `block = 'rock1'`, also mixed with numbers and several per
+    material: `block = 'basement fault_damage_zone'`.
+-   **SfePy**: `'cells of group rock1'`; the builder replaces the name by the
+    group number before SfePy runs.
+
+An unknown name stops the build with a list of the mesh's block names.
+Meshes created before block names existed have none; refer to their
+blocks by number.
+
 ### Fault representation
 
 Fault handling is an important difference between the two solver
@@ -255,7 +282,8 @@ the structural model used to generate that mesh.
 The component accepts the following parameters:
 -   **`input_file`**: Path to a complete SfePy input file (`.py`). A fault
     damage zone is a lithology with its own mesh group, referenced like any
-    other (`cells of group N`).
+    other: by number (`cells of group N`) or by name
+    (`cells of group fault_damage_zone`, see [Mesh block names](#mesh-block-names)).
 
 In the codebase, the mesh and structural model are provided through two
 additional parameters:
@@ -712,6 +740,10 @@ The following mesh inputs are supported:
 | --- | --- | --- |
 | `mesh_results=...` | `${GOLEM_MESH_FILE}` | Use the WBGeo mesh. |
 | `mesh_file="/path/to/mesh.exo"` | `${GOLEM_MESH_FILE}` | Use an existing mesh file. |
+
+Materials can refer to the blocks of a WBGeo mesh by name, e.g.
+`block = 'rock1'` (see [Mesh block names](#mesh-block-names)); the
+builder checks that every name exists on the mesh.
 
 Regardless of the selected mesh source, use `${GOLEM_MESH_FILE}` in the
  `.i` file to reference the mesh:

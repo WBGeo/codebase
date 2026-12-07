@@ -95,6 +95,7 @@ def test_rejects_mesh_with_well_block(model1_implicit_mesh):
     well_block = meshio.CellBlock("line", np.array([[0, 1]]))
     mesh_with_well = model1_implicit_mesh.model_copy(update={
         "elements": list(model1_implicit_mesh.elements) + [well_block],
+        "block_names": None,
     })
     with pytest.raises(ValueError, match=r"Unsupported cell type\(s\) detected"):
         SfepyCustomBuilder(
@@ -115,5 +116,28 @@ def test_surface_cell_is_not_rejected_as_engineering_object(model1_implicit_mesh
     surface = meshio.CellBlock("triangle", np.array([[0, 1, 2]]))
     mesh_with_surface = model1_implicit_mesh.model_copy(update={
         "elements": list(model1_implicit_mesh.elements) + [surface],
+        "block_names": None,
     })
     check_mesh_has_no_engineering_objects(mesh_with_surface)
+
+
+# -----------------------------------------------------------------------------
+# 'cells of group <name>': rock unit names of the mesh instead of group numbers
+# -----------------------------------------------------------------------------
+
+def test_group_names_are_replaced_by_group_numbers(model1_implicit_mesh):
+    names = model1_implicit_mesh.block_names
+    text = "\n".join(f"    'Omega{m}': 'cells of group {names[m]}'," for m in range(len(names)))
+    builder = SfepyCustomBuilder(input_file_contents=text, mesh_results=model1_implicit_mesh)
+    assert builder.resolved_input_file_contents() == "\n".join(
+        f"    'Omega{m}': 'cells of group {m}'," for m in range(len(names)))
+    assert builder.input_file_contents == text  # the user's file itself is kept as written
+
+
+def test_unknown_group_name_lists_the_rock_units_of_the_mesh(model1_implicit_mesh):
+    with pytest.raises(ValueError, match=r"'cells of group sandstone'.*basement, rock1"):
+        SfepyCustomBuilder(input_file_contents="'Omega1': 'cells of group sandstone',",
+                           mesh_results=model1_implicit_mesh)
+    unnamed = model1_implicit_mesh.model_copy(update={"block_names": None})
+    with pytest.raises(ValueError, match="use group numbers"):
+        SfepyCustomBuilder(input_file_contents="'Omega1': 'cells of group rock1',", mesh_results=unnamed)

@@ -1034,6 +1034,11 @@ Each meshing method returns a `MeshResults` object:
     mesh: `implicit`, `structured`, `unstructured` or `octree_informed`.
     The simulation components read it to choose the matching export and
     run path.
+-   **`block_names`** *(optional)* --- one unique name per element block:
+    the rock unit, fault, well (`well_1`, ...) or boundary
+    (`boundary_xmin`, ...). Written to Exodus files, so custom simulation
+    files can refer to blocks by name (see "Mesh block names" in the
+    simulation manual).
 -   **`mesh`** --- a PyVista `MultiBlock` view of the same data, built
     on first access. Block 0 is the basement (lithology 0); subsequent
     blocks follow oldest to youngest.

@@ -524,3 +524,33 @@ def test_run_simulation_sfepy_with_a_damage_zone_end_to_end(model2_zone_structur
     assert zone.name in result.block_names.values()
     final = max(result.node_data_by_time)
     assert np.isfinite(np.asarray(result.node_data_by_time[final]["T"])).all()
+
+
+# -----------------------------------------------------------------------------
+# Custom SfePy files may name their groups after the mesh's rock units
+# -----------------------------------------------------------------------------
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_custom_sfepy_file_with_group_names_solves_like_the_numbered_file(
+    model1_implicit_mesh, model1_structural_result, tmp_path
+):
+    """'cells of group rock1' is translated to the group number before SfePy runs."""
+    import re
+    builder = SfepyHydrothermalProblemBuilder(
+        mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result,
+        include_flow=False, num_steps=1, linear_solver="iterative",
+    )
+    path = tmp_path / "heat.py"
+    builder.build_heat_input_file(str(path))
+    numbered = path.read_text()
+    names = model1_implicit_mesh.block_names
+    named = re.sub(r"cells of group (\d+)", lambda m: f"cells of group {names[int(m.group(1))]}", numbered)
+    assert "cells of group rock1" in named and "cells of group 1" not in named
+
+    by_number = run_simulation_sfepy(SfepyCustomBuilder(input_file_contents=numbered, mesh_results=model1_implicit_mesh))
+    by_name = run_simulation_sfepy(SfepyCustomBuilder(input_file_contents=named, mesh_results=model1_implicit_mesh))
+
+    final = max(by_number.node_data_by_time)
+    np.testing.assert_allclose(by_name.node_data_by_time[final]["T"], by_number.node_data_by_time[final]["T"])
+    assert sorted(by_name.block_names.values()) == sorted(names)

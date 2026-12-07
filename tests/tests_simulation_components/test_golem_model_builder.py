@@ -53,6 +53,7 @@ def _synthetic_hydrothermal_unstructured_mesh(base_mesh, *, with_fault=True):
         update={
             "mesh_type": MeshType.UNSTRUCTURED,
             "elements": material_blocks + boundaries,
+            "block_names": None,
             "cell_data": {"block_id": block_ids},
         }
     )
@@ -99,6 +100,7 @@ def _synthetic_unstructured_mesh(base_mesh, *, include_geological_fault=False):
         update={
             "mesh_type": MeshType.UNSTRUCTURED,
             "elements": material_blocks + boundaries,
+            "block_names": None,
             "cell_data": {"block_id": block_ids},
         }
     )
@@ -706,6 +708,23 @@ _BUILDER_LOGGER = "core.simulation_components.simulation_packages.golem.golem_mo
 def test_only_the_unstructured_mesh_has_2d_fault_blocks(model2_zone_unstructured_mesh, model2_zone_implicit_mesh):
     assert golem_builder.mesh_has_2d_fault_blocks(model2_zone_unstructured_mesh)
     assert not golem_builder.mesh_has_2d_fault_blocks(model2_zone_implicit_mesh)
+
+
+def test_unstructured_mesh_names_rock_units_fault_and_boundaries(model2_zone_unstructured_mesh):
+    mesh = model2_zone_unstructured_mesh
+    assert {"basement", "rock1", "rock2", "rock3", "rock4", "fault_damage_zone", "fault"} <= set(mesh.block_names)
+    assert mesh.block_names[-6:] == [f"boundary_{side}" for side in ("xmin", "xmax", "ymin", "ymax", "zmin", "zmax")]
+    assert mesh.elements[mesh.block_names.index("fault")].type == "triangle"
+
+
+def test_fault_blocks_are_found_by_name_and_by_geometry_alike(model2_zone_unstructured_mesh,
+                                                             model2_zone_structural_result):
+    mesh = model2_zone_unstructured_mesh
+    blocks = [i for i, block in enumerate(mesh.elements[:-6]) if block.type == "triangle"]
+    by_name = golem_builder._match_fault_blocks(mesh, model2_zone_structural_result, blocks)
+    unnamed = mesh.model_copy(update={"block_names": None})  # a mesh made before block names existed
+    by_geometry = golem_builder._match_fault_blocks(unnamed, model2_zone_structural_result, blocks)
+    assert by_name == by_geometry == {i: "fault" for i in blocks}
 
 
 def test_a_zone_without_a_2d_block_runs_as_zone_only_with_a_warning(

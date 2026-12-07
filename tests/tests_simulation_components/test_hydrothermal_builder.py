@@ -89,6 +89,7 @@ def test_map_mat_id_to_lithology_drops_non_volume_sentinel_blocks(model1_implici
     )
     mesh_with_extra_block = model1_implicit_mesh.model_copy(update={
         "elements": list(model1_implicit_mesh.elements) + [extra_block],
+        "block_names": None,
         "cell_data": {"block_id": block_ids},
     })
     builder = SfepyHydrothermalProblemBuilder(
@@ -174,6 +175,7 @@ def test_check_mesh_has_no_engineering_objects_raises_for_well(model1_implicit_m
     well_block = meshio.CellBlock("line", np.array([[0, 1]]))
     mesh_with_well = model1_implicit_mesh.model_copy(update={
         "elements": list(model1_implicit_mesh.elements) + [well_block],
+        "block_names": None,
     })
     with pytest.raises(ValueError, match=r"Unsupported cell type\(s\) detected"):
         check_mesh_has_no_engineering_objects(mesh_with_well)
@@ -183,6 +185,7 @@ def test_check_mesh_has_no_engineering_objects_raises_for_source(model1_implicit
     source_block = meshio.CellBlock("vertex", np.array([[0]]))
     mesh_with_source = model1_implicit_mesh.model_copy(update={
         "elements": list(model1_implicit_mesh.elements) + [source_block],
+        "block_names": None,
     })
     with pytest.raises(ValueError, match=r"Unsupported cell type\(s\) detected"):
         check_mesh_has_no_engineering_objects(mesh_with_source)

@@ -31,6 +31,7 @@ from core import workbench_palette as palette
 from core.meshing_components.explicit.unstructured.mesh_data import build_point_sets, classify_boundary_nodes
 from core.meshing_components.pre_checks import pre_check_octree_grid
 from core.object_components import MeshResults, MeshType, StructuralModelResults
+from core.meshing_components.block_names import mesh_block_names
 from core.structural_modeling_components.structural_objects.grids.grid_classes import OctreeCells, OctreeGrid
 
 FloatArray = npt.NDArray[np.float64]
@@ -108,6 +109,7 @@ def create_octree_informed_structured_mesh(
         cell_data={"block_id": block_ids},
         point_sets=point_sets,
         mesh_type=MeshType.OCTREE_INFORMED,
+        block_names=mesh_block_names(cells, block_ids, geomodel_result),
     )
 
 

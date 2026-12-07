@@ -23,6 +23,7 @@ from core.meshing_components.mesh_format.exodus.Exo_format import (
     export_mesh_results_to_exodus,
     exodus_type_for,
 )
+from core.meshing_components.block_names import block_name_ids
 from core.object_components import MeshType, SimulationResults
 from core.simulation_components.output_format.csv_tables import read_numeric_csv
 from core.simulation_components.output_format.exodus.unified_format_exodus import (
@@ -109,6 +110,9 @@ def validate_golem_input(content: str, mesh_results, mesh_type: MeshType) -> Non
     # introduced by a MOOSE RenameBlockGenerator.  Resolve renamed blocks back
     # to their original numeric Exodus IDs so the coverage check below remains
     # valid for both forms.
+    # Block names of the mesh itself (MeshResults.block_names, written to the
+    # Exodus file), e.g. block = 'rock1'.
+    mesh_name_to_id = block_name_ids(getattr(mesh_results, "block_names", None), n_mesh_blocks)
     rename_name_to_id = {}
     rename_sections = re.finditer(
         r"type\s*=\s*RenameBlockGenerator(?P<body>.*?)(?=^\s*\[\]\s*$)",
@@ -137,9 +141,12 @@ def validate_golem_input(content: str, mesh_results, mesh_type: MeshType) -> Non
             try:
                 old_id = int(old_token)
             except ValueError as exc:
-                raise ValueError(
-                    f"Invalid old_block id {old_token!r} in RenameBlockGenerator"
-                ) from exc
+                if old_token not in mesh_name_to_id:
+                    raise ValueError(
+                        f"Invalid old_block {old_token!r} in RenameBlockGenerator: neither a block "
+                        f"number nor a block name of the mesh"
+                    ) from exc
+                old_id = mesh_name_to_id[old_token]
             if new_name in rename_name_to_id and rename_name_to_id[new_name] != old_id:
                 raise ValueError(
                     f"RenameBlockGenerator assigns duplicate new block name "
@@ -157,13 +164,17 @@ def validate_golem_input(content: str, mesh_results, mesh_type: MeshType) -> Non
             try:
                 material_block_ids.add(int(token))
             except ValueError:
-                if token not in rename_name_to_id:
+                if token in rename_name_to_id:
+                    material_block_ids.add(rename_name_to_id[token])
+                elif token in mesh_name_to_id:
+                    material_block_ids.add(mesh_name_to_id[token])
+                else:
+                    known = ", ".join(mesh_name_to_id) or "none (the mesh has no block names)"
                     raise ValueError(
-                        f"Unknown material block name {token!r} in [Materials]; "
-                        "it is neither a numeric Exodus block ID nor a name "
-                        "defined by RenameBlockGenerator"
+                        f"Unknown material block name {token!r} in [Materials]: it is neither "
+                        f"a block number, a block name of the mesh ({known}) nor a name "
+                        f"defined by RenameBlockGenerator"
                     )
-                material_block_ids.add(rename_name_to_id[token])
 
     if not material_block_ids:
         raise ValueError(
@@ -180,7 +191,11 @@ def validate_golem_input(content: str, mesh_results, mesh_type: MeshType) -> Non
     ):
         block_match = re.search(r"^\s*block\s*=\s*['\"]?([^'\"#\n]+)", section.group("body"), re.MULTILINE)
         if block_match:
-            deleted_block_ids.update(int(t) for t in block_match.group(1).split() if t.isdigit())
+            for token in block_match.group(1).split():
+                if token.isdigit():
+                    deleted_block_ids.add(int(token))
+                elif token in mesh_name_to_id:
+                    deleted_block_ids.add(mesh_name_to_id[token])
 
     expected_block_ids = set(range(1, n_mesh_blocks + 1)) - deleted_block_ids
     missing_material_ids = sorted(expected_block_ids - material_block_ids)

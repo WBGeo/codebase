@@ -225,6 +225,16 @@ class MeshResults(BaseModel):
         create_implicit_structured_mesh/create_structured_mesh_data/
         create_unstructured_mesh_data. None for manually-constructed
         MeshResults (e.g. in tests) that don't need that provenance.
+
+    block_names : list[str], optional
+        One unique name per element block, aligned with elements: the rock unit
+        of a volume block (formation, damage zone or "basement"), the fault of a
+        2D fault block, "well_1", ... for wells, "boundary_xmin", ... for the
+        boundary blocks of an unstructured mesh (see
+        core.meshing_components.block_names). Written to Exodus files as block
+        names, so custom GOLEM files can use ``block = 'rock1'`` and custom
+        SfePy files ``cells of group rock1``. None for meshes made before block
+        names existed; consumers then fall back to block numbers.
     """
 
     nodes: NpNDArrayFp64
@@ -233,8 +243,24 @@ class MeshResults(BaseModel):
     point_sets: Optional[Dict[str, NpNDArrayInt64]] = None
     cell_data: Optional[Dict[str, List[NpNDArrayInt64]]] = None
     mesh_type: Optional[MeshTypeType] = None
+    block_names: Optional[List[str]] = None
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    @pydantic.model_validator(mode="after")
+    def _check_block_names(self) -> "MeshResults":
+        if self.block_names is not None:
+            if len(self.block_names) != len(self.elements):
+                raise ValueError(f"block_names has {len(self.block_names)} entries for {len(self.elements)} "
+                                 f"element blocks; give one name per block.")
+            if len(set(self.block_names)) != len(self.block_names):
+                raise ValueError("block_names must be unique (GOLEM refuses two blocks with the same name).")
+        return self
+
+    def __setstate__(self, state):
+        # Meshes pickled before block_names existed: unpickling sets no defaults.
+        state.get("__dict__", {}).setdefault("block_names", None)
+        super().__setstate__(state)
 
     # transient / derived
     _mesh: Optional[pyvista.MultiBlock] = PrivateAttr(default=None)

@@ -4,6 +4,7 @@ Recognises structural bracket lines, not arbitrary bracket text in values.
 This is not a complete HIT grammar; MOOSE remains the final syntax authority.
 """
 from dataclasses import dataclass
+from typing import Optional, Sequence
 import re
 import shlex
 
@@ -121,11 +122,12 @@ def numeric_literal(value: str | None) -> float | None:
     return float(value)
 
 
-def custom_material_blocks(content: str, block_count: int) -> dict[int, CustomMaterial]:
+def custom_material_blocks(content: str, block_count: int,
+                           block_names: Optional[Sequence[str]] = None) -> dict[int, CustomMaterial]:
     """Map each mesh block (zero-based) to the [Materials] subsection assigned to it.
 
-    Block references may be Exodus ids (1-based) or names given to them by a
-    RenameBlockGenerator. Raises ValueError when a material has no explicit
+    Block references may be Exodus ids (1-based), block names of the mesh
+    (MeshResults.block_names) or names given to them by a RenameBlockGenerator. Raises ValueError when a material has no explicit
     ``block``, references a block outside 1..block_count or an unknown name,
     or when two materials claim the same block.
     """
@@ -138,6 +140,7 @@ def custom_material_blocks(content: str, block_count: int) -> dict[int, CustomMa
     user_parents = {i for i, b in enumerate(blocks) if b.depth == 0 and b.name == "UserObjects"}
     user_objects = {b.name: section_parameters(lines, b) for b in blocks if b.parent in user_parents}
 
+    mesh_names = {name: i + 1 for i, name in enumerate((block_names or [])[:block_count])}
     renamed = {}
     for block in blocks:
         if block.name == "Materials" or block.parent in material_parents:
@@ -150,7 +153,7 @@ def custom_material_blocks(content: str, block_count: int) -> dict[int, CustomMa
         if len(old_ids) != len(new_names):
             raise ValueError("RenameBlockGenerator old_block/new_block counts differ.")
         for number, label in zip(old_ids, new_names):
-            renamed[label] = int(number)
+            renamed[label] = mesh_names[number] if number in mesh_names else int(number)
 
     result: dict[int, CustomMaterial] = {}
     for block in material_blocks:
@@ -173,9 +176,12 @@ def custom_material_blocks(content: str, block_count: int) -> dict[int, CustomMa
             try:
                 block_id = int(token)
             except ValueError:
-                if token not in renamed:
+                if token in renamed:
+                    block_id = renamed[token]
+                elif token in mesh_names:
+                    block_id = mesh_names[token]
+                else:
                     raise ValueError(f"Material [{block.name}] references unresolved block {token!r}.")
-                block_id = renamed[token]
             if not 1 <= block_id <= block_count:
                 raise ValueError(f"Material [{block.name}] references block {block_id}, outside 1..{block_count}.")
             previous = result.get(block_id - 1)

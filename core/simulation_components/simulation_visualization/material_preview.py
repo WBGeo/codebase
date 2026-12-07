@@ -191,7 +191,7 @@ def _sfepy_layout(builder) -> _MaterialLayout:
             cell_material[volume_cells[names == name]] = len(materials)
             materials.append(material)
     else:
-        parsed = custom_sfepy_group_properties(builder.input_file_contents)
+        parsed = custom_sfepy_group_properties(builder.resolved_input_file_contents())
         for group_id, coefficient in parsed.conflicts:
             errors[coefficient] = f"Conflicting {coefficient!r} values in SfePy group {group_id}."
         for coefficient in parsed.unlinked:
@@ -238,7 +238,7 @@ def _custom_golem_layout(builder: GolemCustomBuilder) -> _MaterialLayout:
         raise ValueError("Custom GOLEM preview requires a WBGeo MeshResults object, not an external mesh file.")
     mesh = next(iter(meshes.values()))
     grid, offsets = _mesh_grid(mesh)
-    assigned = custom_material_blocks(builder.input_file_contents, len(mesh.elements))
+    assigned = custom_material_blocks(builder.input_file_contents, len(mesh.elements), mesh.block_names)
 
     lithology_of_block: Dict[int, str] = {}
     if builder.geomodel_result is not None and mesh.cell_data and "block_id" in mesh.cell_data:

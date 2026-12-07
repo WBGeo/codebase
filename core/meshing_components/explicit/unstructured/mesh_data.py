@@ -17,6 +17,7 @@ from typing import Sequence, Tuple, List, Mapping, Optional, Dict, Set, Any
 from numpy.typing import NDArray
 from core.object_components import StructuralModelResults, ExtentData
 from core.object_components import MeshResults, MeshType
+from core.meshing_components.block_names import mesh_block_names
 from core.meshing_components.explicit.unstructured.create_grid_fragment_surface import create_surface_grid, import_surfaces, fragment_surfaces
 from core.meshing_components.explicit.unstructured.structural_surfaces import build_grid_litho, import_structural_surfaces
 from core.meshing_components.explicit.unstructured.domain_geometry import (
@@ -571,7 +572,7 @@ def mesh_generator(ov: List[Tuple[int, int]], extent: List[float], well_tags: Op
     source_tag: Optional[List[int]], shaft_tags: Optional[List[int]], tri_group_tags: Optional[List[int]], tri_surface_tags: Optional[List[int]],
     grid_litho: pd.DataFrame, mesh_size: float = 20.0, curve_mesh_size: float = 5.0,
     boundary_tags: Optional[List[int]] = None, gmsh_flag: bool = False, mapping_litho: LithoMappingModeType = LithoMappingMode.AUTOMATIC_CENTERS.value, merge_file: Optional[str] = None,
-    source_mesh_size: Optional[float] = None) -> MeshResults:
+    source_mesh_size: Optional[float] = None, block_labels: Optional[List[str]] = None) -> MeshResults:
 
   """
     Generate an unstructured 3D tetrahedral mesh using Gmsh and export it
@@ -1483,6 +1484,8 @@ def mesh_generator(ov: List[Tuple[int, int]], extent: List[float], well_tags: Op
   ]
 
   logger.debug("Extracting wells, sources, fault surfaces, and triangulated surfaces")
+  # Label of each appended non-rock block (by object identity), returned through block_labels.
+  labels_by_block: Dict[int, str] = {}
 
   found_any = False
 
@@ -1601,6 +1604,7 @@ def mesh_generator(ov: List[Tuple[int, int]], extent: List[float], well_tags: Op
     if kept_triangles:
         merged_data = np.vstack(kept_triangles)
         new_cells.append(meshio.CellBlock("triangle", merged_data))
+        labels_by_block[id(new_cells[-1])] = f"fault_tag_{tag}"
         logger.debug("Fault tag %s: merged %d triangles from %d blocks", tag, len(merged_data), len(blocks))
         found_any = True
     else:
@@ -1621,6 +1625,7 @@ def mesh_generator(ov: List[Tuple[int, int]], extent: List[float], well_tags: Op
         new_cells.append(
             meshio.CellBlock("triangle", merged_data)
         )
+        labels_by_block[id(new_cells[-1])] = f"surface_{phys_tag}"
 
         logger.debug("Triangulated surface %s: %d triangles", phys_tag, len(merged_data))
 
@@ -1633,6 +1638,8 @@ def mesh_generator(ov: List[Tuple[int, int]], extent: List[float], well_tags: Op
 
     if blocks:
         new_cells.extend(blocks)
+        for block in blocks:
+            labels_by_block[id(block)] = f"well_{tag - 1060}"
         logger.debug("Well tag %s added (%d line blocks)", tag, len(blocks))
         found_any = True
 
@@ -1646,6 +1653,8 @@ def mesh_generator(ov: List[Tuple[int, int]], extent: List[float], well_tags: Op
   if vertex_blocks:
 
     new_cells.extend(vertex_blocks)
+    for k, block in enumerate(vertex_blocks, start=1):
+        labels_by_block[id(block)] = f"source_{k}"
     logger.debug("Added %d source point blocks", len(vertex_blocks))
     found_any = True
 
@@ -1689,6 +1698,7 @@ def mesh_generator(ov: List[Tuple[int, int]], extent: List[float], well_tags: Op
   for name, block in boundary_blocks.items():
 
     new_cells.append(block)
+    labels_by_block[id(block)] = name.lower()  # BOUNDARY_XMIN -> boundary_xmin
 
     logger.debug("%s merged (%d triangles)", name, len(block.data))
 
@@ -1713,6 +1723,9 @@ def mesh_generator(ov: List[Tuple[int, int]], extent: List[float], well_tags: Op
   # FINAL CHECK
   if not found_any:
     logger.debug("No surfaces, wells, or sources found")
+
+  if block_labels is not None:
+    block_labels[:] = [labels_by_block.get(id(block), "") for block in (new_cells or cells)]
 
   if new_cells:
     return nodes, new_cells, cell_data
@@ -2924,10 +2937,11 @@ def create_unstructured_mesh_data(
         nodes: NDArray[np.float64]
         cells: List[meshio.CellBlock]
 
+        block_labels: List[str] = []
         nodes, cells, cell_data = mesh_generator(ov, extent_arr, well_tags, source_tag, shaft_tags, tri_group_tags,
             tri_surface_tags, grid_litho, mesh_size=mesh_size, curve_mesh_size=curve_mesh_size,
             boundary_tags=boundary_tags, gmsh_flag=gmsh_flag, mapping_litho=mapping_litho, merge_file=merge_file,
-            source_mesh_size=source_point_size(refinement),
+            source_mesh_size=source_point_size(refinement), block_labels=block_labels,
         )
         # 1. Clip generated mesh to the requested domain BEFORE boundary sets.
         # This also removes unused nodes and remaps all cell connectivity.
@@ -2992,7 +3006,32 @@ def create_unstructured_mesh_data(
         point_sets=point_sets,
         cell_data=cell_data,
         mesh_type=MeshType.UNSTRUCTURED,
+        block_names=mesh_block_names(  # filter_mesh_to_domain keeps one block per block: labels stay aligned
+            cells, (cell_data or {}).get("block_id"), None if csv_mode else geomodel_result,
+            _unstructured_block_names(block_labels, ref_surface_indices)),
 )
+
+
+def _unstructured_block_names(block_labels: List[str], ref_surface_indices: Dict) -> Dict[int, str]:
+    """
+    Names of the non-rock blocks by position. A fault block comes from GMSH physical
+    group 1000 * (position + 1), where position is the surface's index in
+    ref_surface_indices; fault keys are "<fault>#<piece>.<tag>" labels
+    (import_structural_surfaces) or CSV file names; extra planes and other added
+    surfaces have integer keys and are named "plane_<tag>".
+    """
+    fault_of_tag = {}
+    for key, position in ref_surface_indices.items():
+        if isinstance(key, str):
+            fault_of_tag[1000 * (position + 1)] = key.split("#")[0].removesuffix(".csv")
+    names = {}
+    for index, label in enumerate(block_labels):
+        if label.startswith("fault_tag_"):
+            tag = int(label.removeprefix("fault_tag_"))
+            names[index] = fault_of_tag.get(tag, f"plane_{tag}")
+        elif label:
+            names[index] = label
+    return names
 # TODO: Turn this into a wbgeo component once union types are supported
 def load_csv_surface_coordinates(surface_csv_dir: typing.Union[str, Path]) -> CSVSurfaceModelResults:
   """Load surface point coordinates from CSV files for extent and meshing.

@@ -526,8 +526,9 @@ def _run_custom_sfepy_problem(
     input_file = _path("custom.py")
     mesh_type_code = MESH_TYPE_CODES[problem.mesh_type]
     try:
+        resolved = problem.resolved_input_file_contents()
         with open(input_file, "w") as f:
-            f.write(problem.input_file_contents)
+            f.write(resolved)
         out = _run_sfepy_input_file(
             input_file, problem.mesh_results, mesh_type_code, output_dir=output_dir,
             stream_output=stream_output,
@@ -537,8 +538,11 @@ def _run_custom_sfepy_problem(
             raise RuntimeError("Custom SfePy input file produced no SfePy output (0 VTK files).")
         sim.solver = "sfepy"
         sim.solver_output = {"custom": out.stdout}
-        sim.input_files = {"custom.py": problem.input_file_contents}
-        if problem.geomodel_result is not None:
+        sim.input_files = {"custom.py": resolved}
+        mesh_names = problem.mesh_results.block_names
+        if mesh_names is not None:
+            sim.block_names = {mat_id: mesh_names[mat_id] for mat_id in problem.mat_id_to_lithology}
+        elif problem.geomodel_result is not None:
             lith_names = dict(enumerate_rock_units(problem.geomodel_result))
             sim.block_names = {mat_id: lith_names[lith_id]
                                for mat_id, lith_id in problem.mat_id_to_lithology.items() if lith_id in lith_names}

@@ -16,6 +16,7 @@ from typing import Any, ClassVar, Dict, List, Optional, Tuple, Union
 import numpy as np
 from pydantic.dataclasses import dataclass
 
+from core.meshing_components.block_names import sanitize_block_name
 from core.object_components import MeshResults, MeshType, StructuralModelResults
 from core.structural_modeling_components.damage_zones import distance_to_surface, fault_surface
 from core.meshing_components.explicit.unstructured.mesh_data import (
@@ -104,14 +105,27 @@ def _warn_about_faults_without_2d_blocks(frame, faults_with_blocks: set, zone_on
 def _match_fault_blocks(mesh: MeshResults, geomodel_result: StructuralModelResults,
                         block_indices: List[int]) -> Dict[int, Optional[str]]:
     """
-    The fault each 2D mesh block lies on, by geometry: the fault surface (of the
-    structural model) closest to the block's triangles. None for a block that
-    lies on no fault (e.g. an extra plane), or when the model has no faults.
+    The fault each 2D mesh block lies on. None for a block that lies on no fault
+    (e.g. an extra plane), or when the model has no faults.
+
+    Read from the block names (MeshResults.block_names: the fault's name, with
+    "_2", "_3", ... for further pieces of the same fault). Meshes without block
+    names fall back to geometry: the fault surface (of the structural model)
+    closest to the block's triangles.
     """
     frame = geomodel_result.structural_frame
     faults = list(frame.fault_frame.fault_elements) if frame.fault_frame is not None else []
     if not block_indices or not faults:
         return {index: None for index in block_indices}
+    if mesh.block_names is not None:
+        fault_names = {fault.name for fault in faults}
+        sanitized = {sanitize_block_name(name): name for name in fault_names}
+        by_name: Dict[int, Optional[str]] = {}
+        for index in block_indices:
+            name = mesh.block_names[index]
+            base = re.sub(r"_\d+$", "", name)
+            by_name[index] = sanitized.get(name, sanitized.get(base))
+        return by_name
     surfaces = {}
     for fault in faults:
         try:

@@ -9,8 +9,8 @@ WHAT THIS FILE DEMONSTRATES
 SfepyHydrothermalProblemBuilder generates its pressure and heat input files
 itself. This file shows the complementary case: the same kind of problem
 written by hand. It uses only
-  - the mesh groups ('cells of group N'): one group per volume block of the
-    mesh, see `regions` below;
+  - the mesh groups, by rock unit name ('cells of group rock1'): one group
+    per volume block of the mesh, see `regions` below;
   - SfePy's coordinate-based boundary selectors ('vertices in (z < ...)');
   - the segregated pressure/heat physics with dw_advect_div_free advection,
     as SfepyHydrothermalProblemBuilder implements it (see its docstring).
@@ -24,16 +24,12 @@ material preview) without running the file.
 
 WHAT THIS FILE IS TIED TO
 -------------------------
-Like every custom SfePy file, this file is mesh-specific: the group numbers
-are the volume blocks of the mesh of WBGeo1.0_model2.py (fault damage zone of
-60 m; unstructured mesh with tolerance=50, mesh_size=50, curve_mesh_size=5).
-Another mesh can number its blocks differently (the block order follows the
-meshed volumes). Look the numbers up for your mesh with
-
-    from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import (
-        enumerate_rock_units, map_mat_id_to_lithology)
-    names = dict(enumerate_rock_units(structural_model_result))
-    print({g: names[lith] for g, lith in map_mat_id_to_lithology(mesh_explicit_unstructured).items()})
+The groups are referred to by the names of the mesh's rock units
+(MeshResults.block_names); WBGeo replaces each 'cells of group <name>' by the
+group number before SfePy runs. So the file works with any mesh of model 2 that
+has these rock units (the fault damage zone of 60 m of WBGeo1.0_model2.py),
+whatever order the mesher gives the blocks. Omega0 ... Omega5 are labels of
+this file: Omega<i> goes with the materials therm<i>/darcy<i>.
 
 The rock and fluid properties are those of WBGeo1.0_model2.py (section 3.1).
 Boundary conditions: p_top=0, p_bottom=1e6 Pa, t_top=10, t_bottom=60 degC;
@@ -82,16 +78,16 @@ N_STEPS = 3
 
 regions = {
     'Omega': 'all',
-    'Omega0': 'cells of group 0',  # basement
-    'Omega1': 'cells of group 1',  # fault_damage_zone
-    'Omega2': 'cells of group 2',  # rock1
-    'Omega3': 'cells of group 3',  # rock2
-    'Omega4': 'cells of group 4',  # rock3
-    'Omega5': 'cells of group 5',  # rock4
+    'Omega0': 'cells of group basement',
+    'Omega1': 'cells of group fault_damage_zone',
+    'Omega2': 'cells of group rock1',
+    'Omega3': 'cells of group rock2',
+    'Omega4': 'cells of group rock3',
+    'Omega5': 'cells of group rock4',
     'Gamma_Bottom': ('vertices in (z < 0.001)', 'facet'),
     'Gamma_Top': ('vertices in (z > 999.999)', 'facet'),
 }
-GROUPS = [int(selector.split()[-1]) for selector in regions.values()
+GROUPS = [int(name.removeprefix('Omega')) for name, selector in regions.items()  # the labels 0 ... 5
           if isinstance(selector, str) and selector.startswith('cells of group')]
 
 # Per group: bulk thermal conductivity and heat capacity (arithmetic means of solid and fluid,

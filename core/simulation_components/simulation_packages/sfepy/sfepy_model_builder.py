@@ -334,6 +334,35 @@ def extract_referenced_groups(input_file_contents: str) -> Set[int]:
     return {int(m) for m in _CELLS_OF_GROUP_RE.findall(input_file_contents)}
 
 
+_CELLS_OF_NAMED_GROUP_RE = re.compile(r"(cells\s+of\s+group\s+)([A-Za-z_][A-Za-z0-9_.\-]*)")
+
+
+def resolve_group_names(input_file_contents: str, mesh_results: MeshResults) -> str:
+    """
+    The custom SfePy file with every 'cells of group <name>' replaced by the
+    group number SfePy uses ('cells of group 2'). Names are the block names of
+    the mesh's volume blocks (MeshResults.block_names), e.g. 'cells of group
+    rock1'. Text-based, like extract_referenced_groups; files that only use
+    numbers are returned unchanged.
+
+    Raises ValueError for a name that is not a volume block of the mesh.
+    """
+    names = mesh_results.block_names or []
+    group_of_name = {names[mat_id]: mat_id for mat_id in map_mat_id_to_lithology(mesh_results) if mat_id < len(names)}
+
+    def replace(match):
+        name = match.group(2)
+        if name not in group_of_name:
+            known = ", ".join(group_of_name) or "none (the mesh has no block names; use group numbers)"
+            raise ValueError(
+                f"Custom SfePy input file refers to 'cells of group {name}', but the mesh has no rock "
+                f"unit block of that name. Rock unit blocks of the mesh: {known}."
+            )
+        return f"{match.group(1)}{group_of_name[name]}"
+
+    return _CELLS_OF_NAMED_GROUP_RE.sub(replace, input_file_contents)
+
+
 def check_custom_sfepy_regions(input_file_contents: str, mesh_results: MeshResults) -> None:
     """
     Raises if a custom SfePy input file's text references a
@@ -350,7 +379,7 @@ def check_custom_sfepy_regions(input_file_contents: str, mesh_results: MeshResul
     left unsolved), so not treated as an error.
     """
     valid = set(map_mat_id_to_lithology(mesh_results).keys())
-    referenced = extract_referenced_groups(input_file_contents)
+    referenced = extract_referenced_groups(resolve_group_names(input_file_contents, mesh_results))
     unknown = referenced - valid
     if unknown:
         raise ValueError(
@@ -1140,7 +1169,7 @@ class SfepyCustomBuilder:
         check_custom_sfepy_regions(self.input_file_contents, self.mesh_results)
         warn_faults_not_considered(self.geomodel_result)
         if self.geomodel_result is not None:
-            n_referenced = len(extract_referenced_groups(self.input_file_contents))
+            n_referenced = len(extract_referenced_groups(self.resolved_input_file_contents()))
             n_lithologies = len(enumerate_rock_units(self.geomodel_result))
             if n_referenced < n_lithologies:
                 logger.warning(
@@ -1150,6 +1179,11 @@ class SfepyCustomBuilder:
                     "fault), otherwise the file may be missing coverage.",
                     n_referenced, n_lithologies,
                 )
+
+
+    def resolved_input_file_contents(self) -> str:
+        """The file as SfePy runs it: 'cells of group <name>' replaced by group numbers."""
+        return resolve_group_names(self.input_file_contents, self.mesh_results)
 
 
 def is_custom_sfepy_builder(problem: Union[SfepyHydrothermalProblemBuilder, SfepyCustomBuilder]) -> bool:
