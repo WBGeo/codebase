@@ -33,6 +33,7 @@ _OBJECT_TO_EXODUS_TYPE = {
     ObjectMeshType.IMPLICIT: MeshType.IMPLICIT,
     ObjectMeshType.STRUCTURED: MeshType.STRUCTURED,
     ObjectMeshType.UNSTRUCTURED: MeshType.UNSTRUCTURED,
+    ObjectMeshType.OCTREE_INFORMED: MeshType.IMPLICIT,  # hexahedra with block ids, like the implicit mesh
 }
 
 

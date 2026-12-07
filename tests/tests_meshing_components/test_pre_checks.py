@@ -1,6 +1,7 @@
 """
-The meshing components refuse structural models computed on an OctreeGrid
-(pre_check_regular_grid), both as a pre-check and inside the component.
+The implicit and structured meshing components refuse structural models computed
+on an OctreeGrid (pre_check_regular_grid), both as a pre-check and inside the
+component. The unstructured mesher accepts them.
 """
 
 from __future__ import annotations
@@ -51,9 +52,22 @@ def test_the_pre_check_refuses_an_octree_model_only(results):
 
 @pytest.mark.parametrize("component, kwargs", [
     (create_structured_mesh_data, {"refinement_data": [2, 2]}),
-    (create_unstructured_mesh_data, {}),
     (create_implicit_structured_mesh, {}),
-], ids=["structured", "unstructured", "implicit"])
+], ids=["structured", "implicit"])
 def test_meshing_components_refuse_an_octree_model(results, component, kwargs):
     with pytest.raises(ValueError, match="OctreeGrid"):
         component(geomodel_result=results[0], **kwargs)
+
+
+def _tetra_counts(mesh) -> list[int]:
+    return [len(block.data) for block in mesh.elements if block.type == "tetra"]
+
+
+def test_the_unstructured_mesher_accepts_an_octree_model(results):
+    """Octree and equivalent regular grid give the same volumes and similar meshes."""
+    octree, regular = results
+    meshes = [create_unstructured_mesh_data(geomodel_result=result, mesh_size=0.1, curve_mesh_size=0.05)
+              for result in (octree, regular)]
+    octree_counts, regular_counts = (_tetra_counts(mesh) for mesh in meshes)
+    assert len(octree_counts) == len(regular_counts) == 3
+    assert sum(octree_counts) == pytest.approx(sum(regular_counts), rel=0.1)

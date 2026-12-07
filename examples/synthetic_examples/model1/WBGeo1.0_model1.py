@@ -19,6 +19,10 @@ Sections (same order as the Workbench components)
   4. Alternative: simulation with SfePy (optional)
      4.1 Generated hydrothermal problem
      4.2 Custom input file
+  5. Alternative: the model on an Octree Grid (optional)
+     5.1 Octree structural model
+     5.2 Meshing the octree model (octree-informed structured and explicit unstructured mesh)
+     5.3 Simulation on the octree-informed mesh
 """
 
 # Uncomment the two lines below to enable detailed log output from all WBGeo components.
@@ -29,7 +33,7 @@ Sections (same order as the Workbench components)
 import pandas as pd
 import os
 
-from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid
+from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid, OctreeGrid
 
 from core.object_components import InputData_StructuralElements
 from core.structural_modeling_components import general
@@ -46,6 +50,7 @@ from core.meshing_components.explicit.unstructured.refinement_mesh import (
     ExtraPlaneRefinement, GeneralRefinement)
 from core.meshing_components.meshing_visualization.meshing_visualization import plot_mesh_3d
 from core.meshing_components.implicit.export_implicit import create_implicit_structured_mesh
+from core.meshing_components.implicit.octree_informed import create_octree_informed_structured_mesh
 from core.meshing_components.mesh_format.mesh_export import (
     export_mesh_results_to_exodus, export_mesh_results_to_vtu,
     export_mesh_results_to_vtk, export_mesh_results_to_feflow,
@@ -486,3 +491,86 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(500, 500, 500), normal=
 # print("SfepyCustomBuilder              T mean:", custom_data_by_time.node_data_by_time[custom_final_time]["T"].mean())
 # plot_variable_at_a_time(custom_data_by_time, "T", time=custom_final_time, cmap="coolwarm", show_edges=True)
 # plot_cross_section_2D(custom_data_by_time, "T", origin=(500, 500, 500), normal=(0, 1, 0), cmap="coolwarm")
+
+# ==============================================================================
+#%% 5. Alternative: the model on an Octree Grid (optional)
+# ==============================================================================
+
+# The same model on an adaptive OctreeGrid instead of a RegularGrid. The extent is split into
+# base blocks (level 0), and cells are halved down to max_level where the model changes (here
+# around the two surfaces). Finest cells: base_resolution * 2**max_level, here 64 x 64 x 64
+# (about 15.6 m). Octree models can be meshed with the octree-informed structured mesh and the
+# explicit unstructured mesh; the implicit and the explicit structured mesh need a RegularGrid.
+# Uncomment the section to run it. It reuses the input data of section 1.1 and the rock and
+# fluid properties of section 3.1.
+
+#%% 5.1 Octree structural model
+
+# Create an octree grid with the same extent
+# grid_octree = OctreeGrid(
+#     extent=(0, 1000, 0, 1000, 0, 1000),
+#     base_resolution=(2, 2, 2),  # base blocks of 500 m
+#     max_level=5,
+# )
+
+# Build and compute the structural model on it (surfaces by dual contouring)
+# frame_octree = general.build_structural_frame(input_data_elements=data_elements, grid=grid_octree)
+# structural_model_result_octree = general.compute_structural_model(
+#     frame_octree,
+#     extract_meshes=True,
+#     verbose=True,
+# )
+
+# Octree cells of the structural model per level
+# structural_model_result_octree.structural_frame.detailed_report()
+
+# Plot the results; show_grid=True draws the outlines of the octree cells the section cuts
+# plot_structural_model_2D(structural_model_result_octree.structural_frame, show_grid=True)
+# plot_structural_model_3D(structural_model_result_octree.structural_frame, show_surface_meshes=True)
+
+#%% 5.2 Meshing the octree model
+
+# Octree-informed structured mesh: hexahedra laid out like a regular grid (n_x * n_y * n_z cells),
+# but each axis is spaced by the octree: fine where the octree is refined, coarse elsewhere.
+#   n_cells_x/y/z: cells per axis, 0 = half the finest octree resolution (here 32 x 32 x 32)
+#   alpha:         0 = uniform grid, 1 = follow the octree refinement only
+#   max_growth:    largest size ratio of neighbouring cells along an axis
+# mesh_octree_informed = create_octree_informed_structured_mesh(
+#     geomodel_result=structural_model_result_octree,
+#     n_cells_x=0,
+#     n_cells_y=0,
+#     n_cells_z=0,
+#     alpha=0.7,
+#     max_growth=1.3,
+# )
+
+# Explicit unstructured mesh, the same call as for the RegularGrid model in section 2
+# mesh_explicit_unstructured_octree = create_unstructured_mesh_data(
+#     geomodel_result=structural_model_result_octree,
+#     mesh_size=30,
+#     curve_mesh_size=5,
+# )
+
+# Plot the meshes
+# plot_mesh_3d(mesh_octree_informed, structural_model_result_octree, show_plotter=True)
+# plot_mesh_3d(mesh_explicit_unstructured_octree, structural_model_result_octree, show_plotter=True)
+
+#%% 5.3 Simulation on the octree-informed mesh
+
+# SfePy as in section 4.1 (see the note on linear_solver there); GOLEM takes the mesh the same way
+# (mesh_results=mesh_octree_informed in GolemHydrothermalProblemBuilder, section 3.2)
+# builder_octree = SfepyHydrothermalProblemBuilder(
+#     mesh_results=mesh_octree_informed,
+#     geomodel_result=structural_model_result_octree,
+#     rock_properties=rock_properties,
+#     fluid=fluid,
+#     include_flow=True,
+#     end_time=5e11,
+#     num_steps=3,
+# )
+# data_by_time_octree = run_simulation_sfepy(builder_octree, stream_output=True)
+
+# Plot the simulation results
+# final_time_octree = max(data_by_time_octree.nodes_by_time.keys())
+# plot_variable_at_a_time(data_by_time_octree, "T", time=final_time_octree, cmap="coolwarm", show_edges=True)
+# plot_cross_section_2D(data_by_time_octree, "T", origin=(500, 500, 500), normal=(0, 1, 0), cmap="coolwarm")

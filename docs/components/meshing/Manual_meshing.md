@@ -13,7 +13,9 @@ treatment of faults, stratigraphic boundaries, and unconformities.
 The Workbench addresses this with two complementary approaches ---
 **explicit** meshing (structured and unstructured) and **implicit**
 meshing --- that turn structural model output into water-tight 3D meshes
-for geoscientific simulation. The Workbench focuses on 3D models
+for geoscientific simulation. For structural models computed on an
+**Octree Grid**, a third approach, the **octree-informed structured
+mesh**, uses the octree's refinement to place the cells. The Workbench focuses on 3D models
 throughout, to better capture the Earth's three-dimensional structure,
 so all meshing methods produce 3D meshes.
 
@@ -23,11 +25,14 @@ so all meshing methods produce 3D meshes.
 > These features are not yet implemented for structured or implicit
 > meshing.
 
-> **Note:** All meshing methods need a structural model computed on a
-> **Regular Grid**. A structural model computed on an **Octree Grid**
+> **Note:** A structural model computed on an **Octree Grid**
 > (see the [structural modeling manual](../structural_modeling/Manual_structural_modeling.md))
-> is refused with an error when it is connected to a meshing component.
-> Meshing from octree models is planned.
+> can be meshed with **Create Unstructured Explicit Mesh** and with
+> **Create Octree-Informed Structured Mesh** (see
+> [step 4](#4-octree-informed-structured-mesh)). The implicit and the
+> structured explicit mesh need a model computed on a **Regular Grid**: in
+> the Workbench, the connection turns red with a message that points to
+> the two meshers that accept octree models.
 
 ------------------------------------------------------------------------
 
@@ -56,9 +61,10 @@ and processing requirements.
 
 ## Workflow
 
-Steps 1--3 are alternative meshing methods --- pick the one that fits
-your model, rather than running them in sequence. Step 4 (export)
-applies to the result of whichever method was used.
+Steps 1--4 are alternative meshing methods --- pick the one that fits
+your model, rather than running them in sequence. Step 4 only works for
+models computed on an Octree Grid. Step 5 (export) applies to the result
+of whichever method was used.
 
 ### 1. Explicit structured mesh
 
@@ -149,6 +155,12 @@ requirements than structured meshing.
 
 This is the only meshing method that supports embedding engineering
 objects and faults.
+
+It works for structural models computed on a Regular Grid and on an
+Octree Grid, with the same parameters: the surfaces come from the
+`extended_masked` surface meshes, which both grids provide, and the
+lithology of each volume is looked up in the structural model (on an
+Octree Grid, at the resolution of the finest octree cells).
 
 #### Engineering objects
 
@@ -826,12 +838,108 @@ mesh_implicit_structured = create_implicit_structured_mesh(
 )
 ```
 
-### 4. Export the mesh
+### 4. Octree-informed structured mesh
+
+> **Workbench component:** `Create Octree-Informed Structured Mesh`
+
+A structured hexahedral mesh for structural models computed on an
+**Octree Grid**. The cells are laid out like a regular grid
+(`n_cells_x * n_cells_y * n_cells_z` hexahedra in rows, columns and
+layers), but the spacing along each axis follows the octree: cells are
+small where the octree is refined to its maximum level (contacts,
+unconformities, faults) and large elsewhere. Each cell takes the
+lithology of the octree cell at its centre, so the mesh needs no
+interpolation and no surface meshing, and it is fast to build.
+
+How the spacing is found, per axis:
+
+1.  For each slab of finest octree cells along the axis, the share of
+    cells that are refined to the maximum level gives an interface
+    density.
+2.  The cell edges are placed so that every cell holds the same share of
+    `alpha * density + (1 - alpha) * uniform`.
+3.  Cells are at least one finest octree cell wide, and neighbouring
+    cells differ in size by at most `max_growth`.
+
+Because the spacing is set per axis, a refined zone always spans the
+whole model along the other two axes (a fine layer of cells around a
+horizontal contact, a fine column of cells around a vertical fault). The
+mesh therefore pays off most for models whose structures are unevenly
+distributed along the axes, such as faulted models. For simple layered
+models it is about as accurate as a uniform mesh with the same number of
+cells. The refinement follows the geology only, not physical features
+such as thermal boundary layers.
+
+Trade-offs at a glance:
+
+-   **Structured mesh (the main advantage):** the cells are hexahedra in
+    rows, columns and layers that share whole faces with their
+    neighbours, exactly as in the implicit mesh.
+-   **Layer boundaries are approximated, not followed:** each cell takes
+    the lithology at its centre, so boundaries become staircases along
+    the cell faces, as in the implicit mesh. Finer cells near a boundary
+    make the steps smaller, but dipping or curved boundaries are never
+    followed exactly. A high `alpha` concentrates cells at the
+    interfaces and coarsens the rest of the model, which can place some
+    boundaries worse than a uniform mesh does; `alpha = 0.7` was the best
+    compromise in our tests. For a mesh that follows the boundaries, use
+    the unstructured mesh, which also accepts octree models.
+-   **Unnecessary refinement due to global axis-wise subdivision:**
+    unlike the adaptive octree grid of a structural model, where
+    refinement is localized around geological contacts and faults, the
+    octree-informed structured mesh propagates refinement along entire
+    coordinate planes. Consequently, cells are refined even in regions
+    far from geological features, so for a given number of cells fewer
+    of them end up near the features, without necessarily improving
+    local accuracy.
+    This limitation is particularly pronounced for localized, inclined,
+    or irregular geological structures.
+
+The inputs are:
+
+-   **`geomodel_result`**: A structural model computed on an Octree
+    Grid. A model on a Regular Grid is refused (use the other meshing
+    methods for it).
+-   **`n_cells_x`**, **`n_cells_y`**, **`n_cells_z`** *(optional)*: The
+    number of cells along each axis. `0` (the default) uses half the
+    finest octree resolution along that axis; the maximum is the finest
+    resolution, since a cell is at least one finest octree cell.
+-   **`alpha`** *(optional)*: How strongly the spacing follows the
+    octree, between `0` and `1`. `0` gives a uniform grid, `1` follows
+    the interface density only. Default `0.7`.
+-   **`max_growth`** *(optional)*: The largest size ratio of neighbouring
+    cells along an axis (at least `1`). Smaller values give a gentler
+    grading. Default `1.3`.
+
+The output is a structured 3D hexahedral mesh with mesh type
+`octree_informed`. Both simulators accept it, SfePy and GOLEM, in the
+same way as the implicit mesh.
+
+Example call in the codebase:
+
+``` python
+mesh_octree_informed = create_octree_informed_structured_mesh(
+    geomodel_result=structural_model_result_octree,
+    n_cells_x=0,
+    n_cells_y=0,
+    n_cells_z=0,
+    alpha=0.7,
+    max_growth=1.3,
+)
+```
+
+The edge coordinates per axis are available from
+`octree_informed_edges(grid, cells, (n_cells_x, n_cells_y, n_cells_z), alpha, max_growth)`,
+e.g. as spacing lists (`numpy.diff` of the edges) for other structured
+mesh generators. Section 5 of the model 1 and model 2 example scripts
+shows the whole workflow on an Octree Grid.
+
+### 5. Export the mesh
 
 > **Workbench component:** `Export Mesh`
 
 The Workbench provides a unified export interface for meshes generated
-by any of the three methods above. Meshes can be exported to **Exodus**,
+by any of the four methods above. Meshes can be exported to **Exodus**,
 **Gmsh**, **Abaqus**, **Ansys**, **FeFlow**, **STL**, **VTK**, **VTU**,
 and **VTM** formats --- in the visual interface (visual DSL),
 `Export Mesh` exposes all of these through a single format selector.
@@ -864,8 +972,9 @@ buf = export_mesh_results_to_exodus(mesh_unstructured_with_objects, type="unstr"
 ```
 
 Here, `type` is `"unstr"`, `"str"`, or `"imp"` depending on which of the
-three meshing methods produced the mesh, ensuring correct formatting
-during export.
+meshing methods produced the mesh, ensuring correct formatting during
+export. The octree-informed structured mesh uses `"imp"`, like the
+implicit mesh.
 
 ------------------------------------------------------------------------
 
@@ -903,8 +1012,8 @@ plot_mesh_3d(mesh_unstructured_with_objects, structural_model_result, style="sur
 ## Output
 
 > **Workbench:** The `Mesh` output port of `Create Structured Explicit Mesh`,
-> `Create Unstructured Explicit Mesh`, or `Create Structured Implicit Mesh`
-> carries the result. It can be connected directly to `Export Mesh`
+> `Create Unstructured Explicit Mesh`, `Create Structured Implicit Mesh`,
+> or `Create Octree-Informed Structured Mesh` carries the result. It can be connected directly to `Export Mesh`
 > for export, or inspected in-place using `Plot Mesh in 3D`.
 
 Each meshing method returns a `MeshResults` object:
@@ -915,6 +1024,10 @@ Each meshing method returns a `MeshResults` object:
 -   **`cell_data`** *(optional)* --- per-cell data arrays aligned with
     `elements`, such as material/lithology IDs.
 -   **`point_sets`** *(optional)* --- per-node data arrays.
+-   **`mesh_type`** *(optional)* --- which meshing method produced the
+    mesh: `implicit`, `structured`, `unstructured` or `octree_informed`.
+    The simulation components read it to choose the matching export and
+    run path.
 -   **`mesh`** --- a PyVista `MultiBlock` view of the same data, built
     on first access. Block 0 is the basement (lithology 0); subsequent
     blocks follow oldest to youngest.

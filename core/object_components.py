@@ -158,9 +158,10 @@ class FaultModelResults:
 
 class MeshType(StrEnum):
     """
-    Which meshing component produced a MeshResults -- the three mesh
-    generation approaches available (create_implicit_structured_mesh,
-    create_structured_mesh_data, create_unstructured_mesh_data). Set
+    Which meshing component produced a MeshResults -- the mesh generation
+    approaches available (create_implicit_structured_mesh,
+    create_structured_mesh_data, create_unstructured_mesh_data, and
+    create_octree_informed_structured_mesh for models on an OctreeGrid). Set
     automatically by each of those on the MeshResults they return, so
     downstream consumers (e.g. SfepyHydrothermalProblemBuilder) can read a
     mesh's own provenance instead of requiring it to be passed separately
@@ -169,13 +170,14 @@ class MeshType(StrEnum):
     IMPLICIT = "implicit"
     STRUCTURED = "structured"
     UNSTRUCTURED = "unstructured"
+    OCTREE_INFORMED = "octree_informed"
 
 MeshTypeType = typing.Annotated[
     MeshType,
     AnnotatedScriptType(
         name="MeshType",
         identifier="MeshTypeType",
-        controlled="Select|implicit|structured|unstructured",
+        controlled="Select|implicit|structured|unstructured|octree_informed",
         color=palette.PARAMETER,
     ),
 ]
