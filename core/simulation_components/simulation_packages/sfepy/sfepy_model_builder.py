@@ -36,12 +36,12 @@ import re
 from typing import Dict, List, Optional, Set, Tuple, Union
 
 import numpy as np
-import pyvista as pv
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 from pydantic.dataclasses import dataclass
 
 from py_api_wbgeo.nodesapi import wbgeo_type
 from core.object_components import MeshResults, StructuralModelResults, SimulationResults, MeshType
+from core.structural_modeling_components.structural_objects.structural_objects import FaultMeshType
 from core import workbench_palette as palette
 
 logger = logging.getLogger(__name__)
@@ -200,6 +200,8 @@ MESH_TYPE_CODES = {
     MeshType.IMPLICIT: "imp",
     MeshType.STRUCTURED: "str",
     MeshType.UNSTRUCTURED: "unstr",
+    # Hexahedra with block ids, like the implicit mesh: same export and run path.
+    MeshType.OCTREE_INFORMED: "imp",
 }
 
 
@@ -217,7 +219,8 @@ def check_mesh_has_known_type(mesh_results: MeshResults) -> None:
         raise ValueError(
             "mesh_results.mesh_type is None -- SfepyHydrothermalProblemBuilder needs to know "
             "which meshing component produced this mesh (create_implicit_structured_mesh, "
-            "create_structured_mesh_data, or create_unstructured_mesh_data), which normally "
+            "create_structured_mesh_data, create_unstructured_mesh_data or "
+            "create_octree_informed_structured_mesh), which normally "
             "set this automatically. If mesh_results was constructed manually (e.g. in a "
             "test), set mesh_type explicitly to one of MeshType's members."
         )

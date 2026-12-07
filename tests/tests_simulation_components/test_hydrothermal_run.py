@@ -444,6 +444,22 @@ def test_run_simulation_sfepy_custom_builder_end_to_end(model1_implicit_mesh, mo
     assert result.solver_output["custom"]
 
 
+def test_sfepy_runs_on_an_octree_informed_mesh(model1_octree_structural_result, model1_octree_informed_mesh):
+    """A real (small) conduction run on the octree-informed mesh: hexahedra, temperatures within the BCs."""
+    from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import (
+        FluidProperties, SfepyHydrothermalProblemBuilder)
+    builder = SfepyHydrothermalProblemBuilder(mesh_results=model1_octree_informed_mesh,
+                                         geomodel_result=model1_octree_structural_result, rock_properties={},
+                                         fluid=FluidProperties(), include_flow=False, num_steps=1, linear_solver="iterative")
+    result = run_simulation_sfepy(builder)
+    final = max(result.node_data_by_time)
+    temperature = np.asarray(result.node_data_by_time[final]["T"])
+    assert np.isfinite(temperature).all()
+    t0 = np.asarray(result.node_data_by_time[min(result.node_data_by_time)]["T"])
+    assert t0.min() - 1e-6 <= temperature.min() and temperature.max() <= t0.max() + 1e-6
+    assert set(np.unique(result.celltypes_by_time[final]).tolist()) == {12}  # VTK hexahedra
+
+
 def _tetra_result(solver):
     """Two tetrahedra in two blocks, two time steps, with every optional field filled."""
     sim = SimulationResults(solver=solver, block_names={1: "rock1", 2: "rock2"})

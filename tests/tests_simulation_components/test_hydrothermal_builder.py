@@ -432,13 +432,34 @@ def test_build_heat_input_file_with_flow_requires_velocity_path(
     assert "dummy_velocity.npz" in content
 
 
-# -----------------------------------------------------------------------------
-# Fault zone -- detection + fault_activity gating (model2, real fault)
-# -----------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Octree-informed structured mesh (structural model on an OctreeGrid)
+# ---------------------------------------------------------------------------
 
-_FAULT_ZONE_PROPS = RockUnitProperties(
-    name="fault_zone", porosity=0.02, permeability=1e-19, k_solid=0.5, rho_c_solid=2.3e6
-)
+def test_octree_informed_mesh_takes_the_implicit_hexahedral_path(model1_octree_structural_result,
+                                                                 model1_octree_informed_mesh):
+    from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import MESH_TYPE_CODES
+    assert model1_octree_informed_mesh.mesh_type == MeshType.OCTREE_INFORMED
+    assert MESH_TYPE_CODES[MeshType.OCTREE_INFORMED] == "imp"
+    builder = SfepyHydrothermalProblemBuilder(mesh_results=model1_octree_informed_mesh,
+                                         geomodel_result=model1_octree_structural_result,
+                                         rock_properties={}, fluid=FluidProperties(), include_flow=False, num_steps=1, linear_solver="iterative")
+    assert not builder.has_damage_zones
+    assert len(builder.compute_cell_materials()) == 6 * 6 * 6
+
+
+def test_damage_zone_on_an_octree_model_is_a_block_of_the_octree_informed_mesh(
+        model2_octree_zone_structural_result, model2_octree_zone_informed_mesh):
+    """A damage zone on an OctreeGrid model becomes its own block of the octree-informed mesh,
+    and SfePy treats it as a rock unit of its own."""
+    zone = model2_octree_zone_structural_result.structural_frame.get_damage_zone("fault")
+    builder = SfepyHydrothermalProblemBuilder(mesh_results=model2_octree_zone_informed_mesh,
+                                         geomodel_result=model2_octree_zone_structural_result, rock_properties={},
+                                         fluid=FluidProperties(), include_flow=False, num_steps=1, linear_solver="iterative")
+    assert builder.has_damage_zones
+    assert [m for m, lith in builder.mat_id_to_lithology.items() if lith == zone.id]
+    materials = builder.compute_cell_materials()
+    assert 0 < (materials == zone.name).sum() < len(materials)
 
 
 def test_petsc_solver_fails_early_when_petsc4py_missing(

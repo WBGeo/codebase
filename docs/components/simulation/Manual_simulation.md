@@ -187,8 +187,8 @@ The component accepts the following parameters:
 
 In the codebase, the mesh and structural model are provided through two
 additional parameters:
--   **`mesh_results`**: The mesh to solve on (implicit, structured, or
-    unstructured).
+-   **`mesh_results`**: The mesh to solve on (implicit, structured,
+    unstructured, or octree-informed structured).
 -   **`geomodel_result`**: The structural model.
 
 Example call in the codebase:
@@ -327,8 +327,8 @@ Important inputs and controls in Workbench include:
 
 In the codebase, the mesh and structural model are provided through two
 additional parameters:
--   **`mesh_results`**: Mesh used by GOLEM (implicit, structured, or
-    unstructured).
+-   **`mesh_results`**: Mesh used by GOLEM (implicit, structured,
+    unstructured, or octree-informed structured).
 -   **`geomodel_result`**: Structural model.
 In the codebase, the properties configured through **`options`** in the
 Workbench are provided through three separate parameters:

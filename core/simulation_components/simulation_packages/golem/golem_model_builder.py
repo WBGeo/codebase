@@ -40,12 +40,20 @@ from core import workbench_palette as palette
 
 logger = logging.getLogger(__name__)
 
-#: Mesh types GOLEM builders accept (the single place to extend, e.g. for octree meshes).
+#: Mesh types GOLEM builders accept (the single place to extend). The
+#: octree-informed mesh is exported like the implicit mesh (hexahedra, one
+#: block per lithology, no boundary blocks).
 GOLEM_SUPPORTED_MESH_TYPES = frozenset({
     MeshType.IMPLICIT,
     MeshType.STRUCTURED,
     MeshType.UNSTRUCTURED,
+    MeshType.OCTREE_INFORMED,
 })
+
+
+def _supported_mesh_types_text() -> str:
+    """The accepted mesh types for error messages, e.g. 'implicit, octree_informed, ...'."""
+    return ", ".join(sorted(t.value for t in GOLEM_SUPPORTED_MESH_TYPES))
 
 class GolemFaultProperties(RockUnitProperties):
     """Properties placed directly on a 2D fault element block."""
@@ -234,8 +242,8 @@ class GolemCustomBuilder:
         for mesh in (self.mesh_results, self.mesh1, self.mesh2):
             if mesh is not None and mesh.mesh_type not in GOLEM_SUPPORTED_MESH_TYPES:
                 raise ValueError(
-                    "Custom GOLEM input requires implicit, structured, or "
-                    f"unstructured WBGeo meshes; got {mesh.mesh_type!r}."
+                    f"Custom GOLEM input requires a WBGeo mesh of type "
+                    f"{_supported_mesh_types_text()}; got {mesh.mesh_type!r}."
                 )
 
     def referenced_meshes(self):
@@ -432,9 +440,8 @@ class GolemHydrothermalProblemBuilder:
     def __post_init__(self) -> None:
         if self.mesh_results.mesh_type not in GOLEM_SUPPORTED_MESH_TYPES:
             raise ValueError(
-                "GOLEM requires mesh_results.mesh_type to be IMPLICIT, "
-                "STRUCTURED or UNSTRUCTURED; got "
-                f"{self.mesh_results.mesh_type!r}."
+                f"GOLEM requires a mesh of type {_supported_mesh_types_text()}; "
+                f"got {self.mesh_results.mesh_type!r}."
             )
         if self.num_steps < 1:
             raise ValueError("num_steps must be >= 1")

@@ -645,7 +645,11 @@ def plot_structural_model_2D(
                 colors = [id_to_color[i] for i in sorted_ids]
                 cmap = ListedColormap(colors)
                 norm = BoundaryNorm(sorted_ids + [sorted_ids[-1] + 1], len(colors))
-                ax.imshow(slice_lith, origin='lower', cmap=cmap, norm=norm, extent=extent, alpha=1, zorder=-100)
+                # interpolation='nearest': matplotlib otherwise smooths images shown at less than about 3 pixels
+                # per cell (flat models drawn to scale) and averages the lithology ids before colouring them,
+                # so formations that lie in between appear as thin lines or dots where they don't exist.
+                ax.imshow(slice_lith, origin='lower', cmap=cmap, norm=norm, extent=extent, alpha=1, zorder=-100,
+                          interpolation='nearest')
 
     if show_grid:
         _draw_section_cells(ax, frame, dim, index)
@@ -1136,6 +1140,7 @@ def plot_fault_model_2D(
                 cmap=cmap,
                 norm=norm,
                 alpha=1.0,
+                interpolation="nearest",  # domain ids are categories: no smoothing (see plot_structural_model_2D)
             )
             cbar = fig.colorbar(im, ax=ax, ticks=domain_values)
             cbar.set_label("Fault Domain")

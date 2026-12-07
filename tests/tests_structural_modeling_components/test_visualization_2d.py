@@ -168,3 +168,44 @@ def test_2d_plots_return_their_own_figure_for_additions(results, monkeypatch):
 
     viz.plot_structural_model_2D(results["regular"])
     assert shown == [True]  # shown by default, as before
+
+
+def _rendered_colors(fig, image) -> set:
+    """The colours matplotlib actually draws for an image at the figure's current size."""
+    fig.canvas.draw()
+    rgba = image.make_image(fig.canvas.get_renderer(), unsampled=False)[0]
+    pixels = np.asarray(rgba).reshape(-1, 4)
+    return {tuple(p) for p in pixels[pixels[:, 3] > 0][:, :3]}
+
+
+def test_lithology_section_shows_only_formations_of_the_section_when_drawn_small(results):
+    """Drawn at under 3 pixels per cell (e.g. a flat model drawn to scale), matplotlib smooths images by
+    default and averages the lithology ids, so formations in between would appear as thin lines where they
+    don't exist. Here the basement (0) borders the youngest formation directly: only these two colours may
+    be drawn."""
+    frame = results["regular"].model_copy()
+    nx, ny, nz = frame.grid.resolution
+    youngest = max(int(v) for v in np.unique(results["regular"].lith_block))
+    z = np.arange(nz)[None, None, :]
+    x = np.arange(nx)[:, None, None]
+    frame.lith_block = np.broadcast_to(np.where(z > nz / 2 + 2 * np.sin(x / 2.0), youngest, 0),
+                                       (nx, ny, nz)).astype(np.int32)
+    viz.plot_structural_model_2D(frame, axis="y", show_input_data=False, show_fault_contours=False)
+    fig = plt.gcf()
+    fig.set_size_inches(2.0, 1.2)
+    fig.set_dpi(30)  # under 3 pixels per cell, where matplotlib would smooth
+    image = fig.axes[0].images[0]
+    allowed = {tuple((np.asarray(image.cmap(image.norm(v))[:3]) * 255).round().astype(int)) for v in (0, youngest)}
+    drawn = {tuple(int(c) for c in p) for p in _rendered_colors(fig, image)}
+    assert drawn <= allowed, f"colours of lithologies not in the section: {drawn - allowed}"
+
+
+@pytest.mark.parametrize("kind", ["octree", "regular"])
+def test_categorical_2d_images_are_drawn_without_smoothing(results, kind):
+    frame = results[kind]
+    viz.plot_structural_model_2D(frame, axis="y")
+    assert plt.gcf().axes[0].images[0].get_interpolation() == "nearest"
+    viz.plot_fault_model_2D(frame.fault_frame, axis="y")
+    assert plt.gcf().axes[0].images[0].get_interpolation() == "nearest"
+    frame.plot_age_mask_section(group_nr=0, axis="x", index=3)
+    assert plt.gcf().axes[0].images[0].get_interpolation() == "nearest"

@@ -125,7 +125,7 @@ def test_custom_golem_builder_rejects_unknown_mesh_type(model1_implicit_mesh):
         "[]\n"
         "[Outputs]\n[]\n"
     )
-    with pytest.raises(ValueError, match="implicit, structured, or unstructured"):
+    with pytest.raises(ValueError, match="implicit, octree_informed, structured, unstructured"):
         GolemCustomBuilder(input_file_contents=content, mesh_results=mesh)
 
 
@@ -743,3 +743,52 @@ def test_no_warning_when_every_fault_has_its_2d_block(
             mesh_results=model2_zone_unstructured_mesh, geomodel_result=model2_zone_structural_result,
             fault_properties=GolemFaultProperties(name="fault", aperture=0.02))
     assert "zone only" not in caplog.text and "NOT considered" not in caplog.text
+
+
+# -----------------------------------------------------------------------------
+# Octree-informed structured mesh (hexahedra, one block per lithology, like the
+# implicit mesh)
+# -----------------------------------------------------------------------------
+
+def test_hydrothermal_builder_accepts_octree_informed_mesh(
+    model1_octree_informed_mesh, model1_octree_structural_result, tmp_path
+):
+    mesh = model1_octree_informed_mesh
+    builder = GolemHydrothermalProblemBuilder(
+        mesh_results=mesh, geomodel_result=model1_octree_structural_result, num_steps=1,
+    )
+    # All element blocks are material blocks (no trailing boundary blocks).
+    assert builder.material_block_count == len(mesh.elements)
+    assert builder.volume_blocks == list(range(len(mesh.elements)))
+    # The temperature gradient is anchored to the mesh nodes.
+    nodes = np.asarray(mesh.nodes, dtype=float)
+    assert builder.z_bottom == pytest.approx(nodes[:, 2].min())
+    assert builder.z_top == pytest.approx(nodes[:, 2].max())
+
+    path = tmp_path / "octree.i"
+    builder.build_input_file(str(path))
+    validate_golem_input(path.read_text(), mesh, mesh.mesh_type)
+
+
+def test_custom_golem_builder_accepts_octree_informed_mesh(model1_octree_informed_mesh):
+    builder = GolemCustomBuilder(
+        input_file_contents=_custom_golem_input("${GOLEM_MESH_FILE}"),
+        mesh_results=model1_octree_informed_mesh,
+    )
+    assert builder.referenced_meshes() == {"${GOLEM_MESH_FILE}": model1_octree_informed_mesh}
+
+
+def test_octree_informed_mesh_exports_to_exodus_for_golem(model1_octree_informed_mesh, tmp_path):
+    """GOLEM writes its mesh with exodus_type_for(): the octree-informed mesh takes the
+    implicit path, with one hexahedral element block per mesh block."""
+    import meshio
+    from core.meshing_components.mesh_format.exodus.Exo_format import (
+        MeshType as ExodusMeshType, exodus_type_for, export_mesh_results_to_exodus,
+    )
+    mesh = model1_octree_informed_mesh
+    assert exodus_type_for(mesh) == ExodusMeshType.IMPLICIT
+    path = tmp_path / "octree.e"
+    path.write_bytes(export_mesh_results_to_exodus(mesh, type=exodus_type_for(mesh)).getvalue())
+    exported = meshio.read(path)
+    assert [block.type for block in exported.cells] == ["hexahedron"] * len(mesh.elements)
+    assert sum(len(block.data) for block in exported.cells) == sum(len(b.data) for b in mesh.elements)
