@@ -264,6 +264,17 @@ class GolemCustomBuilder:
                     f"{_supported_mesh_types_text()}; got {mesh.mesh_type!r}."
                 )
 
+        # Check the file against the WBGeo mesh when the problem is built, not
+        # only when the run starts: required blocks, every mesh block has a
+        # material, and every block number or name in the file exists in the
+        # mesh. The runner repeats the same check. An external mesh file is left
+        # to GOLEM, which knows its blocks.
+        referenced_meshes = self.referenced_meshes()
+        if referenced_meshes:
+            from core.simulation_components.simulation_packages.golem.golem_run import validate_golem_input
+            mesh = next(iter(referenced_meshes.values()))
+            validate_golem_input(self.input_file_contents, mesh, mesh.mesh_type)
+
     def referenced_meshes(self):
         """Return placeholder -> MeshResults for meshes used by the custom input."""
         candidates = {

@@ -430,7 +430,31 @@ def test_build_custom_golem_problem_reads_input_file(
     file = ${GOLEM_MESH_FILE}
   []
 []
+[Variables]
+  [pore_pressure]
+  []
+[]
+[Kernels]
+  [k]
+    variable = pore_pressure
+  []
+[]
+[Executioner]
+  type = Transient
+[]
 [Outputs]
+[]
+[BCs]
+  [top]
+    variable = pore_pressure
+    boundary = top
+    value = 0
+  []
+[]
+[Materials]
+  [rock]
+    block = '1 2 3'
+  []
 []
 """
     file_path = repo_tmp_path / "custom_golem.i"

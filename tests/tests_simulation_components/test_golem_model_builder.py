@@ -134,15 +134,8 @@ def test_custom_golem_builder_rejects_unknown_mesh_type(model1_implicit_mesh):
 def test_custom_golem_builder_updates_existing_residual_flag(
     model1_implicit_mesh, tmp_path
 ):
-    content = (
-        "[Mesh]\n"
-        "  type = FileMeshGenerator\n"
-        "  file = ${GOLEM_MESH_FILE}\n"
-        "[]\n"
-        "[Outputs]\n"
-        "  print_linear_residuals = true\n"
-        "[]\n"
-    )
+    content = _custom_golem_input("${GOLEM_MESH_FILE}").replace(
+        "[Outputs]\n[]", "[Outputs]\n  print_linear_residuals = true\n[]")
     builder = GolemCustomBuilder(
         input_file_contents=content,
         mesh_results=model1_implicit_mesh,
@@ -159,14 +152,7 @@ def test_custom_golem_builder_updates_existing_residual_flag(
 def test_custom_golem_builder_injects_residual_flag_into_outputs(
     model1_implicit_mesh, tmp_path
 ):
-    content = (
-        "[Mesh]\n"
-        "  type = FileMeshGenerator\n"
-        "  file = ${GOLEM_MESH_FILE}\n"
-        "[]\n"
-        "[Outputs]\n"
-        "[]\n"
-    )
+    content = _custom_golem_input("${GOLEM_MESH_FILE}")
     builder = GolemCustomBuilder(
         input_file_contents=content,
         mesh_results=model1_implicit_mesh,
@@ -503,6 +489,26 @@ def _custom_golem_input(mesh_placeholder):
         "[BCs]\n  [dummy]\n    variable = pore_pressure\n    boundary = top\n    value = 0\n  []\n[]\n"
         "[Materials]\n  [m]\n    block = '1 2 3'\n  []\n[]\n"
     )
+
+
+@pytest.mark.parametrize("materials, message", [
+    ("block = '1 2'", "have no material assignment: 3"),
+    ("block = '1 2 3 4'", "non-exportable mesh block ids: 4"),
+    ("block = '1 2 granite'", "Unknown material block name 'granite'"),
+])
+def test_custom_golem_file_is_checked_against_the_mesh_when_the_problem_is_built(
+    model1_implicit_mesh, materials, message
+):
+    """A file written for another mesh fails when the problem is built, not after the run started (#13)."""
+    content = _custom_golem_input("${GOLEM_MESH_FILE}").replace("block = '1 2 3'", materials)
+    with pytest.raises(ValueError, match=message):
+        GolemCustomBuilder(input_file_contents=content, mesh_results=model1_implicit_mesh)
+
+
+def test_custom_golem_file_may_use_the_block_names_of_the_mesh(model1_implicit_mesh):
+    names = " ".join(model1_implicit_mesh.block_names)
+    content = _custom_golem_input("${GOLEM_MESH_FILE}").replace("block = '1 2 3'", f"block = '{names}'")
+    GolemCustomBuilder(input_file_contents=content, mesh_results=model1_implicit_mesh)
 
 
 def test_custom_golem_builder_accepts_hierarchical_mesh1(model1_implicit_mesh):

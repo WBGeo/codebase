@@ -752,8 +752,19 @@ The following mesh inputs are supported:
 | `mesh_file="/path/to/mesh.exo"` | `${GOLEM_MESH_FILE}` | Use an existing mesh file. |
 
 Materials can refer to the blocks of a WBGeo mesh by name, e.g.
-`block = 'rock1'` (see [Mesh block names](#mesh-block-names)); the
-builder checks that every name exists on the mesh.
+`block = 'rock1'` (see [Mesh block names](#mesh-block-names)).
+
+With a WBGeo mesh, the builder checks the file against the mesh when the
+problem is built, before any simulation starts: the required blocks
+(`[Mesh]`, `[Variables]`, `[Kernels]`, `[Executioner]`, `[Outputs]`,
+`[BCs]`, `[Materials]`) are present, every block number or name in
+`[Materials]` exists on the mesh, and every mesh block gets a material
+(blocks removed by a `BlockDeletionGenerator` excepted). A file written
+for a different mesh therefore fails at this step. Boundaries such as
+`top` or `bottom` are created in the `.i` file itself (e.g. by a
+`SideSetsFromNormalsGenerator`) and are left to GOLEM, as are the
+physics and solver settings. With `mesh_file`, GOLEM checks the blocks
+against the file.
 
 Regardless of the selected mesh source, use `${GOLEM_MESH_FILE}` in the
  `.i` file to reference the mesh:
