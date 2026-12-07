@@ -30,8 +30,7 @@ The Workbench currently provides five problem-building routes.
 
 ### SfePy problem definitions
 
-**SfePy Hydrothermal Problem** --- auto-generated from the mesh and structural
-model. Material regions and boundary regions are inferred from the
+**SfePy Hydrothermal Problem** --- auto-generated from the mesh. Material regions and boundary regions are inferred from the
 lithology mapping and mesh information. The built-in formulation solves
 simplified single-phase Darcy flow followed by advective-conductive heat
 transport.
@@ -44,7 +43,7 @@ variables, materials, equations and solvers.
 ### GOLEM problem definitions
 
 **GOLEM Hydrothermal Problem** --- auto-generates a GOLEM
-hydrothermal problem from a WBGeo mesh, structural model, rock
+hydrothermal problem from a WBGeo mesh, rock
 properties, fluid properties, boundary conditions, and optional fault
 properties.
 
@@ -65,6 +64,19 @@ porosity, permeability, thermal conductivity, density, or volumetric
 heat capacity, depending on the solver-specific builder. Fluid
 properties include viscosity, thermal_conductivity, density, and
 heat_capacity.
+
+### What the builders read from the mesh
+
+The SfePy and GOLEM hydrothermal and custom builders need only the mesh:
+every WBGeo mesh carries the rock units of its structural model (names,
+colours, structural groups, damage zones and the fault each belongs to),
+the faults and the block names. The extent comes from the mesh nodes. The
+GOLEM simple reservoir builder still takes the structural model, because
+it creates its own mesh.
+
+Meshes created before this information existed still work in Python:
+pass `geomodel_result=...` to the builder, or the builders fall back to
+what the block names tell. In the Workbench, recompute such a mesh.
 
 ### Mesh block names
 
@@ -181,8 +193,8 @@ Choose the builder corresponding to the solver and model type.
 
 > **Workbench component:** `Build SfePy Hydrothermal Problem`
 
-In the Workbench, this component requires connections to both a mesh and
-the structural model used to generate that mesh.
+In the Workbench, this component needs only a mesh (see
+[What the builders read from the mesh](#what-the-builders-read-from-the-mesh)).
 
 The component accepts the following parameters:
 -   **`options`** (by clicking on **Update Controls**): Per-rock-unit properties (porosity,
@@ -212,11 +224,11 @@ The component accepts the following parameters:
     Maximum iterations and relative residual tolerance for the iterative
     linear solver. Default `500` and `1e-8`.
 
-In the codebase, the mesh and structural model are provided through two
-additional parameters:
+In the codebase, the mesh is provided through an additional parameter:
 -   **`mesh_results`**: The mesh to solve on (implicit, structured,
     unstructured, or octree-informed structured).
--   **`geomodel_result`**: The structural model.
+-   **`geomodel_result`** *(optional)*: Only for meshes created before
+    meshes carried their rock units.
 
 Example call in the codebase:
 
@@ -230,7 +242,6 @@ fluid = FluidProperties(mu=1.0e-3, k_fluid=15, rho_c_fluid=2400000)
 
 builder = SfepyHydrothermalProblemBuilder(
     mesh_results=mesh_implicit_structured,
-    geomodel_result=structural_model_result,
     rock_properties=rock_properties,
     fluid=fluid,
     include_flow=True,
@@ -276,8 +287,8 @@ strong contrasts.
 > **Workbench component:** `Build SfePy Custom Problem`
 
 This component brings a complete SfePy `.py` input into the Workbench.
-In the Workbench, this component requires connections to both a mesh and
-the structural model used to generate that mesh.
+In the Workbench, this component needs only a mesh (see
+[What the builders read from the mesh](#what-the-builders-read-from-the-mesh)).
 
 The component accepts the following parameters:
 -   **`input_file`**: Path to a complete SfePy input file (`.py`). A fault
@@ -285,12 +296,12 @@ The component accepts the following parameters:
     other: by number (`cells of group N`) or by name
     (`cells of group fault_damage_zone`, see [Mesh block names](#mesh-block-names)).
 
-In the codebase, the mesh and structural model are provided through two
-additional parameters:
+In the codebase, the mesh is provided through an additional parameter:
 
 -   **`mesh_results`**: The mesh to solve on. Meshes containing wells or
     sources are rejected --- not supported by this component.
--   **`geomodel_result`**: The structural model.
+-   **`geomodel_result`** *(optional)*: Only for meshes created before
+    meshes carried their rock units.
 
 In the codebase, the properties configured through **`options`** in the
 Workbench are provided through three separate parameters:
@@ -312,7 +323,6 @@ with open("examples/synthetic_examples/model1/input_data/simulation_files/custom
 custom_builder = SfepyCustomBuilder(
     input_file_contents=custom_input_file_contents,
     mesh_results=mesh_implicit_structured,
-    geomodel_result=structural_model_result,
 )
 ```
 
@@ -327,12 +337,12 @@ custom_builder = SfepyCustomBuilder(
 > **Workbench component:** `Build GOLEM Hydrothermal Problem`
 
 This component constructs a `GolemHydrothermalProblemBuilder` from a
-WBGeo mesh and structural model. It uses rock and fluid properties
+WBGeo mesh. It uses rock and fluid properties
 analogous to the SfePy hydrothermal workflow, while supporting explicit
 GOLEM fault properties when suitable 2D fault blocks are present in an
 unstructured mesh.
-In the Workbench, this component requires connections to both a mesh and
-the structural model used to generate that mesh.
+In the Workbench, this component needs only a mesh (see
+[What the builders read from the mesh](#what-the-builders-read-from-the-mesh)).
 Important inputs and controls in Workbench include:
 -   **`options`** (by clicking on **Update Controls**): Per-rock-unit properties (porosity,
     permeability, thermal conductivity, volumetric heat capacity; fault
@@ -353,11 +363,11 @@ Important inputs and controls in Workbench include:
 -   **`print_linear_residuals`**: Include GOLEM's linear residuals in
     the solver output. Default `False`.
 
-In the codebase, the mesh and structural model are provided through two
-additional parameters:
+In the codebase, the mesh is provided through an additional parameter:
 -   **`mesh_results`**: Mesh used by GOLEM (implicit, structured,
     unstructured, or octree-informed structured).
--   **`geomodel_result`**: Structural model.
+-   **`geomodel_result`** *(optional)*: Only for meshes created before
+    meshes carried their rock units and block names.
 In the codebase, the properties configured through **`options`** in the
 Workbench are provided through three separate parameters:
 -   **rock properties**: Geological-unit hydrothermal properties.
@@ -405,7 +415,6 @@ golem_fault_properties = GolemFaultProperties(
 
 problem_golem = GolemHydrothermalProblemBuilder(
     mesh_results=mesh_explicit_unstructured,
-    geomodel_result=structural_model_result,
     rock_properties=rock_properties,
     fluid=fluid,
     fault_properties=golem_fault_properties,
@@ -703,8 +712,8 @@ reservoir_problem_model2 = GolemSimpleReservoirBuilder(
 > **Workbench component:** `Build GOLEM Custom Problem`
 
 It accepts a complete user-provided GOLEM `.i` file.
-In the Workbench, this component requires connections to both a mesh and
-the structural model used to generate that mesh.
+In the Workbench, this component needs only a mesh (see
+[What the builders read from the mesh](#what-the-builders-read-from-the-mesh)).
 
 
 The component accepts the following parameters in the Workbench:
@@ -732,7 +741,8 @@ plus the mesh and the following additional parameters:
 -   **`mesh_file_name`** *(optional)*: Specifies the filename used to stage an existing 
     Exodus mesh in the GOLEM run directory. This supports simulations using meshes 
     created externally or previously exported from the Workbench. The value must be a filename, not a path.
--   **`geomodel_result`** *(optional)*: Structural model results.
+-   **`geomodel_result`** *(optional)*: Only for meshes created before
+    meshes carried their rock units (lithology names in Plot Materials).
 
 The following mesh inputs are supported:
 
@@ -784,7 +794,6 @@ model_transient = GolemCustomBuilder(
     mesh_file=cwd
     + "/Groß_Schoenebeck/"
       "GS_steady_state/wbgeo_out.e",
-    geomodel_result=structural_model_result,
     print_linear_residuals=True,
 )
 ```
@@ -1013,8 +1022,8 @@ The relevant inputs in the codebase are:
 Both simulators use the same colors and legend: lithologies get their
 structural-model colors (basement grey), faults are black, and the legend
 is grouped like the structural model plot. For a custom GOLEM input, each
-3D block also shows the lithology it belongs to, when the builder has a
-structural model.
+3D block also shows the lithology it belongs to. Colours and groups come
+with the mesh.
 
 Example calls in the codebase:
 

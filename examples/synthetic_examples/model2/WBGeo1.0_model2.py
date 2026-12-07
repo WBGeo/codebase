@@ -369,7 +369,6 @@ golem_fault_properties = GolemFaultProperties(
 
 golem_problem = GolemHydrothermalProblemBuilder(
     mesh_results=mesh_explicit_unstructured,
-    geomodel_result=structural_model_result,
     rock_properties=rock_properties,
     fault_properties=golem_fault_properties,
     fluid=fluid,
@@ -416,7 +415,6 @@ with open(cwd + "/examples/synthetic_examples/model2/input_data/simulation_files
 custom_golem_problem = GolemCustomBuilder(
     input_file_contents=custom_golem_input,
     mesh_results=mesh_explicit_unstructured,
-    geomodel_result=structural_model_result,
 )
 plot_builder_materials(custom_golem_problem, show_edges=True)
 plot_builder_materials(custom_golem_problem, property_name="porosity_initial")
@@ -500,7 +498,6 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(1250, 500, 500), normal
 #     problem=GolemCustomBuilder(
 #         input_file_contents=reservoir_input,
 #         mesh_results=reservoir_mesh,
-#         geomodel_result=structural_model_result,
 #     ),
 #     image_name=golem_image,
 #     workspace_dir=golem_workspace,
@@ -528,7 +525,6 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(1250, 500, 500), normal
 # logs a warning).
 # builder = SfepyHydrothermalProblemBuilder(
 #     mesh_results=mesh_explicit_unstructured,
-#     geomodel_result=structural_model_result,
 #     rock_properties=rock_properties,
 #     fluid=fluid,
 #     include_flow=True,
@@ -564,7 +560,6 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(1250, 500, 500), normal
 # custom_builder = SfepyCustomBuilder(
 #     input_file_contents=custom_input_file_contents,
 #     mesh_results=mesh_explicit_unstructured,
-#     geomodel_result=structural_model_result,
 # )
 # plot_builder_materials(custom_builder)
 # plot_builder_materials(custom_builder, property_name="porosity")
@@ -656,7 +651,6 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(1250, 500, 500), normal
 # 15 minutes; "iterative" does not converge because of the fault zone's strong permeability contrast.
 # builder_octree = SfepyHydrothermalProblemBuilder(
 #     mesh_results=mesh_octree_informed,
-#     geomodel_result=structural_model_result_octree,
 #     rock_properties=rock_properties,
 #     fluid=fluid,
 #     include_flow=True,

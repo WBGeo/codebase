@@ -17,7 +17,10 @@ import numpy as np
 from pydantic.dataclasses import dataclass
 
 from core.meshing_components.block_names import sanitize_block_name
-from core.object_components import MeshResults, MeshType, StructuralModelResults
+from core.object_components import MeshResults, MeshStructuralUnits, MeshType, StructuralModelResults
+from core.meshing_components.mesh_units import (
+    damage_zone_faults, mesh_extent, mesh_structural_units, rock_unit_names,
+)
 from core.structural_modeling_components.damage_zones import distance_to_surface, fault_surface
 from core.meshing_components.explicit.unstructured.mesh_data import (
     create_unstructured_mesh_data,
@@ -31,7 +34,6 @@ from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder im
     FluidProperties,
     RockUnitProperties,
     default_diffusion_timescale,
-    enumerate_rock_units,
 )
 from py_api_wbgeo.nodesapi import wbgeo_type
 from core.simulation_components.simulation_packages.golem.golem_input_parser import (
@@ -73,17 +75,16 @@ def mesh_has_2d_fault_blocks(mesh: MeshResults) -> bool:
     return any(block.dim == 2 for block in mesh.elements[:max(n_material, 0)])
 
 
-def _warn_about_faults_without_2d_blocks(frame, faults_with_blocks: set, zone_only_faults: set) -> None:
+def _warn_about_faults_without_2d_blocks(units: MeshStructuralUnits, faults_with_blocks: set,
+                                         zone_only_faults: set) -> None:
     """Warn about faults the simulation can't represent as chosen because the mesh has no 2D block for them.
 
     Only the unstructured mesh embeds faults as 2D blocks; implicit and structured meshes have none.
     A fault with a damage zone set to "zone + core" then runs as zone only, and a fault without a
     damage zone only offsets the rock units.
     """
-    if frame.fault_frame is None:
-        return
-    with_zone = {zone.fault_name for zone in frame.damage_zones}
-    missing = [fault.name for fault in frame.fault_frame.fault_elements if fault.name not in faults_with_blocks]
+    with_zone = set(damage_zone_faults(units))
+    missing = [fault for fault in units.faults if fault not in faults_with_blocks]
     as_zone_only = [name for name in missing if name in with_zone and name not in zone_only_faults]
     not_considered = [name for name in missing if name not in with_zone]
     if as_zone_only:
@@ -102,23 +103,20 @@ def _warn_about_faults_without_2d_blocks(frame, faults_with_blocks: set, zone_on
         )
 
 
-def _match_fault_blocks(mesh: MeshResults, geomodel_result: StructuralModelResults,
-                        block_indices: List[int]) -> Dict[int, Optional[str]]:
+def _match_fault_blocks(mesh: MeshResults, block_indices: List[int], fault_names: List[str],
+                        geomodel_result: Optional[StructuralModelResults] = None) -> Dict[int, Optional[str]]:
     """
     The fault each 2D mesh block lies on. None for a block that lies on no fault
     (e.g. an extra plane), or when the model has no faults.
 
     Read from the block names (MeshResults.block_names: the fault's name, with
     "_2", "_3", ... for further pieces of the same fault). Meshes without block
-    names fall back to geometry: the fault surface (of the structural model)
-    closest to the block's triangles.
+    names fall back to geometry when a structural model is given: the fault
+    surface closest to the block's triangles; without one their fault is unknown.
     """
-    frame = geomodel_result.structural_frame
-    faults = list(frame.fault_frame.fault_elements) if frame.fault_frame is not None else []
-    if not block_indices or not faults:
+    if not block_indices or not fault_names:
         return {index: None for index in block_indices}
     if mesh.block_names is not None:
-        fault_names = {fault.name for fault in faults}
         sanitized = {sanitize_block_name(name): name for name in fault_names}
         by_name: Dict[int, Optional[str]] = {}
         for index in block_indices:
@@ -126,6 +124,12 @@ def _match_fault_blocks(mesh: MeshResults, geomodel_result: StructuralModelResul
             base = re.sub(r"_\d+$", "", name)
             by_name[index] = sanitized.get(name, sanitized.get(base))
         return by_name
+    frame = getattr(geomodel_result, "structural_frame", None)
+    faults = list(frame.fault_frame.fault_elements) if frame is not None and frame.fault_frame is not None else []
+    if not faults:
+        logger.warning("The mesh has no block names (made before they existed), so its 2D blocks cannot be "
+                       "assigned to faults; remesh to use per-fault options.")
+        return {index: None for index in block_indices}
     surfaces = {}
     for fault in faults:
         try:
@@ -422,7 +426,9 @@ class GolemHydrothermalProblemBuilder:
     """
 
     mesh_results: MeshResults
-    geomodel_result: StructuralModelResults
+    # Optional and only for meshes made before MeshResults.structural_units and
+    # block_names existed: rock units, faults and extent come from the mesh.
+    geomodel_result: Optional[StructuralModelResults] = None
     rock_properties: Optional[Dict[str, RockUnitProperties]] = None
     fault_properties: Optional[
         Union[GolemFaultProperties, Dict[str, GolemFaultProperties]]
@@ -460,37 +466,26 @@ class GolemHydrothermalProblemBuilder:
         if self.num_steps < 1:
             raise ValueError("num_steps must be >= 1")
 
-        extent = self.geomodel_result.structural_frame.grid.extent
+        # The temperature and pressure profiles are anchored to the mesh nodes.
+        extent = mesh_extent(self.mesh_results)
         self.z_bottom = float(extent[4])
         self.z_top = float(extent[5])
-        if self.mesh_results.mesh_type != MeshType.UNSTRUCTURED:
-            # Cell-centred implicit/structured nodes can be inset from the
-            # nominal structural-model extent. Anchor the IC to actual nodes.
-            node_coordinates = getattr(self.mesh_results, "nodes", None)
-            if node_coordinates is None:
-                node_coordinates = getattr(self.mesh_results, "vertices", None)
-            if node_coordinates is None:
-                raise ValueError("Mesh node coordinates are required for GOLEM gradient initial conditions")
-            coordinates = np.asarray(node_coordinates, dtype=float)
-            if coordinates.ndim != 2 or coordinates.shape[1] < 3 or coordinates.shape[0] == 0:
-                raise ValueError("GOLEM mesh nodes must be a nonempty N x 3 coordinate array")
-            self.z_bottom = float(np.min(coordinates[:, 2]))
-            self.z_top = float(np.max(coordinates[:, 2]))
         if self.z_top <= self.z_bottom:
-            raise ValueError("The structural-model z extent must have positive height")
+            raise ValueError("The mesh must have a positive height (z extent)")
         self.initial_temperature_gradient = (
             self.t_top - self.t_bottom
         ) / (self.z_top - self.z_bottom)
 
         self.fluid = self.fluid or FluidProperties()
-        self.rock_units = enumerate_rock_units(self.geomodel_result)
+        self.structural_units = mesh_structural_units(self.mesh_results, self.geomodel_result)
+        self.rock_units = rock_unit_names(self.structural_units)
         self.rock_properties = dict(self.rock_properties or {})
         for _, name in self.rock_units:
             self.rock_properties.setdefault(name, RockUnitProperties(name=name))
 
         if self.end_time is None:
             self.end_time = self.start_time + default_diffusion_timescale(
-                self.geomodel_result, self.rock_properties, self.fluid
+                extent, self.rock_properties, self.fluid
             )
         if self.end_time <= self.start_time:
             raise ValueError("end_time must be greater than start_time")
@@ -524,21 +519,21 @@ class GolemHydrothermalProblemBuilder:
 
         # Zone only: leave the 2D cores of these faults out of the simulation.
         self.zone_only_faults = list(self.zone_only_faults or [])
-        frame = self.geomodel_result.structural_frame
+        zones = damage_zone_faults(self.structural_units)
         for fault_name in self.zone_only_faults:
-            if frame.get_damage_zone(fault_name) is None:
+            if fault_name not in zones:
                 raise ValueError(
                     f"Fault {fault_name!r} is set to 'zone only' but has no damage zone in the "
                     "structural model. Give it a damage zone there, or simulate its 2D core."
                 )
         self.fault_block_faults = _match_fault_blocks(
-            self.mesh_results, self.geomodel_result, self.fault_blocks
+            self.mesh_results, self.fault_blocks, self.structural_units.faults, self.geomodel_result
         )
         self.dropped_fault_blocks = [
             i for i in self.fault_blocks if self.fault_block_faults.get(i) in self.zone_only_faults
         ]
         self.fault_blocks = [i for i in self.fault_blocks if i not in self.dropped_fault_blocks]
-        _warn_about_faults_without_2d_blocks(frame, set(self.fault_block_faults.values()),
+        _warn_about_faults_without_2d_blocks(self.structural_units, set(self.fault_block_faults.values()),
                                              set(self.zone_only_faults))
 
         if isinstance(self.fault_properties, GolemFaultProperties):
@@ -591,7 +586,7 @@ class GolemHydrothermalProblemBuilder:
         for unit_id, name in self.rock_units:
             if unit_id == lithology_id:
                 return name
-        raise ValueError(f"Lithology id {lithology_id} is absent from the structural model")
+        raise ValueError(f"Lithology id {lithology_id} is not a rock unit of the mesh")
 
     def _fault_property(self, ordinal: int) -> GolemFaultProperties:
         names = list(self.fault_properties)

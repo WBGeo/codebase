@@ -22,7 +22,8 @@ import numpy as np
 import pyvista as pv
 
 from core.meshing_components.mesh_format.vtk.VTK_format import VTKInputs
-from core.object_components import MeshResults, StructuralModelResults
+from core.object_components import MeshResults, MeshStructuralUnits
+from core.meshing_components.mesh_units import mesh_structural_units, rock_unit_names, structural_units_from_model
 from core.simulation_components.simulation_packages.golem.golem_input_parser import custom_material_blocks
 from core.simulation_components.simulation_packages.golem.golem_model_builder import (
     GolemCustomBuilder,
@@ -34,7 +35,6 @@ from core.simulation_components.simulation_packages.sfepy.sfepy_input_parser imp
 from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import (
     SfepyCustomBuilder,
     SfepyHydrothermalProblemBuilder,
-    enumerate_rock_units,
     is_custom_sfepy_builder,
 )
 
@@ -96,7 +96,8 @@ class _MaterialLayout:
     grid: pv.UnstructuredGrid
     cell_material: np.ndarray
     materials: List[_Material]
-    geomodel_result: Optional[StructuralModelResults] = None
+    # Rock units (names, colours, groups) of the structural model behind the mesh.
+    units: Optional[MeshStructuralUnits] = None
     property_errors: Dict[str, str] = field(default_factory=dict)
 
 
@@ -166,12 +167,8 @@ def _volume_cells(offsets, block_indices) -> np.ndarray:
 def _sfepy_layout(builder) -> _MaterialLayout:
     """Generated or custom SfePy problem: per-cell materials of the volume groups."""
     is_custom = is_custom_sfepy_builder(builder)
-    if builder.geomodel_result is None:
-        raise ValueError(
-            "plot_builder_materials needs builder.geomodel_result to resolve lithology "
-            "names and colors -- construct the SfepyCustomBuilder with geomodel_result set."
-        )
     mesh = builder.mesh_results
+    units = mesh_structural_units(mesh, builder.geomodel_result)
     grid, offsets = _mesh_grid(mesh)
     # SfePy's material groups are the volume blocks in mat_id_to_lithology
     # order; compute_cell_materials() uses that order. Fault damage zones are
@@ -199,13 +196,13 @@ def _sfepy_layout(builder) -> _MaterialLayout:
                 f"{coefficient!r} exists in custom SfePy materials, but no material containing "
                 "it can be linked to a 'cells of group N' region through the equations."
             ))
-        lith_names = dict(enumerate_rock_units(builder.geomodel_result))
+        lith_names = dict(rock_unit_names(units))
         for mat_id, lith_id in builder.mat_id_to_lithology.items():
-            name = lith_names[lith_id]
+            name = lith_names.get(lith_id, f"lithology_{lith_id}")
             cell_material[np.arange(*offsets[mat_id])] = len(materials)
             materials.append(_Material(name, "rock", name, dict(parsed.group_values.get(mat_id, {}))))
 
-    return _MaterialLayout("SfePy", grid, cell_material, materials, builder.geomodel_result, errors)
+    return _MaterialLayout("SfePy", grid, cell_material, materials, units, errors)
 
 
 def _golem_hydrothermal_layout(builder: GolemHydrothermalProblemBuilder) -> _MaterialLayout:
@@ -223,15 +220,15 @@ def _golem_hydrothermal_layout(builder: GolemHydrothermalProblemBuilder) -> _Mat
         props = builder._fault_property(ordinal)
         cell_material[np.arange(*offsets[index])] = len(materials)
         materials.append(_Material(props.name, "fault", None, {**_numeric_properties(props), **fluid}))
-    return _MaterialLayout("GOLEM", grid, cell_material, materials, builder.geomodel_result)
+    return _MaterialLayout("GOLEM", grid, cell_material, materials, builder.structural_units)
 
 
 def _custom_golem_layout(builder: GolemCustomBuilder) -> _MaterialLayout:
     """Custom GOLEM input: the material each [Materials] subsection assigns to its blocks.
 
     Blocks are classified by dimension (3D rock, 2D fault, lower-dimensional
-    well). With a structural model and the mesh's block_id mapping, each 3D
-    block also gets its lithology, for structural colours and legend groups.
+    well). With the mesh's block_id mapping, each 3D block also gets its
+    lithology, for structural colours and legend groups.
     """
     meshes = builder.referenced_meshes()
     if not meshes:
@@ -240,9 +237,10 @@ def _custom_golem_layout(builder: GolemCustomBuilder) -> _MaterialLayout:
     grid, offsets = _mesh_grid(mesh)
     assigned = custom_material_blocks(builder.input_file_contents, len(mesh.elements), mesh.block_names)
 
+    units = mesh_structural_units(mesh, builder.geomodel_result)
     lithology_of_block: Dict[int, str] = {}
-    if builder.geomodel_result is not None and mesh.cell_data and "block_id" in mesh.cell_data:
-        names = dict(enumerate_rock_units(builder.geomodel_result))
+    if mesh.cell_data and "block_id" in mesh.cell_data:
+        names = dict(rock_unit_names(units))
         try:
             lithology_of_block = {index: names[lith_id] for index, lith_id in _block_lithology_ids(mesh).items()
                                   if lith_id in names}
@@ -259,7 +257,7 @@ def _custom_golem_layout(builder: GolemCustomBuilder) -> _MaterialLayout:
         properties = {**material.values, **_custom_golem_fluid_properties(material.values)}
         cell_material[np.arange(*offsets[index])] = len(materials)
         materials.append(_Material(label, category, lithology, properties))
-    return _MaterialLayout("GOLEM", grid, cell_material, materials, builder.geomodel_result)
+    return _MaterialLayout("GOLEM", grid, cell_material, materials, units)
 
 
 def _simple_reservoir_layout(builder: GolemSimpleReservoirBuilder) -> _MaterialLayout:
@@ -300,7 +298,8 @@ def _simple_reservoir_layout(builder: GolemSimpleReservoirBuilder) -> _MaterialL
         for block_id in block_ids:
             cell_material[np.arange(*offsets[block_id - 1])] = len(materials)
         materials.append(_Material(label, category, None, values))
-    return _MaterialLayout("GOLEM", grid, cell_material, materials, builder.geomodel_result)
+    return _MaterialLayout("GOLEM", grid, cell_material, materials,
+                           structural_units_from_model(builder.geomodel_result))
 
 
 def _material_layout(builder) -> _MaterialLayout:
@@ -326,20 +325,16 @@ def _material_layout(builder) -> _MaterialLayout:
 # Colours, legend, plotting (shared by both simulators)
 # ----------------------------------------------------------------------
 
-def _structural_colors(geomodel_result: Optional[StructuralModelResults]) -> Dict[str, str]:
+def _structural_colors(units: Optional[MeshStructuralUnits]) -> Dict[str, str]:
     colors = {"basement": _BASEMENT_COLOR}
-    frame = getattr(geomodel_result, "structural_frame", None)
-    if frame is not None:
-        for group in frame.structural_groups:
-            for elem in group.structural_elements:
-                colors[elem.name] = elem.color
-        for zone in frame.damage_zones:
-            colors[zone.name] = zone.color
+    for unit in (units.rock_units if units is not None else []):
+        if unit.color is not None and unit.name != "basement":
+            colors[unit.name] = unit.color
     return colors
 
 
 def _material_colors(layout: _MaterialLayout) -> List[str]:
-    structural = _structural_colors(layout.geomodel_result)
+    structural = _structural_colors(layout.units)
     fallback: Dict[str, str] = {}
     colors = []
     for material in layout.materials:
@@ -364,19 +359,19 @@ def _legend_labels(layout: _MaterialLayout, colors: List[str], present: set) -> 
     """
     sections: Dict[str, List[Tuple[str, str]]] = {}
     group_of = {}
-    frame = getattr(layout.geomodel_result, "structural_frame", None)
-    group_order = []
-    if frame is not None:
-        for group in frame.structural_groups:
-            group_order.append(group.name)
-            for elem in group.structural_elements:
-                group_of[elem.name] = group.name
-        element_order = [elem.name for group in frame.structural_groups for elem in group.structural_elements]
-        for zone in frame.damage_zones:
-            group_of[zone.name] = "Damage zones"
-        element_order = [zone.name for zone in frame.damage_zones] + element_order
-    else:
-        element_order = []
+    units = layout.units
+    group_order = list(units.groups) if units is not None else []
+    rock_units = list(units.rock_units) if units is not None else []
+    # Formations by group (youngest group first), youngest formation first (highest id); zones before them.
+    formations = [unit.name for group in group_order
+                  for unit in reversed(rock_units) if unit.group == group]
+    zones = [unit.name for unit in rock_units if unit.fault is not None]
+    for unit in rock_units:
+        if unit.group is not None:
+            group_of[unit.name] = unit.group
+    for name in zones:
+        group_of[name] = "Damage zones"
+    element_order = zones + formations
 
     def rank(index):
         material = layout.materials[index]

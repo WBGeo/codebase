@@ -200,6 +200,35 @@ SliceAxisType = typing.Annotated[
     ),
 ]
 
+class MeshRockUnit(BaseModel):
+    """
+    One rock unit of the structural model a mesh was made from (see MeshStructuralUnits).
+
+    id: lithology id (cell_data["block_id"]); name: formation, damage zone or "basement";
+    color: hex colour (None for the basement); group: structural group of a formation;
+    fault: the fault of a damage zone (None for formations and the basement).
+    """
+    id: int
+    name: str
+    color: Optional[str] = None
+    group: Optional[str] = None
+    fault: Optional[str] = None
+
+
+class MeshStructuralUnits(BaseModel):
+    """
+    What simulation builders need to know about the structural model behind a mesh,
+    stored on the mesh so they do not need the structural model itself.
+
+    rock_units: every rock unit, in id order (also units that no mesh cell carries);
+    faults: every fault of the model, with or without a damage zone or 2D mesh block;
+    groups: the structural groups, youngest first.
+    """
+    rock_units: List[MeshRockUnit] = []
+    faults: List[str] = []
+    groups: List[str] = []
+
+
 @wbgeo_type(name="Mesh", color=palette.MESH, identifier='MeshResults')
 
 class MeshResults(BaseModel):
@@ -235,6 +264,13 @@ class MeshResults(BaseModel):
         names, so custom GOLEM files can use ``block = 'rock1'`` and custom
         SfePy files ``cells of group rock1``. None for meshes made before block
         names existed; consumers then fall back to block numbers.
+
+    structural_units : MeshStructuralUnits, optional
+        The rock units (names, colours, groups, damage zones and their faults)
+        and faults of the structural model the mesh was made from, set by the
+        meshers. Lets the simulation builders work from the mesh alone. None
+        for meshes made before it existed (see
+        core.meshing_components.mesh_units.mesh_structural_units).
     """
 
     nodes: NpNDArrayFp64
@@ -244,6 +280,7 @@ class MeshResults(BaseModel):
     cell_data: Optional[Dict[str, List[NpNDArrayInt64]]] = None
     mesh_type: Optional[MeshTypeType] = None
     block_names: Optional[List[str]] = None
+    structural_units: Optional[MeshStructuralUnits] = None
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -258,8 +295,9 @@ class MeshResults(BaseModel):
         return self
 
     def __setstate__(self, state):
-        # Meshes pickled before block_names existed: unpickling sets no defaults.
-        state.get("__dict__", {}).setdefault("block_names", None)
+        # Meshes pickled before these fields existed: unpickling sets no defaults.
+        for name in ("block_names", "structural_units"):
+            state.get("__dict__", {}).setdefault(name, None)
         super().__setstate__(state)
 
     # transient / derived

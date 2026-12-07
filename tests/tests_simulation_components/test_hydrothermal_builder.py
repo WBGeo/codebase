@@ -540,6 +540,5 @@ def test_faults_without_a_damage_zone_are_named_as_not_considered(
     assert faults_without_damage_zones(model2_faulted_structural_result) == ["fault"]
     assert faults_without_damage_zones(model2_zone_structural_result) == []
     with caplog.at_level("WARNING"):
-        SfepyHydrothermalProblemBuilder(mesh_results=model2_implicit_mesh,
-                                        geomodel_result=model2_faulted_structural_result, linear_solver="iterative")
+        SfepyHydrothermalProblemBuilder(mesh_results=model2_implicit_mesh, linear_solver="iterative")
     assert "fault" in caplog.text and "NOT considered" in caplog.text

@@ -33,14 +33,18 @@ is one component accepting either, rather than two separate Run components.
 import importlib.util
 import logging
 import re
-from typing import Dict, List, Optional, Set, Tuple, Union
+from typing import Dict, List, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 from pydantic.dataclasses import dataclass
 
 from py_api_wbgeo.nodesapi import wbgeo_type
-from core.object_components import MeshResults, StructuralModelResults, SimulationResults, MeshType
+from core.object_components import MeshResults, MeshStructuralUnits, StructuralModelResults, SimulationResults, MeshType
+from core.meshing_components.mesh_units import (
+    damage_zone_faults, mesh_extent, mesh_structural_units, rock_unit_names,
+    faults_without_damage_zones as mesh_faults_without_damage_zones,
+)
 from core.structural_modeling_components.structural_objects.structural_objects import FaultMeshType
 from core import workbench_palette as palette
 
@@ -442,11 +446,14 @@ def faults_without_damage_zones(geomodel_result: StructuralModelResults) -> List
     return [fault.name for fault in frame.fault_frame.fault_elements if fault.name not in with_zone]
 
 
-def warn_faults_not_considered(geomodel_result: Optional[StructuralModelResults]) -> None:
-    """Log a warning naming the faults a SfePy simulation does not consider (those without a damage zone)."""
-    if geomodel_result is None:
+def warn_faults_not_considered(units: Optional[MeshStructuralUnits]) -> None:
+    """Log a warning naming the faults a SfePy simulation does not consider (those without a damage zone).
+
+    units: the mesh's rock units and faults (mesh_structural_units).
+    """
+    if units is None:
         return
-    missing = faults_without_damage_zones(geomodel_result)
+    missing = mesh_faults_without_damage_zones(units)
     if missing:
         logger.warning(
             "SfePy has no fault elements: fault(s) %s have no damage zone and are NOT considered in this "
@@ -457,7 +464,7 @@ def warn_faults_not_considered(geomodel_result: Optional[StructuralModelResults]
 
 
 def default_diffusion_timescale(
-    geomodel_result: StructuralModelResults,
+    extent: Sequence[float],
     rock_properties: Dict[str, RockUnitProperties],
     fluid: FluidProperties,
 ) -> float:
@@ -467,14 +474,14 @@ def default_diffusion_timescale(
     SfePy and GOLEM hydrothermal builders, so the default scales with the
     model instead of being a fixed constant.
 
-    L is the smallest extent of the structural model's grid and alpha the
+    L is the smallest side of extent (xmin, xmax, ymin, ymax, zmin, zmax; the
+    mesh's) and alpha the
     mean effective thermal diffusivity of the rock units. For SfePy it also
     keeps the heat equation's transient term (~rho_c_eff/dt) and diffusive
     term (~k_eff/L^2) at comparable magnitude in the assembled matrix; a much
     shorter end time makes the transient term dominate by many orders of
     magnitude, which defeats simple preconditioning.
     """
-    extent = geomodel_result.structural_frame.grid.extent
     length_scale = min(extent[1] - extent[0], extent[3] - extent[2], extent[5] - extent[4])
     alphas = [
         props.effective_conductivity(fluid) / props.effective_heat_capacity(fluid)
@@ -538,7 +545,9 @@ class SfepyHydrothermalProblemBuilder:
     """
 
     mesh_results: MeshResults
-    geomodel_result: StructuralModelResults
+    # Optional and only for meshes made before MeshResults.structural_units
+    # existed: rock units and faults come from the mesh.
+    geomodel_result: Optional[StructuralModelResults] = None
     rock_properties: Optional[Dict[str, RockUnitProperties]] = None
     fluid: Optional[FluidProperties] = None
     include_flow: bool = True
@@ -590,13 +599,14 @@ class SfepyHydrothermalProblemBuilder:
         if self.fluid.rho_c_fluid <= 0.0:
             raise ValueError("fluid.rho_c_fluid must be > 0")
 
-        self.rock_units: List[Tuple[int, str]] = self._enumerate_rock_units()
+        self.structural_units = mesh_structural_units(self.mesh_results, self.geomodel_result)
+        self.rock_units: List[Tuple[int, str]] = rock_unit_names(self.structural_units)
         self.rock_properties: Dict[str, RockUnitProperties] = self._fill_defaults(self.rock_properties or {})
         self.mat_id_to_lithology: Dict[int, int] = self._map_mat_id_to_lithology()
 
         # Faults act only through their damage zones (rock units of their own).
-        self.has_damage_zones: bool = bool(self.geomodel_result.structural_frame.damage_zones)
-        warn_faults_not_considered(self.geomodel_result)
+        self.has_damage_zones: bool = bool(damage_zone_faults(self.structural_units))
+        warn_faults_not_considered(self.structural_units)
 
         if self.num_steps < 1:
             raise ValueError("num_steps must be >= 1")
@@ -606,7 +616,7 @@ class SfepyHydrothermalProblemBuilder:
         # own conditioning.
         if self.end_time is None:
             self.end_time = self.start_time + default_diffusion_timescale(
-                self.geomodel_result, self.rock_properties, self.fluid
+                mesh_extent(self.mesh_results), self.rock_properties, self.fluid
             )
         if self.end_time <= self.start_time:
             raise ValueError("end_time must be greater than start_time")
@@ -614,9 +624,6 @@ class SfepyHydrothermalProblemBuilder:
     # ------------------------------------------------------------------
     # Rock unit / lithology bookkeeping
     # ------------------------------------------------------------------
-
-    def _enumerate_rock_units(self) -> List[Tuple[int, str]]:
-        return enumerate_rock_units(self.geomodel_result)
 
     def _fill_defaults(self, given: Dict[str, RockUnitProperties]) -> Dict[str, RockUnitProperties]:
         """Fill in `RockUnitProperties(name=<unit>)` defaults for any rock unit in
@@ -630,13 +637,6 @@ class SfepyHydrothermalProblemBuilder:
 
     def _map_mat_id_to_lithology(self) -> Dict[int, int]:
         return map_mat_id_to_lithology(self.mesh_results)
-
-    # ------------------------------------------------------------------
-    # Fault zone (limited support -- see the class docstring)
-    # ------------------------------------------------------------------
-
-    def _lithology_to_group_idx(self) -> Dict[int, int]:
-        return lithology_to_group_idx(self.geomodel_result)
 
     def compute_cell_materials(self) -> np.ndarray:
         """
@@ -662,7 +662,7 @@ class SfepyHydrothermalProblemBuilder:
         for lid, name in self.rock_units:
             if lid == lith_id:
                 return name
-        raise ValueError(f"Lithology id {lith_id} not found in structural model")
+        raise ValueError(f"Lithology id {lith_id} is not a rock unit of the mesh")
 
 
     # ------------------------------------------------------------------
@@ -1152,7 +1152,10 @@ class SfepyCustomBuilder:
     Faults: a fault's damage zone (set in the structural model) is a
     lithology with its own mesh group, referenced like any other group.
     Faults without a damage zone are not part of the SfePy mesh; a warning
-    names them (needs geomodel_result).
+    names them (from MeshResults.structural_units).
+
+    geomodel_result is optional and only used for meshes made before
+    MeshResults.structural_units existed.
     """
     input_file_contents: str
     mesh_results: MeshResults
@@ -1167,10 +1170,11 @@ class SfepyCustomBuilder:
         self.mat_id_to_lithology = map_mat_id_to_lithology(self.mesh_results)
 
         check_custom_sfepy_regions(self.input_file_contents, self.mesh_results)
-        warn_faults_not_considered(self.geomodel_result)
-        if self.geomodel_result is not None:
+        self.structural_units = mesh_structural_units(self.mesh_results, self.geomodel_result)
+        warn_faults_not_considered(self.structural_units)
+        if self.structural_units.rock_units:
             n_referenced = len(extract_referenced_groups(self.resolved_input_file_contents()))
-            n_lithologies = len(enumerate_rock_units(self.geomodel_result))
+            n_lithologies = len(self.structural_units.rock_units)
             if n_referenced < n_lithologies:
                 logger.warning(
                     "File references %d group(s) via 'cells of group N' but the "

@@ -46,8 +46,7 @@ reads the velocity through one material function per group.
 
 Run it with:
     custom_builder = SfepyCustomBuilder(input_file_contents=open("custom_hydrothermal.py").read(),
-                                        mesh_results=mesh_explicit_unstructured,
-                                        geomodel_result=structural_model_result)
+                                        mesh_results=mesh_explicit_unstructured)
     result = run_simulation_sfepy(custom_builder)
 """
 import os

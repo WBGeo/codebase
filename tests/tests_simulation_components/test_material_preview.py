@@ -173,11 +173,12 @@ def test_custom_sfepy_values_come_from_the_file(model1_implicit_mesh, model1_str
     assert _legend(plot_builder_materials(builder, show_plotter=False))[-1] == "• basement"
 
 
-def test_custom_sfepy_without_geomodel_raises(model1_implicit_mesh):
+def test_custom_sfepy_preview_needs_only_the_mesh(model1_implicit_mesh):
+    """Names, colours and legend groups come from the mesh (MeshResults.structural_units)."""
     builder = SfepyCustomBuilder(input_file_contents=_read_example("custom_hydrothermal.py"),
                                  mesh_results=model1_implicit_mesh)
-    with pytest.raises(ValueError, match="geomodel_result"):
-        plot_builder_materials(builder, show_plotter=False)
+    legend = _legend(plot_builder_materials(builder, show_plotter=False))
+    assert legend[-1] == "• basement" and "• rock1" in legend
 
 
 def test_custom_golem_blocks_get_their_lithology(model1_implicit_mesh, model1_structural_result):

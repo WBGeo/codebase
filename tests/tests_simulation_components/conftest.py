@@ -105,6 +105,13 @@ def model2_zone_implicit_mesh(model2_zone_structural_result):
 
 
 @pytest.fixture(scope="module")
+def model2_zone_unstructured_mesh(model2_zone_structural_result):
+    from core.meshing_components.explicit.unstructured.mesh_data import create_unstructured_mesh_data
+    return create_unstructured_mesh_data(geomodel_result=model2_zone_structural_result, tolerance=50,
+                                         mesh_size=100, curve_mesh_size=5)
+
+
+@pytest.fixture(scope="module")
 def model1_octree_structural_result():
     """Model 1 on a small OctreeGrid (16^3 finest cells), fault-free (basement + rock1/rock2)."""
     grid = OctreeGrid(extent=(0, 1000, 0, 1000, 0, 1000), base_resolution=(2, 2, 2), max_level=3)

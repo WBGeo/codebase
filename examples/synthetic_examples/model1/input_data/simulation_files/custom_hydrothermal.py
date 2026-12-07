@@ -109,7 +109,7 @@ Then:
     from core.simulation_components.simulation_packages.sfepy.sfepy_run import run_simulation_sfepy
     custom_builder = SfepyCustomBuilder(
         input_file_contents=open("custom_hydrothermal.py").read(),
-        mesh_results=mesh_implicit_structured, geomodel_result=structural_model_result,
+        mesh_results=mesh_implicit_structured,
         print_linear_residuals=True,
     )
     result = run_simulation_sfepy(custom_builder)

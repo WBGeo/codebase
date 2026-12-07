@@ -23,9 +23,10 @@ from py_api_wbgeo.smartcontrols import CtrlGroup, CtrlLabel, CtrlSelect, SmartIn
 
 from core.object_components import MeshResults, StructuralModelResults, SimulationResults, SliceAxis, SliceAxisType
 from core.meshing_components.explicit.unstructured.mesh_data import LithoMappingMode, LithoMappingModeType, WellData
+from core.meshing_components.mesh_units import damage_zone_faults, mesh_structural_units, rock_unit_names
 from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import (
     SfepyHydrothermalProblemBuilder, SfepyCustomBuilder, SfepyProblem, RockUnitProperties, FluidProperties,
-    enumerate_rock_units, check_mesh_has_known_type, check_mesh_has_lithology_mapping,
+    check_mesh_has_known_type, check_mesh_has_lithology_mapping,
     check_mesh_has_no_engineering_objects,
 )
 from core.simulation_components.simulation_packages.sfepy.sfepy_run import (
@@ -114,7 +115,7 @@ class GolemProblem(pydantic.BaseModel):
 # -----------------------------------------------------------------------------
 # Mirrors structural_workbench_components.py's structural_modeling_smart_options
 # (per-group interpolation method/params) -- same shape of problem: the set of
-# rock unit names is only known once geomodel_result is connected, so the form
+# rock unit names is only known once mesh_results is connected, so the form
 # has to be built dynamically from it rather than being a fixed set of fields.
 
 
@@ -133,11 +134,12 @@ class HydrothermalOptions(pydantic.BaseModel):
 
 @wbgeo_component(identifier='wbgeo:__internal__hydrothermal_problem_smart_options',
                  title='hydrothermal_problem_smart_options')
-def hydrothermal_problem_smart_options(geomodel_result: StructuralModelResults) -> CtrlGroup:
+def hydrothermal_problem_smart_options(mesh_results: MeshResults) -> CtrlGroup:
     """(Internal) component that builds the smart input form for hydrothermal
-    fluid and rock-unit properties (fault damage zones are rock units)."""
+    fluid and rock-unit properties (fault damage zones are rock units). The
+    rock units come from the mesh (MeshResults.structural_units)."""
     try:
-        rock_units = enumerate_rock_units(geomodel_result)
+        rock_units = rock_unit_names(mesh_structural_units(mesh_results))
     except Exception:
         rock_units = []
 
@@ -162,7 +164,7 @@ def hydrothermal_problem_smart_options_to_data(_input: SmartInputFormData) -> Hy
 
 
 SmartHydrothermalOptions = typing.Annotated[
-    HydrothermalOptions, SmartInput(inputs=['geomodel_result'],
+    HydrothermalOptions, SmartInput(inputs=['mesh_results'],
                                     to_form=hydrothermal_problem_smart_options,
                                     to_data=hydrothermal_problem_smart_options_to_data)]
 
@@ -194,15 +196,15 @@ class GolemHydrothermalOptions(pydantic.BaseModel):
 
 @wbgeo_component(identifier='wbgeo:__internal__golem_hydrothermal_problem_smart_options',
                  title='golem_hydrothermal_problem_smart_options')
-def golem_hydrothermal_problem_smart_options(geomodel_result: StructuralModelResults,
-                                             mesh_results: Optional[MeshResults] = None) -> CtrlGroup:
+def golem_hydrothermal_problem_smart_options(mesh_results: MeshResults) -> CtrlGroup:
     """(Internal) smart form for GOLEM fluid/rock/fault properties.
 
-    The mesh decides whether the faults with a damage zone get a choice: only a mesh with 2D fault
-    blocks (the unstructured mesh) can simulate a zone with its 2D core.
+    Rock units and damage zones come from the mesh (MeshResults.structural_units). The mesh also
+    decides whether the faults with a damage zone get a choice: only a mesh with 2D fault blocks
+    (the unstructured mesh) can simulate a zone with its 2D core.
     """
     try:
-        rock_units = enumerate_rock_units(geomodel_result)
+        rock_units = rock_unit_names(mesh_structural_units(mesh_results))
     except Exception:
         rock_units = []
 
@@ -219,35 +221,34 @@ def golem_hydrothermal_problem_smart_options(geomodel_result: StructuralModelRes
         CtrlLabel(label='Fault Properties (used when the exported mesh contains 2D fault blocks):'),
         CtrlGroup(id='fault_properties', inner=smartcontrols.smart_group_from_type(
             GolemFaultProperties, _DEFAULT_GOLEM_FAULT_PROPERTIES)),
-    ] + _fault_representation_controls(geomodel_result, mesh_results))
+    ] + _fault_representation_controls(mesh_results))
 
 
-def _fault_representation_controls(geomodel_result: StructuralModelResults,
-                                   mesh_results: Optional[MeshResults] = None) -> list:
+def _fault_representation_controls(mesh_results: Optional[MeshResults]) -> list:
     """Per fault with a damage zone: simulate the zone with its 2D core, or the zone only.
 
     A mesh without 2D fault blocks (implicit, structured) can only simulate the zone: no choice then,
-    just a note. Without a mesh (not connected or not computed yet) the choice is offered.
+    just a note.
     """
     try:
-        zones = list(geomodel_result.structural_frame.damage_zones)
+        zone_faults = list(damage_zone_faults(mesh_structural_units(mesh_results)))
     except Exception:
-        zones = []
-    if not zones:
+        zone_faults = []
+    if not zone_faults:
         return []
-    if mesh_results is not None and not mesh_has_2d_fault_blocks(mesh_results):
+    if not mesh_has_2d_fault_blocks(mesh_results):
         return [CtrlLabel(label='Faults With a Damage Zone: '
-                                + ', '.join(zone.fault_name for zone in zones)
+                                + ', '.join(zone_faults)
                                 + ' (simulated as zone only: this mesh has no 2D faults; '
                                   'use the unstructured mesh for zone + core).')]
     return [
         CtrlLabel(label='Faults With a Damage Zone:'),
         CtrlGroup(id='fault_representation', inner=[
-            CtrlSelect(label=zone.fault_name, id=zone.fault_name,
+            CtrlSelect(label=fault, id=fault,
                        options=[FAULT_ZONE_AND_CORE, FAULT_ZONE_ONLY], defaultValue=FAULT_ZONE_AND_CORE,
                        description='zone + core: the damage zone (a rock unit) and the 2D fault inside it. '
                                    'zone only: the damage zone without the 2D fault.')
-            for zone in zones
+            for fault in zone_faults
         ]),
     ]
 
@@ -262,7 +263,7 @@ def golem_hydrothermal_problem_smart_options_to_data(
 
 SmartGolemHydrothermalOptions = typing.Annotated[
     GolemHydrothermalOptions,
-    SmartInput(inputs=['geomodel_result', 'mesh_results'],
+    SmartInput(inputs=['mesh_results'],
                to_form=golem_hydrothermal_problem_smart_options,
                to_data=golem_hydrothermal_problem_smart_options_to_data),
 ]
@@ -271,7 +272,7 @@ SmartGolemHydrothermalOptions = typing.Annotated[
 @wbgeo_component(
     description="Builds the SfePy hydrothermal problem definition (rock/fluid "
                 "properties, boundary conditions, and solver settings) from a "
-                "mesh and its structural model. Use the smart options to set "
+                "mesh. Use the smart options to set "
                 "per-rock-unit and fluid properties. Faults act through their "
                 "damage zones (set in Compute Structural Model), which are rock "
                 "units with their own properties; faults without a damage zone "
@@ -287,13 +288,13 @@ SmartGolemHydrothermalOptions = typing.Annotated[
 )
 def build_hydrothermal_problem(
     mesh_results: MeshResults,
-    geomodel_result: StructuralModelResults,
     options: SmartHydrothermalOptions = None,
     include_flow: bool = True,
     # Saved Workbench pipelines store input values by position: keep the
     # existing order and only ever append new inputs at the end. (The old
     # fault zone inputs enable_fault_zone/fault_zone_n_voxels were removed
-    # in favour of damage zones in the structural model.)
+    # in favour of damage zones in the structural model, and the structural
+    # model input: rock units come from the mesh.)
     start_time: float = 0.0,
     end_time: Optional[float] = None,
     num_steps: int = 3,
@@ -308,8 +309,8 @@ def build_hydrothermal_problem(
     print_linear_residuals: bool = False,
 ) -> SfepyProblem:
     """
-    :param mesh_results: The mesh to solve on (implicit, structured, or unstructured).
-    :param geomodel_result: The structural model mesh_results was generated from.
+    :param mesh_results: The mesh to solve on (implicit, structured, unstructured or octree-informed).
+        Its rock units (fault damage zones included) and faults come with it.
     :param options: Smart options for per-rock-unit (fault damage zones included) and fluid properties.
     :param include_flow: If False, skips the pressure/Darcy stage and solves pure heat conduction.
     :param p_top: Pressure Dirichlet boundary value at the model top (Pa).
@@ -345,7 +346,6 @@ def build_hydrothermal_problem(
 
     return SfepyProblem(hydrothermal=SfepyHydrothermalProblemBuilder(
         mesh_results=mesh_results,
-        geomodel_result=geomodel_result,
         rock_properties=rock_properties,
         fluid=fluid,
         include_flow=include_flow,
@@ -397,7 +397,6 @@ def build_hydrothermal_problem(
 def build_custom_sfepy_problem(
     input_file: CustomSfepyFileDataType,
     mesh_results: MeshResults,
-    geomodel_result: Optional[StructuralModelResults] = None,
 ) -> SfepyProblem:
     """
     :param input_file: Path (relative to the codebase root, e.g.
@@ -405,12 +404,10 @@ def build_custom_sfepy_problem(
         staging/sequencing logic. Picked via the RemoteFile browser widget -- place the file
         under own_data/ (bind-mounted for local development; see docker-compose.yml) so it's
         visible to pick from.
-    :param mesh_results: The mesh to solve on (implicit, structured, or unstructured). Meshes
-        with wells/sources are rejected -- not supported yet.
-    :param geomodel_result: Optional structural model, used for an additional soft sanity
-        check (referenced-group count vs. lithology count) and to name the faults without a
-        damage zone, which SfePy does not consider. A fault's damage zone is a lithology with
-        its own mesh group, referenced like any other.
+    :param mesh_results: The mesh to solve on (implicit, structured, unstructured or
+        octree-informed). Meshes with wells/sources are rejected -- not supported yet. A
+        fault's damage zone is a rock unit with its own mesh group, referenced like any other,
+        by number ('cells of group N') or by name ('cells of group fault_damage_zone').
     :return: The custom problem definition, wrapped in the shared SfepyProblem envelope so it
         can connect into the same Run SfePy Simulation component as Build SfePy Hydrothermal Problem's
         output. Not restricted to hydrothermal physics -- the file can define any SfePy
@@ -442,9 +439,7 @@ def build_custom_sfepy_problem(
     except UnicodeDecodeError as e:
         raise ValueError("Custom SfePy input file is not valid UTF-8 text.") from e
 
-    return SfepyProblem(custom=SfepyCustomBuilder(
-        input_file_contents=content, mesh_results=mesh_results, geomodel_result=geomodel_result,
-    ))
+    return SfepyProblem(custom=SfepyCustomBuilder(input_file_contents=content, mesh_results=mesh_results))
 
 
 @wbgeo_component(
@@ -475,8 +470,8 @@ def run_simulation(problem: SfepyProblem) -> SimulationResults:
 # -----------------------------------------------------------------------------
 
 @wbgeo_component(
-    description="Builds the GOLEM hydrothermal problem definition from a mesh "
-                "and structural model. Use the smart options to set the same "
+    description="Builds the GOLEM hydrothermal problem definition from a mesh. "
+                "Use the smart options to set the same "
                 "per-rock-unit and fluid properties, plus a fault-property "
                 "template for exported 2D fault blocks. A fault with a damage "
                 "zone is simulated as zone + 2D fault (default) or as its zone "
@@ -493,7 +488,6 @@ def run_simulation(problem: SfepyProblem) -> SimulationResults:
 )
 def build_golem_hydrothermal_problem(
     mesh_results: MeshResults,
-    geomodel_result: StructuralModelResults,
     options: SmartGolemHydrothermalOptions = None,
     p_top: float = 0.0,
     p_bottom: float = 1.0e6,
@@ -508,8 +502,8 @@ def build_golem_hydrothermal_problem(
     print_linear_residuals: bool = False,
 ) -> GolemProblem:
     """
-    :param mesh_results: The WBGeo mesh to solve on (implicit, structured, or unstructured).
-    :param geomodel_result: Structural model associated with the mesh.
+    :param mesh_results: The WBGeo mesh to solve on (implicit, structured, unstructured or
+        octree-informed). Its rock units, damage zones and faults come with it.
     :param options: Smart GOLEM fluid/rock/fault properties, and for each fault with a
         damage zone whether its 2D fault is simulated too (zone + core) or not (zone only).
     :param p_top: Pressure Dirichlet boundary value at the model top (Pa).
@@ -539,7 +533,6 @@ def build_golem_hydrothermal_problem(
 
     return GolemProblem(hydrothermal=GolemHydrothermalProblemBuilder(
         mesh_results=mesh_results,
-        geomodel_result=geomodel_result,
         rock_properties=rock_properties,
         fault_properties=fault_properties,
         fluid=fluid,
@@ -746,15 +739,15 @@ def build_golem_simple_reservoir_problem(
 def build_custom_golem_problem(
     input_file: CustomGolemFileDataType,
     mesh_results: MeshResults,
-    geomodel_result: Optional[StructuralModelResults] = None,
     print_linear_residuals: bool = True,
 ) -> GolemProblem:
     """
     :param input_file: Path (relative to the codebase root) to a complete GOLEM/MOOSE input
         file (.i), picked via the file browser. Its FileMeshGenerator must use
         ${GOLEM_MESH_FILE}, which is replaced by the exported mesh_results.
-    :param mesh_results: The WBGeo mesh to solve on (implicit, structured, or unstructured).
-    :param geomodel_result: Optional structural model associated with the mesh.
+    :param mesh_results: The WBGeo mesh to solve on (implicit, structured, unstructured or
+        octree-informed). Materials can refer to its blocks by number or by name
+        (block = 'rock1').
     :param print_linear_residuals: Include GOLEM's linear residuals in the solver output.
     :return: GOLEM problem envelope for Run GOLEM Simulation.
     """
@@ -773,7 +766,6 @@ def build_custom_golem_problem(
     return GolemProblem(custom=GolemCustomBuilder(
         input_file_contents=content,
         mesh_results=mesh_results,
-        geomodel_result=geomodel_result,
         print_linear_residuals=print_linear_residuals,
     ))
 

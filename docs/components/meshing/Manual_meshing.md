@@ -1039,6 +1039,10 @@ Each meshing method returns a `MeshResults` object:
     (`boundary_xmin`, ...). Written to Exodus files, so custom simulation
     files can refer to blocks by name (see "Mesh block names" in the
     simulation manual).
+-   **`structural_units`** *(optional)* --- the rock units of the
+    structural model (names, colours, structural groups, damage zones and
+    their faults) and its faults, so the simulation builders need only the
+    mesh.
 -   **`mesh`** --- a PyVista `MultiBlock` view of the same data, built
     on first access. Block 0 is the basement (lithology 0); subsequent
     blocks follow oldest to youngest.

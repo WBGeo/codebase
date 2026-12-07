@@ -18,6 +18,7 @@ from numpy.typing import NDArray
 from core.object_components import StructuralModelResults, ExtentData
 from core.object_components import MeshResults, MeshType
 from core.meshing_components.block_names import mesh_block_names
+from core.meshing_components.mesh_units import structural_units_from_model
 from core.meshing_components.explicit.unstructured.create_grid_fragment_surface import create_surface_grid, import_surfaces, fragment_surfaces
 from core.meshing_components.explicit.unstructured.structural_surfaces import build_grid_litho, import_structural_surfaces
 from core.meshing_components.explicit.unstructured.domain_geometry import (
@@ -3009,6 +3010,7 @@ def create_unstructured_mesh_data(
         block_names=mesh_block_names(  # filter_mesh_to_domain keeps one block per block: labels stay aligned
             cells, (cell_data or {}).get("block_id"), None if csv_mode else geomodel_result,
             _unstructured_block_names(block_labels, ref_surface_indices)),
+        structural_units=structural_units_from_model(None if csv_mode else geomodel_result),
 )
 
 

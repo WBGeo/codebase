@@ -151,10 +151,6 @@
         "1": {
           "connected_comp": 704,
           "connected_port": "Mesh"
-        },
-        "2": {
-          "connected_comp": 663,
-          "connected_port": "structural_model"
         }
       }
     },

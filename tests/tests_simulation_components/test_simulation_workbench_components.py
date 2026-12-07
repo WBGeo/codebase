@@ -45,7 +45,7 @@ def test_build_hydrothermal_problem_without_options_uses_builder_defaults(
     model1_implicit_mesh, model1_structural_result
 ):
     problem = build_hydrothermal_problem(
-        mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result,
+        mesh_results=model1_implicit_mesh,
     )
     assert isinstance(problem, SfepyProblem)
     builder = problem.inner()
@@ -59,7 +59,7 @@ def test_build_hydrothermal_problem_applies_options(model1_implicit_mesh, model1
         rock_properties={"rock1": RockUnitProperties(name="rock1", porosity=0.33)},
     ))
     problem = build_hydrothermal_problem(
-        mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result, options=options,
+        mesh_results=model1_implicit_mesh, options=options,
     ).inner()
     assert problem.fluid.mu == pytest.approx(5e-4)
     assert problem.rock_properties["rock1"].porosity == pytest.approx(0.33)
@@ -72,7 +72,7 @@ def test_build_hydrothermal_problem_forwards_shared_time_and_initial_controls(
 ):
     """Same input names as Build GOLEM Hydrothermal Problem for the shared physics."""
     problem = build_hydrothermal_problem(
-        mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result,
+        mesh_results=model1_implicit_mesh,
         start_time=10.0, end_time=1010.0, num_steps=4,
         initial_temperature=20.0, print_linear_residuals=True,
     ).inner()
@@ -88,15 +88,15 @@ def test_build_hydrothermal_problem_rejects_mesh_with_no_lithology_mapping(
 ):
     bad_mesh = model1_implicit_mesh.model_copy(update={"cell_data": None})
     with pytest.raises(ValueError, match="no lithology mapping"):
-        build_hydrothermal_problem(mesh_results=bad_mesh, geomodel_result=model1_structural_result)
+        build_hydrothermal_problem(mesh_results=bad_mesh)
 
 
 # -----------------------------------------------------------------------------
 # SmartInput sidebar: form building + parsing round trip
 # -----------------------------------------------------------------------------
 
-def test_smart_options_form_enumerates_rock_units(model1_structural_result):
-    ctrl_group = hydrothermal_problem_smart_options(geomodel_result=model1_structural_result)
+def test_smart_options_form_enumerates_rock_units(model1_implicit_mesh):
+    ctrl_group = hydrothermal_problem_smart_options(mesh_results=model1_implicit_mesh)
     rock_group = next(c for c in ctrl_group.inner if getattr(c, "id", None) == "rock_properties")
     assert {g.id for g in rock_group.inner} == {"basement", "rock1", "rock2"}
 
@@ -157,7 +157,7 @@ def test_build_custom_sfepy_problem_reads_and_decodes_file(
 
     problem = build_custom_sfepy_problem(
         input_file=os.path.relpath(file_path, _repo_root()),
-        mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result,
+        mesh_results=model1_implicit_mesh,
     )
     assert isinstance(problem, SfepyProblem)
     assert isinstance(problem.custom, SfepyCustomBuilder)
@@ -173,7 +173,7 @@ def test_build_custom_sfepy_problem_rejects_mesh_with_no_lithology_mapping(
     with pytest.raises(ValueError, match="no lithology mapping"):
         build_custom_sfepy_problem(
             input_file=os.path.relpath(file_path, _repo_root()),
-            mesh_results=bad_mesh, geomodel_result=model1_structural_result,
+            mesh_results=bad_mesh,
         )
 
 
@@ -185,7 +185,7 @@ def test_build_custom_sfepy_problem_rejects_non_utf8_file(
     with pytest.raises(ValueError, match="not valid UTF-8"):
         build_custom_sfepy_problem(
             input_file=os.path.relpath(file_path, _repo_root()),
-            mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result,
+            mesh_results=model1_implicit_mesh,
         )
 
 
@@ -193,7 +193,7 @@ def test_build_custom_sfepy_problem_rejects_missing_file(model1_implicit_mesh, m
     with pytest.raises(ValueError, match="not found"):
         build_custom_sfepy_problem(
             input_file="examples/own_data/does_not_exist.py",
-            mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result,
+            mesh_results=model1_implicit_mesh,
         )
 
 
@@ -259,10 +259,8 @@ def test_export_simulation_results_calls_through(monkeypatch):
 # These tests never start Docker, GOLEM, MPI, or Gmsh.
 # -----------------------------------------------------------------------------
 
-def test_golem_smart_options_form_enumerates_rock_units(model1_structural_result):
-    ctrl_group = golem_hydrothermal_problem_smart_options(
-        geomodel_result=model1_structural_result
-    )
+def test_golem_smart_options_form_enumerates_rock_units(model1_implicit_mesh):
+    ctrl_group = golem_hydrothermal_problem_smart_options(mesh_results=model1_implicit_mesh)
     rock_group = next(
         c for c in ctrl_group.inner if getattr(c, "id", None) == "rock_properties"
     )
@@ -300,7 +298,6 @@ def test_build_golem_hydrothermal_problem_without_options_uses_defaults(
 ):
     problem = build_golem_hydrothermal_problem(
         mesh_results=model1_implicit_mesh,
-        geomodel_result=model1_structural_result,
     )
 
     assert isinstance(problem, GolemProblem)
@@ -337,7 +334,6 @@ def test_build_golem_hydrothermal_problem_applies_smart_options(
 
     builder = build_golem_hydrothermal_problem(
         mesh_results=model1_implicit_mesh,
-        geomodel_result=model1_structural_result,
         options=options,
         p_bottom=2.5e6,
         t_bottom=80.0,
@@ -349,7 +345,7 @@ def test_build_golem_hydrothermal_problem_applies_smart_options(
 
     assert isinstance(builder, GolemHydrothermalProblemBuilder)
     assert builder.mesh_results is model1_implicit_mesh
-    assert builder.geomodel_result is model1_structural_result
+    assert builder.geomodel_result is None
     assert builder.fluid.mu == pytest.approx(8.0e-4)
     assert builder.rock_properties["rock1"].porosity == pytest.approx(0.31)
     assert builder.p_bottom == pytest.approx(2.5e6)
@@ -368,7 +364,6 @@ def test_build_golem_hydrothermal_problem_rejects_missing_lithology_mapping(
     with pytest.raises(ValueError, match="no lithology mapping"):
         build_golem_hydrothermal_problem(
             mesh_results=bad_mesh,
-            geomodel_result=model1_structural_result,
         )
 
 
@@ -444,7 +439,6 @@ def test_build_custom_golem_problem_reads_input_file(
     problem = build_custom_golem_problem(
         input_file=os.path.relpath(file_path, _repo_root()),
         mesh_results=model1_implicit_mesh,
-        geomodel_result=model1_structural_result,
         print_linear_residuals=False,
     )
 
@@ -457,7 +451,7 @@ def test_build_custom_golem_problem_reads_input_file(
     assert isinstance(builder, GolemCustomBuilder)
     assert builder.input_file_contents == text
     assert builder.mesh_results is model1_implicit_mesh
-    assert builder.geomodel_result is model1_structural_result
+    assert builder.geomodel_result is None
     assert builder.print_linear_residuals is False
 
 
@@ -655,7 +649,7 @@ def test_run_golem_simulation_uses_runner_defaults_without_running_docker(monkey
 @pytest.mark.slow
 def test_inspect_plot_variable_at_a_time_uses_final_time(monkeypatch, model1_implicit_mesh, model1_structural_result):
     problem = build_hydrothermal_problem(
-        mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result, end_time=5e9,
+        mesh_results=model1_implicit_mesh, end_time=5e9,
     )
     sim = run_simulation(problem)
 
@@ -724,7 +718,7 @@ def test_inspect_plot_cross_section_2D_uses_mesh_centroid_as_origin(
     monkeypatch, model1_implicit_mesh, model1_structural_result
 ):
     problem = build_hydrothermal_problem(
-        mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result, end_time=5e9,
+        mesh_results=model1_implicit_mesh, end_time=5e9,
     )
     sim = run_simulation(problem)
     first_time = min(sim.nodes_by_time.keys())
@@ -953,19 +947,21 @@ def test_sfepy_hydrothermal_node_keeps_input_positions_of_saved_pipelines():
     input values by position, so existing inputs must keep their index and new
     inputs may only be appended. (The old fault zone inputs enable_fault_zone and
     fault_zone_n_voxels were removed on purpose: faults act through damage zones in
-    the structural model, and pipelines that used them are rebuilt.)"""
+    the structural model, and pipelines that used them are rebuilt. The structural
+    model input was removed on purpose too: everything comes from the mesh; the
+    saved pipelines of model 1 and 2 were updated with it.)"""
     import inspect
     func = getattr(build_hydrothermal_problem, "__wrapped__", build_hydrothermal_problem)
     names = list(inspect.signature(func).parameters)
     assert names[:14] == [
-        "mesh_results", "geomodel_result", "options", "include_flow", "start_time", "end_time",
+        "mesh_results", "options", "include_flow", "start_time", "end_time",
         "num_steps", "p_top", "p_bottom", "t_top", "t_bottom", "linear_solver", "linear_solver_i_max",
-        "linear_solver_eps_r",
+        "linear_solver_eps_r", "initial_temperature",
     ]
 
 
-def test_smart_options_list_damage_zones_as_rock_units_and_have_no_fault_zone_group(model2_zone_structural_result):
-    form = hydrothermal_problem_smart_options(model2_zone_structural_result)
+def test_smart_options_list_damage_zones_as_rock_units_and_have_no_fault_zone_group(model2_zone_implicit_mesh):
+    form = hydrothermal_problem_smart_options(model2_zone_implicit_mesh)
     ids = [getattr(c, "id", None) for c in form.inner]
     assert "fault_zone_properties" not in ids
     rock_group = next(c for c in form.inner if getattr(c, "id", None) == "rock_properties")
@@ -973,40 +969,39 @@ def test_smart_options_list_damage_zones_as_rock_units_and_have_no_fault_zone_gr
 
 
 def test_golem_smart_options_offer_zone_only_for_faults_with_a_damage_zone(
-    model2_zone_structural_result, model2_faulted_structural_result
+    model2_zone_unstructured_mesh, model2_implicit_mesh
 ):
-    form = golem_hydrothermal_problem_smart_options(model2_zone_structural_result)
+    form = golem_hydrothermal_problem_smart_options(model2_zone_unstructured_mesh)
     group = next(c for c in form.inner if getattr(c, "id", None) == "fault_representation")
     assert [c.id for c in group.inner] == ["fault"]
     assert set(group.inner[0].options) == {swc.FAULT_ZONE_AND_CORE, swc.FAULT_ZONE_ONLY}
-    form = golem_hydrothermal_problem_smart_options(model2_faulted_structural_result)
+    form = golem_hydrothermal_problem_smart_options(model2_implicit_mesh)  # fault without a zone
     assert "fault_representation" not in [getattr(c, "id", None) for c in form.inner]
 
 
 
 def test_golem_smart_options_show_a_note_instead_of_the_choice_for_a_mesh_without_2d_faults(
-    model2_zone_structural_result, model2_zone_implicit_mesh
+    model2_zone_implicit_mesh
 ):
     """Only the unstructured mesh has 2D faults; with any other mesh a zone can only be simulated as zone only."""
-    form = golem_hydrothermal_problem_smart_options(model2_zone_structural_result, model2_zone_implicit_mesh)
+    form = golem_hydrothermal_problem_smart_options(model2_zone_implicit_mesh)
     assert "fault_representation" not in [getattr(c, "id", None) for c in form.inner]
     notes = [c.label for c in form.inner if "zone only" in (getattr(c, "label", "") or "")]
     assert len(notes) == 1 and "fault" in notes[0] and "no 2D faults" in notes[0]
 
 
-def test_golem_smart_options_read_the_mesh_as_well():
-    assert swc.SmartGolemHydrothermalOptions.__metadata__[0].inputs == ["geomodel_result", "mesh_results"]
+def test_smart_options_read_only_the_mesh():
+    assert swc.SmartGolemHydrothermalOptions.__metadata__[0].inputs == ["mesh_results"]
+    assert swc.SmartHydrothermalOptions.__metadata__[0].inputs == ["mesh_results"]
 
 
-def test_build_golem_hydrothermal_problem_passes_zone_only_faults(
-    model2_zone_structural_result, model2_zone_implicit_mesh
-):
+def test_build_golem_hydrothermal_problem_passes_zone_only_faults(model2_zone_implicit_mesh):
     options = golem_hydrothermal_problem_smart_options_to_data(
         _input=json.dumps({"root.fault_representation.fault": swc.FAULT_ZONE_ONLY}))
     builder = build_golem_hydrothermal_problem(
-        mesh_results=model2_zone_implicit_mesh, geomodel_result=model2_zone_structural_result,
+        mesh_results=model2_zone_implicit_mesh,
         options=options).inner()
     assert builder.zone_only_faults == ["fault"]
     default = build_golem_hydrothermal_problem(
-        mesh_results=model2_zone_implicit_mesh, geomodel_result=model2_zone_structural_result).inner()
+        mesh_results=model2_zone_implicit_mesh).inner()
     assert default.zone_only_faults == []

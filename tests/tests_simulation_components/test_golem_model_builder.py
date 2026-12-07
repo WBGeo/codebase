@@ -613,30 +613,20 @@ def test_hydrothermal_gradient_uses_actual_mesh_nodes(
     assert "[initial_temperature]" in content
 
 
-def test_hydrothermal_unstructured_gradient_keeps_structural_extent(
-    model1_implicit_mesh, model1_structural_result
-):
+def test_hydrothermal_gradient_follows_the_mesh_nodes(model1_implicit_mesh):
+    """The temperature/pressure profile spans the mesh, also an unstructured one (no structural model needed)."""
     mesh = _synthetic_hydrothermal_unstructured_mesh(
         model1_implicit_mesh, with_fault=False
     )
-    builder = GolemHydrothermalProblemBuilder(
-        mesh_results=mesh, geomodel_result=model1_structural_result
-    )
-    extent = model1_structural_result.structural_frame.grid.extent
-    assert builder.z_bottom == pytest.approx(extent[4])
-    assert builder.z_top == pytest.approx(extent[5])
+    builder = GolemHydrothermalProblemBuilder(mesh_results=mesh)
+    nodes = np.asarray(mesh.nodes, dtype=float)
+    assert builder.z_bottom == pytest.approx(nodes[:, 2].min())
+    assert builder.z_top == pytest.approx(nodes[:, 2].max())
 
 
 # -----------------------------------------------------------------------------
 # Fault damage zones: a volume with its own rock properties, the fault stays a 2D core
 # -----------------------------------------------------------------------------
-@pytest.fixture(scope="module")
-def model2_zone_unstructured_mesh(model2_zone_structural_result):
-    from core.meshing_components.explicit.unstructured.mesh_data import create_unstructured_mesh_data
-    return create_unstructured_mesh_data(geomodel_result=model2_zone_structural_result, tolerance=50,
-                                         mesh_size=100, curve_mesh_size=5)
-
-
 def test_hydrothermal_builder_gives_the_damage_zone_its_own_properties_and_keeps_the_fault_core(
     model2_zone_structural_result, model2_zone_unstructured_mesh, tmp_path
 ):
@@ -721,10 +711,12 @@ def test_fault_blocks_are_found_by_name_and_by_geometry_alike(model2_zone_unstru
                                                              model2_zone_structural_result):
     mesh = model2_zone_unstructured_mesh
     blocks = [i for i, block in enumerate(mesh.elements[:-6]) if block.type == "triangle"]
-    by_name = golem_builder._match_fault_blocks(mesh, model2_zone_structural_result, blocks)
+    by_name = golem_builder._match_fault_blocks(mesh, blocks, ["fault"])
     unnamed = mesh.model_copy(update={"block_names": None})  # a mesh made before block names existed
-    by_geometry = golem_builder._match_fault_blocks(unnamed, model2_zone_structural_result, blocks)
+    by_geometry = golem_builder._match_fault_blocks(unnamed, blocks, ["fault"], model2_zone_structural_result)
     assert by_name == by_geometry == {i: "fault" for i in blocks}
+    # neither names nor a structural model: the fault is unknown
+    assert golem_builder._match_fault_blocks(unnamed, blocks, ["fault"]) == {i: None for i in blocks}
 
 
 def test_a_zone_without_a_2d_block_runs_as_zone_only_with_a_warning(
@@ -733,15 +725,14 @@ def test_a_zone_without_a_2d_block_runs_as_zone_only_with_a_warning(
     """Implicit mesh: no 2D faults, so "zone + core" (the default) can only simulate the zone."""
     with caplog.at_level("WARNING", logger=_BUILDER_LOGGER):
         builder = GolemHydrothermalProblemBuilder(
-            mesh_results=model2_zone_implicit_mesh, geomodel_result=model2_zone_structural_result)
+            mesh_results=model2_zone_implicit_mesh)
     assert builder.fault_blocks == []
     assert "fault are simulated as zone only" in caplog.text
     assert "NOT considered" not in caplog.text
 
     caplog.clear()
     with caplog.at_level("WARNING", logger=_BUILDER_LOGGER):
-        GolemHydrothermalProblemBuilder(mesh_results=model2_zone_implicit_mesh,
-                                        geomodel_result=model2_zone_structural_result, zone_only_faults=["fault"])
+        GolemHydrothermalProblemBuilder(mesh_results=model2_zone_implicit_mesh, zone_only_faults=["fault"])
     assert "zone only" not in caplog.text  # chosen explicitly: nothing to warn about
 
 
@@ -749,8 +740,7 @@ def test_a_fault_without_zone_and_2d_block_is_reported_as_not_considered(
     model2_faulted_structural_result, model2_implicit_mesh, caplog
 ):
     with caplog.at_level("WARNING", logger=_BUILDER_LOGGER):
-        GolemHydrothermalProblemBuilder(mesh_results=model2_implicit_mesh,
-                                        geomodel_result=model2_faulted_structural_result)
+        GolemHydrothermalProblemBuilder(mesh_results=model2_implicit_mesh)
     assert "fault have no damage zone" in caplog.text and "NOT considered" in caplog.text
 
 
@@ -759,7 +749,7 @@ def test_no_warning_when_every_fault_has_its_2d_block(
 ):
     with caplog.at_level("WARNING", logger=_BUILDER_LOGGER):
         GolemHydrothermalProblemBuilder(
-            mesh_results=model2_zone_unstructured_mesh, geomodel_result=model2_zone_structural_result,
+            mesh_results=model2_zone_unstructured_mesh,
             fault_properties=GolemFaultProperties(name="fault", aperture=0.02))
     assert "zone only" not in caplog.text and "NOT considered" not in caplog.text
 

@@ -8,6 +8,7 @@ from core.meshing_components.explicit.structured.node_element_generator import a
     create_hexahedral_elements_with_nodes
 from core.object_components import StructuralModelResults, MeshResults, ExtentData, MeshType
 from core.meshing_components.block_names import mesh_block_names
+from core.meshing_components.mesh_units import structural_units_from_model
 from core.structural_modeling_components.structural_objects.structural_objects import GeoMeshType
 import typing
 from typing import List, Tuple, Dict
@@ -312,5 +313,6 @@ def create_structured_mesh_data(geomodel_result: StructuralModelResults,
         point_sets=point_sets,
         mesh_type=MeshType.STRUCTURED,
         block_names=mesh_block_names(cells, cell_data["block_id"], geomodel_result),
+        structural_units=structural_units_from_model(geomodel_result),
     )
 
