@@ -115,12 +115,14 @@ def interpolate_group_universal_cokriging(
     scalar_field = np.asarray(raw_scalar_field, dtype=float).reshape(tuple(grid.resolution)).T
 
     # ---- rescale scalar field so that element isosurfaces map exactly to 1..n ----
-    # Piecewise affine (each interval between two surfaces separately). The global affine
-    # alternative, `affine_rescale_scalar_field`, is not used.
-    rescaled_scalar_field, rescaled_scalar_values_by_element = rescale_scalar_field_safe(
-        scalar_field=scalar_field,
-        scalar_values_by_element=scalar_values_by_element,
-    )
+    # Piecewise affine (each interval between two surfaces separately).
+    try:
+        rescaled_scalar_field, rescaled_scalar_values_by_element = rescale_scalar_field_safe(
+            scalar_field=scalar_field,
+            scalar_values_by_element=scalar_values_by_element,
+        )
+    except ValueError as err:
+        raise ValueError(f"Group '{group.name}': {err}") from err
 
     return rescaled_scalar_field, rescaled_scalar_values_by_element
 
@@ -255,7 +257,10 @@ def _fit_gempy_series(
     _gempy_scalar_field_at(geo_model, surface_points_df[["X", "Y", "Z"]].to_numpy(dtype=np.float64))
     raw_at_sp = geo_model.solutions.octrees_output[0].outputs_centers[0].scalar_field_at_sp
     raw_scalar_values = _scalar_values_by_element(series_name, element_names, raw_at_sp)
-    return GemPyFittedField(geo_model, raw_scalar_values, rescale=rescale)
+    try:
+        return GemPyFittedField(geo_model, raw_scalar_values, rescale=rescale)
+    except ValueError as err:
+        raise ValueError(f"Group '{series_name}': {err}") from err
 
 
 def _gempy_scalar_field_at(geo_model: Any, points: FloatArray) -> FloatArray:
@@ -360,58 +365,23 @@ def _scalar_values_by_element(series_name: str, group_elem_names: List[str], raw
     return {name: float(val) for name, val in zip(group_elem_names, raw_scalar_vals)}
 
 
-def affine_rescale_scalar_field(
-    scalar_field: np.ndarray,
-    scalar_values_by_element: Dict[str, float],
-) -> Tuple[np.ndarray, Dict[str, float]]:
-    """
-    Affine rescaling of a scalar field so that element isosurfaces map exactly to 1..n
-    WITHOUT clipping the field.
-
-    Parameters
-    ----------
-    scalar_field
-        Scalar field array (any shape).
-    scalar_values_by_element
-        Mapping element_name -> scalar value extracted at the corresponding surface points.
-
-    Returns
-    -------
-    scalar_field_rescaled
-        Rescaled scalar field.
-    scalar_values_rescaled
-        Element scalar values after applying the same affine transform.
-    """
-    # Sort elements by scalar value
-    items_sorted = sorted(
-        scalar_values_by_element.items(),
-        key=lambda x: x[1],
-    )
-
-    old_vals = np.array([v for _, v in items_sorted], dtype=float)
-    n = len(old_vals)
-    new_vals = np.arange(1, n + 1, dtype=float)
-
-    if n < 2:
-        raise ValueError("Need at least two elements for affine rescaling")
-
-    # Use first and last element as anchors
-    s1, s2 = old_vals[0], old_vals[-1]
-    t1, t2 = new_vals[0], new_vals[-1]
-
-    a = (t2 - t1) / (s2 - s1)
-    b = t1 - a * s1
-
-    # Apply globally
-    scalar_field_rescaled = a * scalar_field + b
-
-    # New scalar values per element
-    scalar_values_rescaled: Dict[str, float] = {
-        name: float(a * val + b)
-        for name, val in scalar_values_by_element.items()
-    }
-
-    return scalar_field_rescaled, scalar_values_rescaled
+def _longest_ordered_run(values: np.ndarray) -> List[int]:
+    """Indices of the longest strictly decreasing subsequence of `values` (the earliest one on ties)."""
+    n = len(values)
+    best_len = [1] * n
+    prev = [-1] * n
+    for i in range(n):
+        for j in range(i):
+            if values[j] > values[i] and best_len[j] + 1 > best_len[i]:
+                best_len[i], prev[i] = best_len[j] + 1, j
+    if n == 0:
+        return []
+    i = max(range(n), key=lambda k: (best_len[k], -k))
+    run = []
+    while i != -1:
+        run.append(i)
+        i = prev[i]
+    return run[::-1]
 
 
 def rescale_scalar_field_safe(
@@ -430,19 +400,46 @@ def rescale_scalar_field_safe(
     scalar_field
         Scalar field array (any shape).
     scalar_values_by_element
-        Mapping element_name -> scalar value extracted at the corresponding surface points.
+        Mapping element_name -> scalar value extracted at the corresponding surface points, in the
+        stratigraphic order of the group (youngest -> oldest).
 
     Returns
     -------
     S_new
-        Rescaled scalar field.
+        Rescaled scalar field (sign flipped first if GemPy's field increases towards the older formations).
     scalar_values_rescaled
-        Target scalar values by element (exactly 1..n in sorted order).
+        Target scalar values by element: oldest = 1 ... youngest = n.
+
+    Raises
+    ------
+    ValueError
+        If GemPy's values do not follow the stratigraphic order in either direction; names the
+        formations out of order.
     """
-    items = sorted(
-        scalar_values_by_element.items(),
-        key=lambda x: x[1],
-    )
+    # The labels follow the stratigraphic order of the group (the dict is in group order, youngest -> oldest),
+    # not the order of GemPy's values: sorting by value would silently relabel the formations when GemPy's
+    # field puts one out of order, and the youngest-first lithology fill would then drop formations.
+    names = list(scalar_values_by_element)
+    raw = np.array([scalar_values_by_element[name] for name in names], dtype=float)
+    # Keep the longest run of units that is in stratigraphic order, in either direction of the field
+    # (a single outlier must neither flip the field nor be blamed on its neighbours). Ties keep GemPy's
+    # direction (younger = higher, as with the other methods).
+    keep_down = _longest_ordered_run(raw)
+    keep_up = _longest_ordered_run(-raw)
+    if len(keep_up) > len(keep_down):
+        raw = -raw
+        scalar_field = -scalar_field
+        keep_down = keep_up
+    out_of_order = [names[i] for i in range(len(names)) if i not in keep_down]
+    if out_of_order:
+        values = ", ".join(f"{name} {value:.4f}" for name, value in zip(names, raw))
+        raise ValueError(
+            f"Universal Co-Kriging: the fitted field puts {', '.join(repr(n) for n in out_of_order)} out of "
+            f"the stratigraphic order of the group (field values at the surface points, youngest to oldest: "
+            f"{values}; they should decrease). The surfaces would cross, and a formation would vanish "
+            "from the model. Check the data of these formations (too few points, or points that contradict "
+            "the order), or use another interpolation method.")
+    items = list(zip(names, raw))[::-1]   # oldest first -> labels 1..n
 
     old_vals = np.array([v for _, v in items], dtype=float)
     n = len(old_vals)
