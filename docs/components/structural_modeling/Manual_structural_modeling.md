@@ -104,11 +104,12 @@ This step combines configuration and computation. The input data, grid, and — 
 - **Interpolation method per group** (optional) — defaults to Radial Basis Function. Set per group with `frame["GroupName"].set_interpolation_method("Universal Co-Kriging")`.
 - **Interpolation parameters** (optional) — default values are estimated from the input data. Override with `frame["GroupName"].configure_interpolation_params(nelements=20000)`.
 - **Fault activity** (only relevant when a fault model is attached) — controls which stratigraphic groups are offset by each fault. `frame.set_fault_activity_by_group(fault_name="Fault-1", group_name="Strat_Series2")` marks the specified group as the youngest one affected. Groups older than or equal to it are interpolated separately in each fault domain; groups younger than it are treated as post-fault and interpolated across the full grid.
+- **Fault offset** (only relevant when a fault model is attached) — how the faults enter the interpolation of the groups they cut: separate fault blocks (default) or one interpolation across the faults with estimated offsets. See [Fault offset](#fault-offset). Set with `frame.fault_offset_mode = FaultOffsetMode.DAMPED_LINEAR`, or with the `fault_offset` input of `Compute Structural Model`.
 
 The computation runs the following steps in sequence:
 
 1. **Validation** — checks that every active fault domain contains sufficient input data for the chosen interpolation method in each group (for example, that orientation data is present in each domain for methods that require it, or that there are enough surface points for the chosen method). The same check runs in the Workbench as a pre-check when the inputs are connected. All issues are reported together before any expensive computation begins.
-2. **Interpolation** — each stratigraphic group is interpolated independently. When faults are active for a group, the interpolation is run completely separately in each fault domain using only the data points that fall within that domain. The resulting scalar fields are then stitched together.
+2. **Interpolation** — each stratigraphic group is interpolated independently. When faults are active for a group, the interpolation is run completely separately in each fault domain using only the data points that fall within that domain (fault offset `separate_domains`, the default), or once across all domains with an offset per fault (the other fault offset options). The resulting scalar fields are then stitched together.
 3. **Age masks** — a boolean mask is computed per group that represents its depositional extent: the oldest group underlies the entire domain (mask is True everywhere), while younger groups are only present where they were deposited. When assembling the lithology block, younger groups take precedence over older ones wherever their mask is True — this is what produces unconformable contacts between groups.
 4. **Lithology block** — the scalar fields and age masks are combined into a single integer array where each cell is assigned to a formation.
 5. **Surface meshes** — isosurfaces are extracted from the scalar fields using marching cubes on a Regular Grid, or dual contouring on an Octree Grid. Five mesh types are stored per element: `masked` (respects unconformities and fault domains), `unmasked` (full isosurface through the entire grid), `combined` (derived from the lithology block), `extended` (extrapolated beyond the grid boundary, used as input for 3D mesh generation), and `extended_masked` (extrapolated beyond the grid boundary like `extended`, but one separate piece per fault domain, cut at the faults and at the base of younger groups; see [Output](#output)).
@@ -116,7 +117,26 @@ The computation runs the following steps in sequence:
 **Limitations of the structural model:**
 
 - **Group interactions are limited to unconformities.** The only geometric relationship supported between stratigraphic groups is that a younger group erodes the top of an older one. There is no support for intrusions, cross-cutting bodies, or any other non-erosional contact geometry between groups.
-- **Sufficient data required in every active fault domain.** When a fault is active for a group, the interpolation in each fault domain uses only the data points that fall within that domain. The validation step rejects domains with too few surface points for the chosen method, or without orientations for methods that need them (UCK, FDI, PLI, GeoINR); the minimum for each method is given in its section below. A domain without any surface points of a group is skipped: the group is not interpolated there. Even above the minimum, sparse data in a domain gives a less reliable result.
+- **Sufficient data required in every active fault domain** (fault offset `separate_domains`). When a fault is active for a group, the interpolation in each fault domain uses only the data points that fall within that domain. The validation step rejects domains with too few surface points for the chosen method, or without orientations for methods that need them (UCK, FDI, PLI, GeoINR); the minimum for each method is given in its section below. A domain without any surface points of a group is skipped: the group is not interpolated there. Even above the minimum, sparse data in a domain gives a less reliable result. If a fault block has too few data, the fault offset options below can help.
+
+#### Fault offset
+
+The `fault_offset` option decides how faults enter the interpolation of the groups they cut. It applies to the whole model; faults that stop below a group (fault activity) never offset that group.
+
+| Option | What happens | When to use it |
+|---|---|---|
+| `separate_domains` (default) | Every fault block is interpolated on its own, from its own data only. Nothing is assumed about the offset. | Enough data in every fault block; the offsets are unknown or irregular. |
+| `constant_offset` | Each group is interpolated once across its faults. Each fault adds a jump of constant size to the scalar field, estimated from the data on both sides (as in GemPy). A block with few data takes the shape of its neighbours, shifted by the offset. | Few data in some blocks; the throw is roughly the same along the fault. |
+| `damped_linear_offset` | Like `constant_offset`, but the jump may change linearly along the fault where the data clearly ask for it. The change is damped: with few data it stays close to a constant offset, so a few points cannot create an unrealistic offset. | Few data in some blocks; the throw changes along the fault (e.g. towards a fault tip). |
+
+The two offset options:
+
+- work with **Universal Kriging, Ordinary Kriging and Radial Basis Function** on a **Regular Grid**. Groups cut by an active fault must use one of these methods; other methods, and the Octree Grid, are refused by the pre-check. Groups not cut by a fault are not affected and can use any method.
+- solve one system over all surface points of the group (no moving window: `neighbors` is ignored), limited to 8000 points per group.
+- check the minimum data per group instead of per fault block, and also model fault blocks of a group that contain no data of it.
+- report the estimated offset of every fault and group in the log, as a scalar field jump and as an approximate throw in metres next to the fault (minimum, median and maximum along the fault). The values are stored in `frame["GroupName"].fault_offsets`.
+
+The offset is the jump of the scalar field across the fault, so it is measured perpendicular to the layering, not along the fault. With Ordinary Kriging the damped offset stays almost constant, because Ordinary Kriging has no regional trend and its covariance absorbs the variation instead. The result has the same structure as with separate domains (one scalar field per fault block, cut at the faults), so age masks, lithology, surfaces and meshes are built in the same way.
 
 ---
 

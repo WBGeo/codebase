@@ -16,7 +16,7 @@ drift, a + b·x + c·y + d·z) and always uses all points.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Tuple, TypeAlias
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, TypeAlias
 import warnings
 
 import numpy as np
@@ -34,6 +34,9 @@ from core.structural_modeling_components.interpolator_functions.minimum_data imp
     add_phantom_element,
     points_support_polynomial,
 )
+
+if TYPE_CHECKING:
+    from core.structural_modeling_components.interpolator_functions.fault_drift import FaultDriftTerms
 
 FloatArray: TypeAlias = npt.NDArray[np.floating]
 ScalarFieldAndValues: TypeAlias = Tuple[np.ndarray, Dict[str, float]]
@@ -120,6 +123,7 @@ def fit_group_universal_kriging(
     extent: Optional[Extent6] = None,  # unused here: kriging has no support mesh
     group_surface_points_df: pd.DataFrame,
     group_orientations_points_df: Optional[pd.DataFrame] = None,  # unused here
+    fault_drift: Optional["FaultDriftTerms"] = None,
 ) -> KrigingFittedField:
     """
     Fit the Universal Kriging scalar field of a single structural group without evaluating it.
@@ -144,9 +148,11 @@ def fit_group_universal_kriging(
     KrigingFittedField
         The fitted field and the element scalar values, evaluated by dual kriging.
         Like the regular-grid function, UK uses all points (no moving window).
+        With ``fault_drift`` (optional fault offset terms, see ``fault_drift.py``) the
+        field is fitted across the group's faults.
     """
     uk3d, scalar_values_by_element = _fit_uk(group, group_surface_points_df, group_orientations_points_df)
-    return KrigingFittedField(uk3d, scalar_values_by_element)
+    return KrigingFittedField(uk3d, scalar_values_by_element, fault_drift=fault_drift)
 
 
 def _fit_uk(

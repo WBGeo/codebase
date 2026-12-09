@@ -62,6 +62,7 @@ from core.structural_modeling_components.structural_objects.structural_objects i
     StructuralGroup,
     StructuralElement,
     FaultFrame,
+    FaultOffsetMode,
     InterpolationMethod,
     GeoMeshType,
     FaultMeshType,
@@ -96,6 +97,17 @@ from core.structural_modeling_components.interpolator_functions.universal_krigin
     uk_input_problem,
 )
 from core.structural_modeling_components.interpolator_functions.fitted_field import snap_to_isovalues
+from core.structural_modeling_components.interpolator_functions.fault_drift import (
+    FAULT_DRIFT_MAX_POINTS,
+    FaultDriftTerms,
+    FaultSideField,
+    summarize_offsets,
+)
+from core.structural_modeling_components.interpolator_functions.ordinary_kriging import fit_group_ordinary_kriging
+from core.structural_modeling_components.interpolator_functions.radial_basis_function import (
+    fit_group_radial_basis_function,
+)
+from core.structural_modeling_components.interpolator_functions.universal_kriging import fit_group_universal_kriging
 
 # -----------------------------------------------------------------------------
 # Constants
@@ -178,6 +190,14 @@ interpolate_dispatch: dict[InterpolationMethod, Callable[..., Any]] = {
 }
 
 
+# Methods that can interpolate a group across its faults with fault offset terms (fault drift).
+fault_drift_fit_dispatch: dict[InterpolationMethod, Callable[..., Any]] = {
+    InterpolationMethod.ORDINARY_KRIGING: fit_group_ordinary_kriging,
+    InterpolationMethod.RADIAL_BASIS_FUNCTION: fit_group_radial_basis_function,
+    InterpolationMethod.UNIVERSAL_KRIGING: fit_group_universal_kriging,
+}
+
+
 _MINIMUM_DATA_METHOD_LABELS: dict[InterpolationMethod, str] = {
     InterpolationMethod.RADIAL_BASIS_FUNCTION: "Radial Basis Function",
     InterpolationMethod.ORDINARY_KRIGING: "Ordinary Kriging",
@@ -211,6 +231,41 @@ def _minimum_data_problem_for_component(group: StructuralGroup, surface_points: 
         else:
             problem = uk_input_problem(points)
     return None if problem is None else f"{_MINIMUM_DATA_METHOD_LABELS[method]}: {problem}"
+
+
+def drift_faults_for_group(frame: StructuralFrame, group_idx: int) -> list:
+    """
+    Faults whose offset enters the interpolation of a group as fault drift terms.
+
+    Empty with ``FaultOffsetMode.SEPARATE_DOMAINS`` or without a fault model; otherwise the faults
+    active for the group (``group_idx >= fault_activity[fault]``). Faults that stop below the group
+    are not included: across them the group is continuous (domains merged), as in strict mode.
+    """
+    ff = frame.fault_frame
+    if frame.fault_offset_mode == FaultOffsetMode.SEPARATE_DOMAINS or ff is None or frame.fault_activity is None:
+        return []
+    return [f for f in ff.fault_elements if group_idx >= frame.fault_activity[f.name]]
+
+
+_DRIFT_METHOD_NAMES = "Universal Kriging, Ordinary Kriging or Radial Basis Function"
+
+
+def _fault_drift_problem(frame: StructuralFrame, group: StructuralGroup, n_points: int) -> Optional[str]:
+    """Why a group cannot be interpolated across its faults, or None."""
+    mode = frame.fault_offset_mode.value
+    if isinstance(frame.grid, OctreeGrid):
+        return (f"fault_offset '{mode}' (interpolation across faults) is not available on an Octree Grid yet. "
+                f"Use a Regular Grid, or fault_offset 'separate_domains'.")
+    if group.interpolation_method not in fault_drift_fit_dispatch:
+        label = _MINIMUM_DATA_METHOD_LABELS.get(group.interpolation_method,
+                                                str(getattr(group.interpolation_method, "value", group.interpolation_method)))
+        return (f"fault_offset '{mode}' interpolates across faults, which {label} cannot do yet. "
+                f"Use {_DRIFT_METHOD_NAMES} for this group, or fault_offset 'separate_domains'.")
+    if n_points > FAULT_DRIFT_MAX_POINTS:
+        return (f"fault_offset '{mode}' solves one system over all {n_points} surface points of the group, "
+                f"more than the limit of {FAULT_DRIFT_MAX_POINTS}. Thin out the points, or use fault_offset "
+                f"'separate_domains'.")
+    return None
 
 
 def validate_interpolation_inputs(
@@ -277,7 +332,15 @@ def validate_interpolation_inputs(
             continue  # domain-level checks need at least one element to filter by formation
 
         # Replicate the component-splitting logic from run_interpolation_with_fault_domains
-        if fault_frame is None or frame.fault_activity is None:
+        if drift_faults_for_group(frame, group_idx):
+            # Interpolated once across its faults: the data of all domains count together.
+            n_group_points = int(sp_in_domain["formation"].isin(group_formations).sum())
+            problem = _fault_drift_problem(frame, group, n_group_points)
+            if problem is not None:
+                violations.append(f"Group '{group.name}': {problem}")
+                continue
+            components = [set(map(int, domain_ids))]
+        elif fault_frame is None or frame.fault_activity is None:
             components = [set(map(int, domain_ids))]
         else:
             components = effective_domain_components_for_group(
@@ -405,6 +468,30 @@ def run_interpolation_with_fault_domains(
                 group_idx=group_idx,
             )
 
+        # Fault drift: one interpolation across the group's faults, evaluated per component.
+        drift_faults = drift_faults_for_group(frame, group_idx)
+        if drift_faults:
+            sp_group = sp_in_domain[sp_in_domain["formation"].isin(group_formations)].drop(columns="domain_id")
+            ori_group = (
+                ori_in_domain[ori_in_domain["formation"].isin(group_formations)].drop(columns="domain_id")
+                if ori_in_domain is not None else None
+            )
+            padded_acc, comps = _interpolate_group_with_fault_drift(
+                frame=frame,
+                group=group,
+                drift_faults=drift_faults,
+                components=components,
+                surface_points=sp_group,
+                orientations=ori_group if ori_group is not None and not ori_group.empty else None,
+                padded_grid=padded_grid,
+                padded_domain_map=padded_domain_map,
+            )
+            component_fields[group.name] = comps
+            group.extended_scalar_field = padded_acc
+            group.scalar_field = padded_acc[p:-p, p:-p, p:-p]
+            continue
+        group.fault_offsets = None
+
         # Padded scalar field accumulator for this group.
         # Each component writes its result into the corresponding voxels; at the
         # end we store the full padded array as extended_scalar_field and trim
@@ -502,6 +589,125 @@ def run_interpolation_with_fault_domains(
         group.scalar_field = padded_acc[p:-p, p:-p, p:-p]
 
     return component_fields
+
+
+def build_fault_drift_terms(frame: StructuralFrame, drift_faults: list) -> FaultDriftTerms:
+    """
+    Fault offset terms of a group from the faults of the fault model (regular grid).
+
+    Each fault's side function comes from its stored scalar field and isovalue: the extended
+    field (model grid padded by ``_SURFACE_PADDING_CELLS``) where it exists, else the regular one.
+    Nothing of the fault interpolation is re-run.
+    """
+    grid = frame.grid
+    dx, dy, dz = grid.spacing
+    x0, _, y0, _, z0, _ = grid.extent
+    p = _SURFACE_PADDING_CELLS
+    sides = []
+    for fault in drift_faults:
+        if fault.extended_scalar_field is not None:
+            field, origin = fault.extended_scalar_field, (x0 - (p - 0.5) * dx, y0 - (p - 0.5) * dy, z0 - (p - 0.5) * dz)
+        else:
+            field, origin = fault.scalar_field, (x0 + 0.5 * dx, y0 + 0.5 * dy, z0 + 0.5 * dz)
+        sides.append(FaultSideField(name=fault.name, field=np.asarray(field, dtype=np.float64),
+                                    isovalue=float(fault.scalar_value), origin=origin, spacing=(dx, dy, dz)))
+    return FaultDriftTerms(faults=sides, mode=frame.fault_offset_mode, extent=tuple(grid.extent))
+
+
+def _fault_band_points(frame: StructuralFrame, fault) -> np.ndarray:
+    """Cell centres within about one cell of a fault surface (for the throw summary).
+
+    Same band as the domain pairs of the fault model (``compute_domain_pairs_from_fault_band``).
+    """
+    sf =np.asarray(fault.scalar_field, dtype=np.float64)
+    spacing = frame.grid.spacing
+    gx, gy, gz = np.gradient(sf, *spacing, edge_order=1)
+    med = float(np.nanmedian(np.sqrt(gx * gx + gy * gy + gz * gz)))
+    tol = float(np.min(spacing)) * max(med, 1e-12)
+    band = np.abs(sf - float(fault.scalar_value)) <= tol
+    return frame.grid.grid_coordinates[band.ravel()]
+
+
+def _interpolate_group_with_fault_drift(
+        *,
+        frame: StructuralFrame,
+        group: StructuralGroup,
+        drift_faults: list,
+        components: list[set[int]],
+        surface_points: pd.DataFrame,
+        orientations: Optional[pd.DataFrame],
+        padded_grid: RegularGrid,
+        padded_domain_map: IntArray,
+) -> Tuple[FloatArray, list[ComponentScalarField]]:
+    """
+    Interpolate one group once across its active faults, with fault offset terms (fault drift).
+
+    The field is fitted to the group's points of all domains. It is then evaluated once per fault-
+    domain component (the components of strict mode, merged across inactive faults) with the side
+    of every active fault held at the component's side: the field of that block, continued smoothly
+    across its faults. Inside its own domains this equals the full field, so the group field and the
+    per-component fields have the same structure as with strict domains, and the age masks,
+    lithology block and meshes are built exactly as there.
+
+    Returns the padded group field (XYZ) and the component fields. Stores the element scalar values
+    and the estimated offsets (``group.fault_offsets``).
+    """
+    terms = build_fault_drift_terms(frame, drift_faults)
+    fitted = fault_drift_fit_dispatch[group.interpolation_method](
+        group=group,
+        extent=None,
+        group_surface_points_df=surface_points,
+        group_orientations_points_df=orientations,
+        fault_drift=terms,
+    )
+    scalar_values = {name: float(v) for name, v in fitted.scalar_values.items()}
+    for elem in group.structural_elements:
+        if elem.name not in scalar_values:
+            raise ValueError(
+                f"Interpolator did not return a scalar value for element '{elem.name}' in group '{group.name}'."
+            )
+        elem.set_scalar_value(scalar_values[elem.name])
+
+    shape = tuple(padded_grid.resolution)
+    points = padded_grid.grid_coordinates
+    full = fitted.evaluate(points)
+    coeff = fitted.fault_coefficients
+    true_cols = terms.columns(points)
+
+    # Side of each active fault per component: the side of the fault's domain mask in most of its cells.
+    domain_map = np.asarray(frame.fault_frame.domain_map)
+    masks = [np.asarray(f.get_domain_mask(), dtype=bool) for f in drift_faults]
+
+    padded_acc = np.zeros(shape, dtype=float)
+    comps: list[ComponentScalarField] = []
+    full_bbox: BBox6 = (0, shape[0] - 1, 0, shape[1] - 1, 0, shape[2] - 1)
+    for comp_ids in components:
+        comp_ids_arr = np.array(sorted(comp_ids), dtype=int)
+        in_comp = np.isin(domain_map, comp_ids_arr)
+        if not in_comp.any():
+            continue
+        fixed = [1.0 if m[in_comp].mean() >= 0.5 else 0.0 for m in masks]
+        field = full + (terms.columns(points, fixed) - true_cols) @ coeff
+        field = snap_to_isovalues(field.reshape(shape), scalar_values.values())
+        padded_acc = np.where(np.isin(padded_domain_map, comp_ids_arr), field, padded_acc)
+        comps.append(ComponentScalarField(domain_ids=tuple(int(d) for d in comp_ids_arr), bbox=full_bbox,
+                                          field=field, scalar_values=dict(scalar_values)))
+
+    # Estimated offsets, in value units and as approximate throw next to each fault.
+    band_points = {f.name: _fault_band_points(frame, f) for f in drift_faults}
+    group.fault_offsets = summarize_offsets(
+        terms, coeff, band_points,
+        footwall_field=lambda xyz: fitted.evaluate(xyz, [0.0] * len(drift_faults)),
+        spacing=frame.grid.spacing,
+    )
+    for name, entry in group.fault_offsets.items():
+        if "throw_median_m" in entry:
+            logger.info("Group '%s', fault '%s': offset %.3g (value units), throw about %.0f m (%.0f to %.0f m "
+                        "along the fault).", group.name, name, entry["offset_value"], entry["throw_median_m"],
+                        entry["throw_min_m"], entry["throw_max_m"])
+        else:
+            logger.info("Group '%s', fault '%s': offset %.3g (value units).", group.name, name, entry["offset_value"])
+    return padded_acc, comps
 
 
 # --- 2) Age masks per domain --------------------------------------------------

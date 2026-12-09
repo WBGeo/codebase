@@ -9,7 +9,7 @@ during refinement, so they use ``fit_group_*`` functions that return a
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, Protocol, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Protocol, Sequence, Tuple, Union
 
 import numpy as np
 import numpy.typing as npt
@@ -18,6 +18,12 @@ from pykrige.core import _adjust_for_anisotropy
 from pykrige.ok3d import OrdinaryKriging3D
 from pykrige.uk3d import UniversalKriging3D
 from scipy.spatial.distance import cdist
+
+if TYPE_CHECKING:
+    from core.structural_modeling_components.interpolator_functions.fault_drift import (
+        DriftSolution,
+        FaultDriftTerms,
+    )
 
 FloatArray = npt.NDArray[np.floating]
 Extent6 = Tuple[float, float, float, float, float, float]
@@ -158,8 +164,15 @@ class KrigingFittedField:
     With a moving neighbourhood (``n_closest_points``) the weights differ per
     point, so those fields are evaluated with pykrige's own loop backend.
 
+    With ``fault_drift`` the kriging system gets the fault offset terms as extra
+    drift columns (see ``fault_drift.py``); this needs all points (no moving
+    neighbourhood). ``evaluate(xyz, fixed_sides)`` can then hold every fault side
+    at a constant, which gives the field of one fault block continued across its
+    faults.
+
     Attributes:
         scalar_values: Element name -> isovalue, oldest = 1 .. youngest = n.
+        fault_drift: The fault offset terms, or None.
     """
 
     # Evaluation points per chunk, bounded so the (points x data) distance matrix stays small.
@@ -170,25 +183,51 @@ class KrigingFittedField:
             kriging: Union[OrdinaryKriging3D, UniversalKriging3D],
             scalar_values: Dict[str, float],
             n_closest_points: Union[int, None] = None,
+            fault_drift: Optional["FaultDriftTerms"] = None,
     ) -> None:
         if isinstance(kriging, UniversalKriging3D) and (kriging.specified_drift or kriging.functional_drift):
             raise NotImplementedError("Only the 'regional_linear' drift is supported for evaluation at points.")
+        if fault_drift is not None and n_closest_points is not None:
+            raise ValueError("A fault drift needs all points: n_closest_points must be None.")
         self._kriging = kriging
         self._n_closest_points = n_closest_points
         self.scalar_values = scalar_values
+        self.fault_drift = fault_drift
         self._regional_linear = isinstance(kriging, UniversalKriging3D) and kriging.regional_linear_drift
         self._data = np.column_stack((kriging.X_ADJUSTED, kriging.Y_ADJUSTED, kriging.Z_ADJUSTED))
+        self._drift_solution: Optional["DriftSolution"] = None
         self._weights = None if n_closest_points is not None else self._dual_weights()
+
+    @property
+    def fault_coefficients(self) -> Optional[FloatArray]:
+        """Fitted coefficients of the fault drift columns, or None without a fault drift."""
+        return None if self._drift_solution is None else self._drift_solution.c_fault
+
+    def _kriging_matrix(self) -> FloatArray:
+        k = self._kriging
+        n = self._data.shape[0]
+        if isinstance(k, UniversalKriging3D):
+            n_withdrifts = n + (3 if self._regional_linear else 0)
+            return k._get_kriging_matrix(n, n_withdrifts)
+        return k._get_kriging_matrix(n)
 
     def _dual_weights(self) -> FloatArray:
         """Solve ``A w = r`` once for the data, drift and unbiasedness weights."""
         k = self._kriging
         n = self._data.shape[0]
-        if isinstance(k, UniversalKriging3D):
-            n_withdrifts = n + (3 if self._regional_linear else 0)
-            a = k._get_kriging_matrix(n, n_withdrifts)
-        else:
-            a = k._get_kriging_matrix(n)
+        a = self._kriging_matrix()
+        if self.fault_drift is not None:
+            from core.structural_modeling_components.interpolator_functions.fault_drift import solve_with_fault_drift
+            data_orig = np.column_stack((k.X_ORIG, k.Y_ORIG, k.Z_ORIG))
+            self._drift_solution = solve_with_fault_drift(
+                kernel_matrix=a[:n, :n],
+                free_columns=a[:n, n:],
+                values=k.VALUES,
+                fault_columns=self.fault_drift.columns(data_orig),
+                fault_damping=self.fault_drift.damping(),
+            )
+            sol = self._drift_solution
+            return np.r_[sol.scale * sol.w, sol.c_free]
         rhs = np.zeros(a.shape[0])
         rhs[:n] = k.VALUES
         if k.pseudo_inv:
@@ -196,9 +235,16 @@ class KrigingFittedField:
             return P_INV[k.pseudo_inv_type](a) @ rhs
         return scipy.linalg.solve(a, rhs)
 
-    def evaluate(self, xyz: FloatArray) -> FloatArray:
-        """Kriging estimate at points of shape ``(M, 3)``; returns shape ``(M,)``."""
+    def evaluate(self, xyz: FloatArray, fixed_sides: Optional[Sequence[float]] = None) -> FloatArray:
+        """
+        Kriging estimate at points of shape ``(M, 3)``; returns shape ``(M,)``.
+
+        ``fixed_sides`` (fault drift only): one value per fault (0 or 1) that replaces the
+        fault's side function, e.g. to continue one fault block's field across its faults.
+        """
         points = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
+        if fixed_sides is not None and self.fault_drift is None:
+            raise ValueError("fixed_sides needs a field fitted with a fault drift.")
         k = self._kriging
         if self._weights is None:
             values, _ = k.execute(
@@ -229,5 +275,8 @@ class KrigingFittedField:
                 value += p @ w_rest[:3]
                 i = 3
             value += w_rest[i]  # unbiasedness (Lagrange) term
+            if self._drift_solution is not None:
+                cols = self.fault_drift.columns(points[start:start + chunk], fixed_sides)
+                value += cols @ self._drift_solution.c_fault
             out[start:start + chunk] = value
         return out

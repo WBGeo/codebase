@@ -1,0 +1,319 @@
+"""
+Fault offset terms ("fault drift") for interpolating a group across its faults.
+
+With strict fault domains (the default), each fault block is interpolated on its own, from its own
+data only. With a fault drift, a group is interpolated once over all fault blocks, and every fault
+that affects the group adds an offset to the scalar field on one side of the fault. The kernel part
+of the field (kriging or RBF) runs across the fault, so data on both sides inform each other, and
+a block with little or no data takes the trend of its neighbours (the approach GemPy takes for
+faults, see de la Varga et al. 2019).
+
+For every active fault ``j`` the side function ``F_j(x)`` is 1 on the positive side of the fault
+(fault scalar field above its isovalue, the side of the fault's ``domain_mask``) and 0 on the
+other. Two forms of the offset are available (:class:`FaultOffsetMode`):
+
+- ``CONSTANT``: ``b_j * F_j(x)``, one offset per fault, estimated with the data.
+- ``DAMPED_LINEAR``: ``(b_j + s_jx x' + s_jy y' + s_jz z') * F_j(x)``, an offset that may change
+  linearly along the fault (``x', y', z'`` are the coordinates scaled to -0.5..0.5 over the model
+  extent). The slopes get a Gaussian prior with standard deviation ``FAULT_OFFSET_SLOPE_PRIOR``
+  (in scalar value units, i.e. the spacing between two surfaces, as change across the model), so
+  with few data the offset stays close to constant and only data that clearly ask for it make it
+  vary.
+
+Both enter the interpolation as extra columns of the drift (polynomial) block of the kriging or RBF
+system. The damping is ``-1 / prior**2`` on the diagonal of the slope rows. Because the scale of
+an RBF kernel is arbitrary, the kernel block is first scaled to the data (maximum likelihood
+estimate of the process variance), so the prior means the same for every method.
+"""
+from __future__ import annotations
+
+import logging
+import warnings
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence, Tuple, TypeAlias
+
+import numpy as np
+import numpy.typing as npt
+import scipy.linalg
+from scipy.interpolate import RegularGridInterpolator
+
+from core.structural_modeling_components.structural_objects.structural_objects import FaultOffsetMode
+
+logger = logging.getLogger(__name__)
+
+FloatArray: TypeAlias = npt.NDArray[np.floating]
+Extent6: TypeAlias = Tuple[float, float, float, float, float, float]
+
+# Prior standard deviation of the change of a fault offset across the whole model, in scalar value
+# units (one unit = the spacing between two consecutive surfaces of the group), with the kernel
+# scaled to the data (maximum likelihood). Chosen on the synthetic models of
+# tests/tests_structural_modeling_components/test_fault_drift.py as a cautious compromise: with only
+# 2-4 hanging-wall points the throw stays close to constant (true 120 m -> about 110-185 m), with 12
+# points a throw varying from 50 to 200 m is followed clearly better than by CONSTANT (RBF 95 -> 98 %,
+# UK 93 -> 94 % of the hanging wall). Larger values (2-5) follow varying throws better but let few
+# data bend the offset unrealistically. Ordinary Kriging has no regional trend: its kernel absorbs
+# the variation and its damped offset stays almost constant.
+FAULT_OFFSET_SLOPE_PRIOR: float = 1.0
+
+# Upper limit on the number of surface points of a group for a fault drift: the drift needs one
+# dense global system over all points (no moving window).
+FAULT_DRIFT_MAX_POINTS: int = 8000
+
+
+@dataclass
+class FaultSideField:
+    """
+    One fault's side function ``F(x)``: 1 where the fault's scalar field is above its isovalue.
+
+    The field is given on the cell centres of a regular grid (normally the model grid padded by
+    a few cells) and interpolated trilinearly in between; outside the grid it is extrapolated.
+
+    Attributes:
+        name: Fault name.
+        field: Fault scalar field, XYZ, on the cell centres described by ``origin``/``spacing``.
+        isovalue: Scalar value of the fault surface.
+        origin: Centre of the first cell (x, y, z).
+        spacing: Cell size (dx, dy, dz).
+    """
+    name: str
+    field: FloatArray
+    isovalue: float
+    origin: Tuple[float, float, float]
+    spacing: Tuple[float, float, float]
+    _interp: Optional[RegularGridInterpolator] = field(default=None, init=False, repr=False)
+
+    def _interpolator(self) -> RegularGridInterpolator:
+        if self._interp is None:
+            axes = tuple(o + d * np.arange(n) for o, d, n in zip(self.origin, self.spacing, self.field.shape))
+            self._interp = RegularGridInterpolator(axes, self.field, method="linear", bounds_error=False,
+                                                   fill_value=None)
+        return self._interp
+
+    def side(self, xyz: FloatArray) -> FloatArray:
+        """1.0 on the positive side of the fault, 0.0 on the other, at points of shape (M, 3)."""
+        values = self._interpolator()(np.asarray(xyz, dtype=np.float64).reshape(-1, 3))
+        return (values > self.isovalue).astype(np.float64)
+
+
+@dataclass
+class FaultDriftTerms:
+    """
+    The fault offset terms of one group: which faults, which form of the offset, and the solver.
+
+    Attributes:
+        faults: Side functions of the faults that affect the group.
+        mode: ``CONSTANT`` or ``DAMPED_LINEAR``.
+        extent: Model extent, used to scale the coordinates of the slope terms.
+        slope_prior: Prior standard deviation of the slope terms (``DAMPED_LINEAR`` only).
+    """
+    faults: List[FaultSideField]
+    mode: FaultOffsetMode
+    extent: Extent6
+    slope_prior: float = FAULT_OFFSET_SLOPE_PRIOR
+
+    def __post_init__(self) -> None:
+        if self.mode not in (FaultOffsetMode.CONSTANT, FaultOffsetMode.DAMPED_LINEAR):
+            raise ValueError(f"A fault drift needs mode CONSTANT or DAMPED_LINEAR, got {self.mode!r}.")
+
+    @property
+    def fault_names(self) -> List[str]:
+        return [f.name for f in self.faults]
+
+    @property
+    def terms_per_fault(self) -> int:
+        return 1 if self.mode == FaultOffsetMode.CONSTANT else 4
+
+    @property
+    def n_columns(self) -> int:
+        return len(self.faults) * self.terms_per_fault
+
+    def scaled_coordinates(self, xyz: FloatArray) -> FloatArray:
+        """Coordinates scaled to -0.5..0.5 over the model extent."""
+        lo = np.array(self.extent[::2], dtype=np.float64)
+        hi = np.array(self.extent[1::2], dtype=np.float64)
+        return (np.asarray(xyz, dtype=np.float64).reshape(-1, 3) - lo) / np.maximum(hi - lo, 1e-12) - 0.5
+
+    def sides(self, xyz: FloatArray, fixed_sides: Optional[Sequence[float]] = None) -> FloatArray:
+        """``F_j`` at the points, shape (M, n_faults); ``fixed_sides`` replaces them by constants."""
+        xyz = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
+        if fixed_sides is not None:
+            return np.broadcast_to(np.asarray(fixed_sides, dtype=np.float64), (len(xyz), len(self.faults))).copy()
+        return np.column_stack([f.side(xyz) for f in self.faults]) if self.faults else np.empty((len(xyz), 0))
+
+    def columns(self, xyz: FloatArray, fixed_sides: Optional[Sequence[float]] = None) -> FloatArray:
+        """
+        The drift columns at the points, shape (M, n_columns), fault by fault:
+        ``F`` (CONSTANT) or ``F, F x', F y', F z'`` (DAMPED_LINEAR).
+        """
+        sides = self.sides(xyz, fixed_sides)
+        if self.mode == FaultOffsetMode.CONSTANT:
+            return sides
+        q = self.scaled_coordinates(xyz)
+        cols = []
+        for j in range(len(self.faults)):
+            f = sides[:, j]
+            cols.extend([f, f * q[:, 0], f * q[:, 1], f * q[:, 2]])
+        return np.column_stack(cols) if cols else np.empty((len(q), 0))
+
+    def damping(self) -> FloatArray:
+        """Diagonal of the drift block for the fault columns: 0 (free) or -1/prior**2 (slopes)."""
+        if self.mode == FaultOffsetMode.CONSTANT:
+            return np.zeros(self.n_columns)
+        d = np.zeros(self.n_columns)
+        for j in range(len(self.faults)):
+            d[4 * j + 1:4 * j + 4] = -1.0 / self.slope_prior ** 2
+        return d
+
+    def offsets(self, coefficients: FloatArray, xyz: FloatArray) -> FloatArray:
+        """Offset of each fault at the points (as if on the positive side), shape (M, n_faults)."""
+        c = np.asarray(coefficients, dtype=np.float64)
+        xyz = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
+        if self.mode == FaultOffsetMode.CONSTANT:
+            return np.broadcast_to(c, (len(xyz), len(self.faults))).copy()
+        q = self.scaled_coordinates(xyz)
+        out = np.empty((len(xyz), len(self.faults)))
+        for j in range(len(self.faults)):
+            b = c[4 * j:4 * j + 4]
+            out[:, j] = b[0] + q @ b[1:]
+        return out
+
+
+@dataclass
+class DriftSolution:
+    """Solution of a kernel system with free drift columns and fault drift columns.
+
+    The field at x is ``scale * k(x)ᵀ w + p(x)ᵀ c_free + f(x)ᵀ c_fault``.
+    """
+    w: FloatArray
+    c_free: FloatArray
+    c_fault: FloatArray
+    scale: float
+
+
+def solve_with_fault_drift(
+        kernel_matrix: FloatArray,
+        free_columns: FloatArray,
+        values: FloatArray,
+        fault_columns: FloatArray,
+        fault_damping: FloatArray,
+) -> DriftSolution:
+    """
+    Solve the saddle-point system of a kernel interpolation with extra (fault) drift columns.
+
+    ::
+
+        [ s K   P    Fc ] [w      ]   [v]
+        [ Pᵀ    0    0  ] [c_free ] = [0]
+        [ Fcᵀ   0    D  ] [c_fault]   [0]
+
+    ``K`` is the kernel (or negative variogram) matrix of the data, ``P`` the free drift columns
+    (polynomial, unbiasedness), ``Fc`` the fault columns and ``D`` their damping diagonal. ``s``
+    scales the kernel to the data: the maximum likelihood estimate of the process variance from
+    the fit without fault columns, so a prior on the fault slopes has the same meaning for every
+    kernel. Undamped fault columns (``D = 0``) are not affected by ``s``.
+
+    Parameters
+    ----------
+    kernel_matrix : (n, n)
+    free_columns : (n, p)
+    values : (n,)
+    fault_columns : (n, m)
+    fault_damping : (m,)
+    """
+    K = np.asarray(kernel_matrix, dtype=np.float64)
+    P = np.asarray(free_columns, dtype=np.float64).reshape(len(K), -1)
+    v = np.asarray(values, dtype=np.float64)
+    Fc = np.asarray(fault_columns, dtype=np.float64).reshape(len(K), -1)
+    n, p, m = len(v), P.shape[1], Fc.shape[1]
+
+    # Kernel scale: s = vᵀ w0 / (n - p) from the fit with the free columns only (wᵀ K w = vᵀ w).
+    scale = 1.0
+    if np.any(fault_damping != 0):
+        A0 = np.block([[K, P], [P.T, np.zeros((p, p))]])
+        w0 = _solve(A0, np.r_[v, np.zeros(p)])[:n]
+        energy = float(v @ w0) / max(n - p, 1)
+        if np.isfinite(energy) and energy > 1e-12:
+            scale = energy
+        else:
+            logger.debug("Fault drift: kernel scale estimate %.3g not usable, using 1.", energy)
+
+    A = np.zeros((n + p + m, n + p + m))
+    A[:n, :n] = scale * K
+    A[:n, n:n + p] = P
+    A[n:n + p, :n] = P.T
+    A[:n, n + p:] = Fc
+    A[n + p:, :n] = Fc.T
+    A[n + p:, n + p:] = np.diag(fault_damping)
+    rhs = np.zeros(n + p + m)
+    rhs[:n] = v
+    sol = _solve(A, rhs)
+    return DriftSolution(w=sol[:n], c_free=sol[n:n + p], c_fault=sol[n + p:], scale=scale)
+
+
+def _solve(A: FloatArray, rhs: FloatArray) -> FloatArray:
+    """Direct (LU) solve like SciPy's RBF and pykrige; least squares only if A is singular.
+
+    Kernel matrices of e.g. the cubic kernel span many orders of magnitude, so a least-squares
+    solve with its default cutoff would drop meaningful small singular values.
+    """
+    try:
+        with warnings.catch_warnings():
+            # same matrices as SciPy's RBF solves silently (kernel entries span many magnitudes)
+            warnings.simplefilter("ignore", scipy.linalg.LinAlgWarning)
+            sol = scipy.linalg.solve(A, rhs, check_finite=False)
+        if np.all(np.isfinite(sol)):
+            return sol
+    except (np.linalg.LinAlgError, scipy.linalg.LinAlgError):
+        pass
+    logger.debug("Fault drift: singular system, solving by least squares.")
+    return np.linalg.lstsq(A, rhs, rcond=None)[0]
+
+
+def summarize_offsets(
+        terms: FaultDriftTerms,
+        c_fault: FloatArray,
+        fault_band_points: Dict[str, FloatArray],
+        footwall_field: "callable",
+        spacing: Tuple[float, float, float],
+) -> Dict[str, Dict[str, float]]:
+    """
+    Offsets of each fault, in scalar value units and as approximate throw in metres.
+
+    The throw at a point next to the fault is ``|offset| / |∇φ|``, with ``∇φ`` the gradient of
+    the group's field on one side of the fault (``footwall_field``: the field with all fault
+    sides set to 0, smooth across the faults), taken by central differences.
+
+    Parameters
+    ----------
+    terms : the group's fault drift terms.
+    c_fault : fitted fault coefficients.
+    fault_band_points : per fault name, points next to the fault surface, shape (M, 3).
+    footwall_field : callable(xyz) -> field values with all fault sides 0.
+    spacing : grid spacing, used as the finite-difference step.
+
+    Returns
+    -------
+    dict
+        Per fault: ``offset_value`` (offset at the model centre, value units), and, if band
+        points exist, ``throw_min_m``, ``throw_median_m``, ``throw_max_m``.
+    """
+    summary: Dict[str, Dict[str, float]] = {}
+    tpf = terms.terms_per_fault
+    for j, name in enumerate(terms.fault_names):
+        entry: Dict[str, float] = {"offset_value": float(c_fault[j * tpf])}
+        pts = fault_band_points.get(name)
+        if pts is not None and len(pts):
+            offs = terms.offsets(c_fault, pts)[:, j]
+            grad = np.zeros((len(pts), 3))
+            for axis in range(3):
+                h = np.zeros(3)
+                h[axis] = spacing[axis]
+                grad[:, axis] = (footwall_field(pts + h) - footwall_field(pts - h)) / (2 * spacing[axis])
+            gnorm = np.linalg.norm(grad, axis=1)
+            ok = gnorm > 1e-12
+            if ok.any():
+                throw = np.abs(offs[ok]) / gnorm[ok]
+                entry.update(throw_min_m=float(np.min(throw)), throw_median_m=float(np.median(throw)),
+                             throw_max_m=float(np.max(throw)))
+        summary[name] = entry
+    return summary

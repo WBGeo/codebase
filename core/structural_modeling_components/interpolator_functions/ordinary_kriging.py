@@ -11,7 +11,8 @@ The function does NOT mutate the passed `group`.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Tuple, TypeAlias
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, TypeAlias
+import logging
 import warnings
 
 import numpy as np
@@ -27,6 +28,11 @@ from core.structural_modeling_components.interpolator_functions.minimum_data imp
     PHANTOM_ELEMENT_NAME,
     add_phantom_element,
 )
+
+if TYPE_CHECKING:
+    from core.structural_modeling_components.interpolator_functions.fault_drift import FaultDriftTerms
+
+logger = logging.getLogger(__name__)
 
 # -----------------------------------------------------------------------------
 # Type aliases (readability only)
@@ -130,6 +136,7 @@ def fit_group_ordinary_kriging(
     extent: Optional[Extent6] = None,  # unused here: kriging has no support mesh
     group_surface_points_df: pd.DataFrame,
     group_orientations_points_df: Optional[pd.DataFrame] = None,  # unused here
+    fault_drift: Optional["FaultDriftTerms"] = None,
 ) -> KrigingFittedField:
     """
     Fit the Ordinary Kriging scalar field of a single structural group without evaluating it.
@@ -148,6 +155,10 @@ def fit_group_ordinary_kriging(
         DataFrame of constraint points with columns ["X", "Y", "Z", "formation"].
     group_orientations_points_df
         Optional orientations DataFrame. Accepted for API consistency but not used.
+    fault_drift
+        Optional fault offset terms (interpolation across the group's faults, see
+        ``fault_drift.py``). A fault drift needs one system over all points, so the
+        moving window (``neighbors``) is not used then.
 
     Returns
     -------
@@ -157,6 +168,11 @@ def fit_group_ordinary_kriging(
     """
     ok3d, scalar_values_by_element, n_points = _fit_ok(group, group_surface_points_df, group_orientations_points_df)
     params = group.get_interpolation_params()
+    if fault_drift is not None:
+        if effective_neighbors(params.neighbors, n_points) is not None:
+            logger.info("Group '%s': Ordinary Kriging across faults uses all %d points (the moving window "
+                        "'neighbors' is not used with a fault offset).", group.name, n_points)
+        return KrigingFittedField(ok3d, scalar_values_by_element, fault_drift=fault_drift)
     n_closest_points = effective_neighbors(params.neighbors, n_points)
     return KrigingFittedField(ok3d, scalar_values_by_element, n_closest_points=n_closest_points)
 

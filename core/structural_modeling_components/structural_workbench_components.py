@@ -20,7 +20,8 @@ from core.structural_modeling_components.structural_objects.grids import grid_cl
 from core.structural_modeling_components.structural_model_export import (StructuralModelExportFormat,
                                                                          export_structural_model as _export)
 from core.structural_modeling_components.structural_model_file import FILE_EXTENSION, load_structural_model
-from core.structural_modeling_components.structural_objects.structural_objects import GeoMeshType, FaultMeshType
+from core.structural_modeling_components.structural_objects.structural_objects import GeoMeshType, FaultMeshType, \
+  FaultOffsetMode
 from core import workbench_palette as palette
 
 
@@ -34,6 +35,12 @@ FaultMeshTypeType = typing.Annotated[
   FaultMeshType,
   AnnotatedScriptType(name='FaultMeshType', identifier='FaultMeshTypeType',
                       controlled='Select|' + '|'.join(m.value for m in FaultMeshType), color=palette.PARAMETER),
+]
+# Dropdown: how faults enter the interpolation of the groups they cut (see FaultOffsetMode)
+FaultOffsetModeType = typing.Annotated[
+  FaultOffsetMode,
+  AnnotatedScriptType(name='FaultOffsetMode', identifier='FaultOffsetModeType',
+                      controlled='Select|' + '|'.join(m.value for m in FaultOffsetMode), color=palette.PARAMETER),
 ]
 
 
@@ -212,12 +219,14 @@ SmartStructuralFrameInputOptions = typing.Annotated[
 def _build_frame_with_options(elements: InputData_StructuralElements,
                               grid: typing.Union[grid_classes.RegularGrid, grid_classes.OctreeGrid],
                               fault_model: typing.Optional[FaultModelResults],
-                              options: typing.Optional[StructuralFrameInputOptions]):
-  """Build the structural frame and apply the interpolation methods, parameters and fault activity."""
+                              options: typing.Optional[StructuralFrameInputOptions],
+                              fault_offset: typing.Union[FaultOffsetMode, str] = FaultOffsetMode.SEPARATE_DOMAINS):
+  """Build the structural frame and apply the interpolation methods, parameters, fault activity and fault offset."""
   frame = general.build_structural_frame(input_data_elements=elements,
                                          grid=grid,
                                          fault_model_results=fault_model
                                          )
+  frame.fault_offset_mode = FaultOffsetMode(fault_offset)
 
   if options and options.root and options.root.frame:
     for frame_name, frame_options in options.root.frame.items():
@@ -238,13 +247,16 @@ def _build_frame_with_options(elements: InputData_StructuralElements,
 def check_interpolation_inputs(elements: InputData_StructuralElements,
                                grid: typing.Union[grid_classes.RegularGrid, grid_classes.OctreeGrid],
                                fault_model: typing.Optional[FaultModelResults] = None,
-                               options: SmartStructuralFrameInputOptions = None) -> None:
+                               options: SmartStructuralFrameInputOptions = None,
+                               fault_offset: FaultOffsetModeType = FaultOffsetMode.SEPARATE_DOMAINS.value) -> None:
   """
   Pre-check: every group has enough input data for its interpolation method in
   every fault domain (e.g. at least 4 surface points for RBF with the kernel
-  thin_plate_spline). Lists all problems at once, naming group and domain.
+  thin_plate_spline). Lists all problems at once, naming group and domain. With a
+  fault_offset other than 'separate_domains' a group cut by faults is checked as
+  one block, and its method must be able to interpolate across faults.
   """
-  frame = _build_frame_with_options(elements, grid, fault_model, options)
+  frame = _build_frame_with_options(elements, grid, fault_model, options, fault_offset)
   general.validate_interpolation_inputs(frame=frame, fault_frame=frame.fault_frame)
 
 # Register this function as a component
@@ -265,6 +277,7 @@ def structural_modeling(
     grid: typing.Union[grid_classes.RegularGrid, grid_classes.OctreeGrid],
     fault_model: typing.Optional[FaultModelResults] = None,
     options: SmartStructuralFrameInputOptions = None,
+    fault_offset: FaultOffsetModeType = FaultOffsetMode.SEPARATE_DOMAINS.value,
 ) -> StructuralModelResults:
   """
   Computes a 3D structural geological model from input data and a grid.
@@ -285,6 +298,14 @@ def structural_modeling(
       Must have cross_cutting=False (raises ValueError otherwise) -- a
       cross-cutting fault model has no domain map to interpolate against.
   :param options: Optional smart options for interpolation method and parameter selection.
+  :param fault_offset: How faults enter the interpolation of the groups they cut (only used with a
+      fault model). 'separate_domains' (default): every fault block is interpolated on its own,
+      from its own data. 'constant_offset': each group is interpolated once across its faults,
+      with one offset per fault estimated from the data, so a block with few data takes the
+      trend of its neighbours. 'damped_linear_offset': like 'constant_offset', but the offset
+      may change gradually along the fault where the data clearly ask for it. The two offset
+      options work with Universal Kriging, Ordinary Kriging and Radial Basis Function on a
+      Regular Grid. The estimated offsets are reported in the log and stored per group.
   :return: StructuralModelResults containing scalar fields, lithology block, and surface meshes.
 
   Raises:
@@ -299,7 +320,7 @@ def structural_modeling(
 
   # The interpolation input check (check_interpolation_inputs) runs again inside
   # compute_structural_model, before any interpolation.
-  frame = _build_frame_with_options(elements, grid, fault_model, options)
+  frame = _build_frame_with_options(elements, grid, fault_model, options, fault_offset)
 
   structural_model_result = general.compute_structural_model(
     frame,

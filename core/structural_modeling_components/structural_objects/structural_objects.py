@@ -177,6 +177,23 @@ class FaultMeshType(StrEnum):
     EXTENDED_MASKED = "extended_masked"
 
 
+class FaultOffsetMode(StrEnum):
+    """How a fault that affects a group enters the group's interpolation.
+
+    - ``SEPARATE_DOMAINS``: every fault block is interpolated on its own, from its own data only
+      (strict, the default).
+    - ``CONSTANT``: one interpolation across the fault blocks, with one offset per fault estimated
+      from the data ("fault drift").
+    - ``DAMPED_LINEAR``: like ``CONSTANT``, but the offset may change linearly along the fault where
+      the data clearly ask for it.
+
+    See ``interpolator_functions/fault_drift.py``.
+    """
+    SEPARATE_DOMAINS = "separate_domains"
+    CONSTANT = "constant_offset"
+    DAMPED_LINEAR = "damped_linear_offset"
+
+
 class StructuralElement(BaseModel):
     """
     A structural element within a structural group.
@@ -269,6 +286,10 @@ class StructuralGroup(BaseModel):
     interpolation_params: Optional[InterpolationParameterSet] = Field(default=None)
     mask: Optional[NpNDArrayBool] = Field(default=None)
     context: Optional[InterpolationContext] = Field(default=None)
+    # Fault offsets estimated for this group when it is interpolated across its faults (fault drift):
+    # per fault name, 'offset_value' (scalar value units, at the model centre) and the approximate
+    # throw next to the fault, 'throw_min_m' / 'throw_median_m' / 'throw_max_m'. None otherwise.
+    fault_offsets: Optional[dict[str, dict[str, float]]] = Field(default=None)
 
     @model_validator(mode="before")
     @classmethod
@@ -464,6 +485,8 @@ class StructuralFrame(_PerCellResults, BaseModel):
     lith_block: Optional[NpNDArrayInt32] = Field(default=None)
     fault_frame: Optional["FaultFrame"] = Field(default=None)
     fault_activity: Optional[dict[str, int]] = Field(default=None)
+    # How active faults enter the interpolation of a group (see FaultOffsetMode).
+    fault_offset_mode: FaultOffsetMode = Field(default=FaultOffsetMode.SEPARATE_DOMAINS)
 
     def set_fault_frame(self, fault_frame: Optional["FaultFrame"]) -> None:
         """
