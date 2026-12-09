@@ -24,6 +24,9 @@ Both enter the interpolation as extra columns of the drift (polynomial) block of
 system. The damping is ``-1 / prior**2`` on the diagonal of the slope rows. Because the scale of
 an RBF kernel is arbitrary, the kernel block is first scaled to the data (maximum likelihood
 estimate of the process variance), so the prior means the same for every method.
+
+LoopStructural's FDI solves a sparse least-squares system on a grid of nodes instead; there the
+fault terms are extra columns of that system (:func:`solve_discrete_with_fault_drift`).
 """
 from __future__ import annotations
 
@@ -35,6 +38,8 @@ from typing import Callable, Dict, List, Optional, Protocol, Sequence, Tuple, Ty
 import numpy as np
 import numpy.typing as npt
 import scipy.linalg
+import scipy.sparse
+import scipy.sparse.linalg
 from scipy.interpolate import RegularGridInterpolator
 from scipy.spatial import cKDTree
 
@@ -322,6 +327,107 @@ def _solve(A: FloatArray, rhs: FloatArray) -> FloatArray:
         pass
     logger.debug("Fault drift: singular system, solving by least squares.")
     return np.linalg.lstsq(A, rhs, rcond=None)[0]
+
+
+@dataclass
+class DiscreteDriftSolution:
+    """Solution of a discrete (LoopStructural) least-squares system with fault drift columns.
+
+    The field at x is the discrete field of the node values ``u`` plus ``f(x)ᵀ c_fault``.
+    """
+    u: FloatArray
+    c_fault: FloatArray
+    noise_variance: float
+
+
+def solve_discrete_with_fault_drift(
+        A,
+        b: FloatArray,
+        nodes: FloatArray,
+        terms: FaultDriftTerms,
+        rtol: float = 1e-8,
+        maxiter: int = 20000,
+) -> DiscreteDriftSolution:
+    """
+    Solve the least-squares system of a discrete interpolator (LoopStructural FDI) with fault columns.
+
+    ``A`` (rows: data and smoothness constraints, columns: the support nodes) and ``b`` are the
+    system as LoopStructural assembles it, without column scaling. Each row is a linear functional
+    of the field: a value or gradient at a data point, or a second derivative for the smoothness.
+    The fault column of a row is that functional applied to the fault term, with the fault sides
+    held at the location of the row: ``A_r · (s_j(row) · [1, x', y', z'](nodes))``. This needs no
+    knowledge of how the rows are ordered or weighted:
+
+    - value rows get ``s_j`` (times the slope coordinates), as the field's value would,
+    - gradient rows get 0 for the constant offset and the gradient of the slope terms,
+    - smoothness rows get 0 (a second derivative of a linear function is 0), so the offset is not
+      smoothed away and the field of each block stays smooth across the fault.
+
+    The location of a row is the centroid of its nodes weighted by ``|A_r|`` (exact for value rows:
+    the interpolation weights reproduce linear functions).
+
+    The slope terms (``DAMPED_LINEAR``) get the penalty ``σ² / prior²``, with ``σ²`` the misfit per
+    data row of the fit without fault columns: the least-squares counterpart of the kriging
+    damping (Gaussian prior on the slopes, noise variance estimated from the data).
+
+    Solved by conjugate gradients on the normal equations with a Jacobi preconditioner.
+    """
+    A = scipy.sparse.csr_matrix(A)
+    b = np.asarray(b, dtype=np.float64)
+    nodes = np.asarray(nodes, dtype=np.float64).reshape(-1, 3)
+    if A.shape[1] != len(nodes):
+        raise ValueError(f"System has {A.shape[1]} columns but the support {len(nodes)} nodes.")
+
+    # where each row acts: |A_r|-weighted centroid of its nodes
+    abs_a = abs(A)
+    weight = np.asarray(abs_a.sum(axis=1)).ravel()
+    centroids = (abs_a @ nodes) / np.maximum(weight, 1e-300)[:, None]
+    sides = terms.sides(centroids)                                         # (rows, faults)
+    on_constant = A @ np.ones(len(nodes))
+    on_linear = A @ terms.scaled_coordinates(nodes)                        # (rows, 3)
+    cols = []
+    for j in range(len(terms.faults)):
+        s = sides[:, j]
+        cols.append(s * on_constant)
+        if terms.mode == FaultOffsetMode.DAMPED_LINEAR:
+            cols.extend([s * on_linear[:, 0], s * on_linear[:, 1], s * on_linear[:, 2]])
+    Fc = np.column_stack(cols) if cols else np.empty((A.shape[0], 0))
+    m = Fc.shape[1]
+
+    AtA = (A.T @ A).tocsr()
+    Atb = A.T @ b
+
+    def cg(N, rhs, x0=None):
+        diag = N.diagonal().copy()
+        diag[diag == 0] = 1.0
+        x, info = scipy.sparse.linalg.cg(N, rhs, x0=x0, rtol=rtol, maxiter=maxiter,
+                                         M=scipy.sparse.diags(1.0 / diag))
+        if info != 0:
+            logger.warning("Fault drift (FDI): conjugate gradients did not converge (info %d).", info)
+        return x
+
+    damping = -terms.damping()                                             # 1/prior² on slopes, else 0
+    noise_variance = 1.0
+    u0 = None
+    if np.any(damping != 0):
+        u0 = cg(AtA, Atb)
+        # data rows: those that see a constant or a linear function (smoothness rows do not,
+        # neither do LoopStructural's tiny ridge rows)
+        sees = np.abs(on_constant) + np.abs(on_linear).sum(axis=1)
+        n_data = int(np.count_nonzero(sees > 1e-6 * max(float(sees.max()), 1e-300)))
+        misfit = float(np.sum((A @ u0 - b) ** 2)) / max(n_data, 1)
+        if np.isfinite(misfit) and misfit > 1e-12:
+            noise_variance = misfit
+    if m == 0:
+        return DiscreteDriftSolution(u=u0 if u0 is not None else cg(AtA, Atb), c_fault=np.zeros(0),
+                                     noise_variance=noise_variance)
+
+    AtF = scipy.sparse.csr_matrix(A.T @ Fc)
+    FtF = scipy.sparse.csr_matrix(Fc.T @ Fc + np.diag(noise_variance * damping))
+    N = scipy.sparse.bmat([[AtA, AtF], [AtF.T, FtF]]).tocsr()
+    x0 = None if u0 is None else np.r_[u0, np.zeros(m)]
+    x = cg(N, np.r_[Atb, Fc.T @ b], x0)
+    return DiscreteDriftSolution(u=x[:-m], c_fault=x[-m:], noise_variance=noise_variance)
 
 
 def summarize_offsets(

@@ -414,6 +414,108 @@ def test_uck_damped_offset_follows_a_varying_throw(grid):
     assert t["throw_max_m"] - t["throw_min_m"] > 60.0
 
 
+# --- Finite Differences (LoopStructural FDI) ----------------------------------------------------
+
+FDI = InterpolationMethod.FINITE_DIFFERENCES
+
+
+def test_fdi_with_an_empty_fault_drift_equals_loopstructural():
+    """No fault columns: our solve of LoopStructural's system gives LoopStructural's own field."""
+    from core.structural_modeling_components.interpolator_functions.finite_difference import (
+        fit_group_finite_differences,
+    )
+    elements, _ = make_inputs({"s1": 8, "s2": 8, "s3": 8}, normals=True)
+    group = SimpleNamespace(name="Old", structural_elements=[SimpleNamespace(name=n) for n in ("s3", "s2", "s1")],
+                            get_interpolation_params=lambda: SimpleNamespace(nelements=5000, regularisation=0.1,
+                                                                            orientation_weight=1.0))
+    kwargs = dict(group=group, extent=EXTENT, group_surface_points_df=elements.surface_points,
+                  group_orientations_points_df=elements.orientations)
+    plain = fit_group_finite_differences(**kwargs)
+    empty = FaultDriftTerms(faults=[], mode=FaultOffsetMode.DAMPED_LINEAR, extent=EXTENT)
+    ours = fit_group_finite_differences(**kwargs, fault_drift=empty)
+    pts = RegularGrid(extent=EXTENT, resolution=(10, 8, 6)).grid_coordinates
+    np.testing.assert_allclose(ours.evaluate(pts), plain.evaluate(pts), atol=2e-3)   # values 1..3
+    np.testing.assert_array_equal(ours.fault_coefficients, np.zeros(0))
+
+
+@pytest.mark.parametrize("mode", DRIFT_MODES, ids=lambda m: m.value)
+def test_fdi_models_a_data_poor_hanging_wall(grid, mode):
+    """Two hanging-wall points, as for the other methods: strict domains refuse it."""
+    elements, faults = make_inputs({"s2": 2}, normals=True)
+    frame = run(grid, elements, faults, FDI, mode)
+    assert accuracy(frame, grid, side="FW") >= 0.95
+    assert accuracy(frame, grid, side="HW") >= 0.88
+    assert frame["Old"].fault_offsets["F1"]["throw_median_m"] == pytest.approx(120.0, rel=0.4)
+
+
+def test_fdi_offsets_match_the_data_with_rich_data(grid):
+    """24 hanging-wall points: the offset is the true 120 m (0.8 surface spacings) and the
+    model is better than strict domains with the same data."""
+    elements, faults = make_inputs({"s1": 8, "s2": 8, "s3": 8}, normals=True, hw_normals=True, seed=1)
+    drift = run(grid, elements, faults, FDI, FaultOffsetMode.CONSTANT)
+    strict = run(grid, elements, faults, FDI, FaultOffsetMode.SEPARATE_DOMAINS)
+    assert drift["Old"].fault_offsets["F1"]["offset_value"] == pytest.approx(0.8, abs=0.1)
+    assert accuracy(drift, grid, side="HW") >= 0.97
+    assert accuracy(drift, grid) >= accuracy(strict, grid)
+
+
+def test_fdi_damped_offset_follows_a_varying_throw(grid):
+    elements, faults = make_inputs({"s2": 6, "s3": 6}, throw=varying_throw, seed=4, normals=True)
+    const = run(grid, elements, faults, FDI, FaultOffsetMode.CONSTANT)
+    damped = run(grid, elements, faults, FDI, FaultOffsetMode.DAMPED_LINEAR)
+    assert accuracy(damped, grid, varying_throw, side="HW") >= 0.95
+    assert accuracy(damped, grid, varying_throw, side="HW") > accuracy(const, grid, varying_throw, side="HW")
+    t = damped["Old"].fault_offsets["F1"]
+    assert t["throw_max_m"] - t["throw_min_m"] > 40.0                       # true: 150 m change
+
+
+def test_fdi_fault_offset_on_an_octree_grid(octree):
+    elements, faults = make_inputs({"s2": 2}, normals=True)
+    frame = run(octree, elements, faults, FDI, FaultOffsetMode.CONSTANT, extract_meshes=True)
+    centers = frame.cells.centers(octree)
+    volume = 8.0 ** (octree.max_level - frame.cells.level.astype(float))
+    hw = hanging_wall(centers)
+    right = frame.lith_block == expected_units_at(centers)
+    regular_grid = RegularGrid(extent=EXTENT, resolution=octree.finest_resolution)
+    regular = run(regular_grid, elements, faults, FDI, FaultOffsetMode.CONSTANT)
+    assert np.average(right[~hw], weights=volume[~hw]) >= 0.95
+    assert np.average(right[hw], weights=volume[hw]) >= accuracy(regular, regular_grid, side="HW") - 0.02
+    assert frame["Old"].fault_offsets["F1"]["offset_value"] == pytest.approx(
+        regular["Old"].fault_offsets["F1"]["offset_value"], abs=0.1)
+
+
+def test_fdi_fault_offset_in_real_world_coordinates(grid):
+    """LoopStructural keeps its support in shifted and scaled coordinates: the fault terms must be
+    placed in model coordinates (the test model starts at 0, where both agree). Same model, moved to
+    UTM-like coordinates: same offset."""
+    elements, faults = make_inputs({"s2": 2}, normals=True)
+    shift = np.array([400_000.0, 5_600_000.0, 0.0])
+
+    def moved(df):
+        out = df.copy()
+        out[["X", "Y", "Z"]] += shift
+        return out
+
+    elements_m = InputData_StructuralElements(name="moved", mapping_object=elements.mapping_object,
+                                              surface_points=moved(elements.surface_points),
+                                              orientations=moved(elements.orientations))
+    faults_m = InputData_FaultElements(name="moved", fault_names=["F1"],
+                                       fault_surface_points=moved(faults.fault_surface_points),
+                                       fault_orientations=moved(faults.fault_orientations))
+    extent_m = tuple(v + shift[i // 2] for i, v in enumerate(EXTENT))
+    grid_m = RegularGrid(extent=extent_m, resolution=RES)
+    frame = general.build_structural_frame(input_data_elements=elements_m, grid=grid_m,
+                                           fault_model_results=gf.compute_fault_domains(
+                                               gf.build_fault_frame(faults_m, grid_m)))
+    frame["Old"].set_interpolation_method(FDI)
+    frame.fault_offset_mode = FaultOffsetMode.CONSTANT
+    frame = general.compute_structural_model(frame, extract_meshes=False).structural_frame
+    reference = run(grid, elements, faults, FDI, FaultOffsetMode.CONSTANT)
+    assert frame["Old"].fault_offsets["F1"]["offset_value"] == pytest.approx(
+        reference["Old"].fault_offsets["F1"]["offset_value"], abs=0.02)
+    assert np.mean(frame.lith_block == reference.lith_block) >= 0.99
+
+
 def test_meshes_are_extracted_with_a_drift(grid):
     elements, faults = make_inputs({"s2": 3})
     frame = run(grid, elements, faults, InterpolationMethod.RADIAL_BASIS_FUNCTION, FaultOffsetMode.DAMPED_LINEAR,
@@ -424,8 +526,7 @@ def test_meshes_are_extracted_with_a_drift(grid):
             assert len(faces) > 0, (elem.name, mesh_type)
 
 
-@pytest.mark.parametrize("method", [InterpolationMethod.FINITE_DIFFERENCES, InterpolationMethod.PIECEWISE_LINEAR],
-                         ids=lambda m: m.name)
+@pytest.mark.parametrize("method", [InterpolationMethod.PIECEWISE_LINEAR], ids=lambda m: m.name)
 def test_methods_without_drift_support_are_refused(grid, method):
     elements, faults = make_inputs({"s1": 8, "s2": 8, "s3": 8})
     frame = general.build_structural_frame(input_data_elements=elements, grid=grid,

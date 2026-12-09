@@ -134,19 +134,42 @@ class LoopStructuralFittedField:
     """
     A foliation of a fitted LoopStructural ``GeologicalModel`` (FDI, PLI), evaluable anywhere.
 
+    With ``fault_drift`` (FDI only) the feature holds the smooth part of the field and the fault
+    offset terms are added on evaluation (see ``fault_drift.solve_discrete_with_fault_drift``).
+
     Attributes:
         scalar_values: Element name -> isovalue, oldest = 1 .. youngest = n.
+        fault_drift: The fault offset terms, or None.
     """
 
-    def __init__(self, model: Any, feature_name: str, scale: bool, scalar_values: Dict[str, float]) -> None:
+    def __init__(self, model: Any, feature_name: str, scale: bool, scalar_values: Dict[str, float],
+                 fault_drift: Optional["FaultDriftTerms"] = None,
+                 fault_coefficients: Optional[FloatArray] = None) -> None:
         self._model = model
         self._feature_name = feature_name
         self._scale = scale
         self.scalar_values = scalar_values
+        self.fault_drift = fault_drift
+        self._fault_coefficients = None if fault_coefficients is None else np.asarray(fault_coefficients, dtype=np.float64)
 
-    def evaluate(self, xyz: FloatArray) -> FloatArray:
-        """Feature values at points of shape ``(M, 3)``; returns shape ``(M,)``."""
-        return evaluate_loopstructural_feature(self._model, self._feature_name, xyz, self._scale)
+    @property
+    def fault_coefficients(self) -> Optional[FloatArray]:
+        """Fitted coefficients of the fault drift columns, or None without a fault drift."""
+        return self._fault_coefficients
+
+    def evaluate(self, xyz: FloatArray, fixed_sides: Optional[Sequence[float]] = None) -> FloatArray:
+        """
+        Feature values at points of shape ``(M, 3)``; returns shape ``(M,)``.
+
+        ``fixed_sides`` (fault drift only): one value per fault (0 or 1) that replaces the
+        fault's side function, e.g. to continue one fault block's field across its faults.
+        """
+        if fixed_sides is not None and self.fault_drift is None:
+            raise ValueError("fixed_sides needs a field fitted with a fault drift.")
+        values = evaluate_loopstructural_feature(self._model, self._feature_name, xyz, self._scale)
+        if self.fault_drift is not None and self.fault_drift.n_columns:
+            values = values + self.fault_drift.columns(xyz, fixed_sides) @ self._fault_coefficients
+        return values
 
 
 class KrigingFittedField:

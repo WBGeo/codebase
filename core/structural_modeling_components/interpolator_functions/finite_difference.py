@@ -36,18 +36,23 @@ Expected attributes on params
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Tuple, TypeAlias
+import logging
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
 from LoopStructural import GeologicalModel
+from LoopStructural.interpolators import DiscreteInterpolator
 
 from core.structural_modeling_components.interpolator_functions.fitted_field import (
     Extent6,
     LoopStructuralFittedField,
     evaluate_loopstructural_feature,
 )
+
+if TYPE_CHECKING:
+    from core.structural_modeling_components.interpolator_functions.fault_drift import FaultDriftTerms
 
 # -----------------------------------------------------------------------------
 # Type aliases (readability only)
@@ -120,6 +125,7 @@ def fit_group_finite_differences(
     extent: Extent6,
     group_surface_points_df: pd.DataFrame,
     group_orientations_points_df: pd.DataFrame,
+    fault_drift: Optional["FaultDriftTerms"] = None,
 ) -> LoopStructuralFittedField:
     """
     Fit the FDI scalar field of a single structural group without evaluating it.
@@ -128,6 +134,12 @@ def fit_group_finite_differences(
     LoopStructural builds its support mesh over ``extent``, so the field depends on it:
     with the extent of a regular grid, evaluating the result at its ``grid_coordinates``
     gives that function's scalar field.
+
+    With ``fault_drift`` the group is fitted across its faults: the fault offset columns are
+    added to LoopStructural's least-squares system through its custom-solver hook and solved
+    together with the node values (``fault_drift.solve_discrete_with_fault_drift``).
+    LoopStructural's column scaling is switched off for that solve: the fault columns are
+    built from the unscaled rows, and the solver preconditions the system itself.
 
     Parameters
     ----------
@@ -147,7 +159,38 @@ def fit_group_finite_differences(
     """
     model, scalar_values_by_element = _fit_fdi_model(
         group, extent, group_surface_points_df, group_orientations_points_df)
-    return LoopStructuralFittedField(model, group.name, True, scalar_values_by_element)
+    if fault_drift is None:
+        return LoopStructuralFittedField(model, group.name, True, scalar_values_by_element)
+
+    from core.structural_modeling_components.interpolator_functions.fault_drift import (
+        solve_discrete_with_fault_drift,
+    )
+    builder = model[group.name].builder
+    interpolator = builder.interpolator
+    interpolator.apply_scaling_matrix = False
+    solution = {}
+
+    def solver(A, b):
+        # The support is (re)built before the solve, so its nodes are read here. They are in
+        # LoopStructural's internal coordinates (shifted and scaled); the fault terms need model ones.
+        nodes = model.bounding_box.reproject(np.asarray(interpolator.support.nodes, dtype=np.float64))
+        result = solve_discrete_with_fault_drift(A, b, nodes, fault_drift)
+        solution["c"] = result.c_fault
+        return result.u
+
+    builder.build_arguments["solver"] = solver
+    # LoopStructural warns "Using custom solver" on every such solve; here that is intended.
+    ls_logger = logging.getLogger(DiscreteInterpolator.__module__)
+    level = ls_logger.level
+    ls_logger.setLevel(logging.ERROR)
+    try:
+        builder.up_to_date()                  # runs the solve now, so the coefficients exist
+    finally:
+        ls_logger.setLevel(level)
+    if "c" not in solution:
+        raise RuntimeError(f"FDI with fault offsets: LoopStructural did not solve group '{group.name}'.")
+    return LoopStructuralFittedField(model, group.name, True, scalar_values_by_element,
+                                     fault_drift=fault_drift, fault_coefficients=solution["c"])
 
 
 def _fit_fdi_model(
