@@ -16,8 +16,9 @@ Notes
 
 from __future__ import annotations
 
+import contextlib
 import uuid
-from typing import Any, Dict, List, Optional, Sequence, Tuple, TypeAlias
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence, Tuple, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
@@ -26,6 +27,9 @@ import gempy as gp
 
 from core.structural_modeling_components.interpolator_functions.fitted_field import Extent6
 from core.structural_modeling_components.structural_modeling_utility.surface_mesh_gradients import normalize_vectors
+
+if TYPE_CHECKING:
+    from core.structural_modeling_components.interpolator_functions.fault_drift import FaultDriftTerms
 
 # -----------------------------------------------------------------------------
 # Type aliases (readability only)
@@ -159,12 +163,148 @@ class GemPyFittedField:
         return rescaled
 
 
+class GemPyDriftFittedField(GemPyFittedField):
+    """
+    A single-series GemPy field fitted across faults, with fault offset terms (fault drift).
+
+    GemPy's own co-kriging system (kernel and universal drift, exactly as GemPy builds it) is
+    extended by the fault columns and solved here; GemPy evaluates the kernel part with these
+    weights, and the fault terms are added before rescaling. Every evaluation runs with the
+    extended solve in place, so it does not depend on GemPy's weight cache.
+
+    The slope prior of a damped offset is given in units of the spacing between two surfaces;
+    GemPy's raw field has its own units, so the prior is scaled by the raw spacing of the surfaces
+    in a fit without fault terms.
+
+    Attributes:
+        scalar_values: Element name -> isovalue (1..n).
+        fault_drift: The fault offset terms (in GemPy's raw units).
+        fault_terms_additive: False: the field is rescaled after adding the fault terms.
+    """
+
+    fault_terms_additive = False
+
+    def __init__(self, geo_model: Any, element_names: List[str], fault_drift: "FaultDriftTerms",
+                 surface_points_df: pd.DataFrame, raw_surface_spacing: float = 1.0) -> None:
+        import dataclasses
+        self._geo_model = geo_model
+        self.fault_drift = dataclasses.replace(fault_drift, slope_prior=fault_drift.slope_prior * raw_surface_spacing)
+        self._solution = None
+        points = surface_points_df[["X", "Y", "Z"]].to_numpy(dtype=np.float64)
+        raw = self._raw(points, None)                               # solves the extended system
+        formations = surface_points_df["formation"].to_numpy()
+        raw_values = {name: float(np.mean(raw[formations == name])) for name in element_names}
+        super().__init__(geo_model, raw_values, rescale=True)
+
+    @property
+    def fault_coefficients(self) -> FloatArray:
+        return self._solution.c_fault
+
+    def _raw(self, points: FloatArray, fixed_sides: Optional[Sequence[float]]) -> FloatArray:
+        with self._extended_solve():
+            raw = _gempy_scalar_field_at(self._geo_model, points)
+        return raw + self.fault_drift.columns(points, fixed_sides) @ self._solution.c_fault
+
+    def evaluate(self, xyz: FloatArray, fixed_sides: Optional[Sequence[float]] = None) -> FloatArray:
+        """Field values at points of shape ``(M, 3)``, rescaled; ``fixed_sides`` as in ``FaultDriftTerms``."""
+        points = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
+        rescaled, _ = rescale_scalar_field_safe(self._raw(points, fixed_sides), self._raw_scalar_values)
+        return rescaled
+
+    @contextlib.contextmanager
+    def _extended_solve(self) -> Iterator[None]:
+        """Replace GemPy's weight solve by the solve with fault columns while GemPy computes."""
+        import gempy_engine.API.interp_single._interp_scalar_field as isf
+        original = isf._solve_interpolation
+
+        def solve(interp_input, kernel_options):
+            if self._solution is None:
+                self._solution = _solve_gempy_system_with_fault_drift(
+                    self._geo_model, interp_input, kernel_options, self.fault_drift)
+            sol = self._solution
+            return np.r_[sol.scale * sol.w, sol.c_free]
+
+        isf._solve_interpolation = solve
+        try:
+            yield
+        finally:
+            isf._solve_interpolation = original
+
+
+def _solve_gempy_system_with_fault_drift(geo_model: Any, interp_input: Any, kernel_options: Any,
+                                         fault_drift: "FaultDriftTerms"):
+    """
+    GemPy's co-kriging matrix and right-hand side, extended by the fault columns and solved.
+
+    GemPy's system has the gradient rows (x, y, z blocks of the orientations), the surface point
+    rows (each point against its surface's reference point) and the universal drift. The fault
+    columns get the same functionals as GemPy's rows (see below), so the field with the fault terms
+    added honours the surface points and orientations (checked in
+    tests/tests_structural_modeling_components/test_fault_drift.py).
+    """
+    from gempy_engine.modules.kernel_constructor import kernel_constructor_interface as kc
+    from gempy_engine.modules.kernel_constructor._kernels_assembler import create_cov_kernel
+    from gempy_engine.modules.kernel_constructor._vectors_preparation import cov_vectors_preparation
+    from core.structural_modeling_components.interpolator_functions.fault_drift import solve_with_fault_drift
+
+    kernel_data = cov_vectors_preparation(interp_input, kernel_options)
+    A = np.asarray(create_cov_kernel(kernel_data, kernel_options), dtype=np.float64)
+    b = np.asarray(kc.yield_b_vector(interp_input.ori_internal, A.shape[0]), dtype=np.float64).reshape(-1)
+    transform = geo_model.input_transform
+    scale = np.asarray(transform.scale, dtype=np.float64)
+
+    n_ori = int(interp_input.ori_internal.n_orientations)
+    n_rest = int(interp_input.sp_internal.n_points)
+    n_kernel = 3 * n_ori + n_rest
+    dips = transform.apply_inverse(np.asarray(interp_input.ori_internal.dip_positions_tiled)[:n_ori])
+    ref = transform.apply_inverse(np.asarray(interp_input.sp_internal.ref_surface_points))
+    rest = transform.apply_inverse(np.asarray(interp_input.sp_internal.rest_surface_points))
+
+    m = fault_drift.n_columns
+    fault_rows = np.zeros((n_kernel, m))
+    # GemPy's rows apply these functionals to the field: gradient rows (1 / gi_res) * d/dx_transformed,
+    # surface point rows value(ref) - value(rest). (Its universal drift, evaluated as gi_res * x, gives
+    # exactly its drift columns 1 and gi_res * (ref - rest).) The fault columns get the same functionals.
+    gi_res = float(getattr(kernel_options, "gi_res", 2.0))
+    for axis in range(3):
+        derivative = _fault_column_derivative(fault_drift, dips, axis) / scale[axis]   # d col / d x_transformed
+        fault_rows[axis * n_ori:(axis + 1) * n_ori] = derivative / gi_res
+    fault_rows[3 * n_ori:] = fault_drift.columns(ref) - fault_drift.columns(rest)
+
+    return solve_with_fault_drift(
+        kernel_matrix=A[:n_kernel, :n_kernel],
+        free_columns=A[:n_kernel, n_kernel:],
+        values=b[:n_kernel],
+        fault_columns=fault_rows,
+        fault_damping=fault_drift.damping(),
+    )
+
+
+def _fault_column_derivative(fault_drift: "FaultDriftTerms", points: FloatArray, axis: int) -> FloatArray:
+    """
+    Derivative of the fault columns along one axis at points, the side of each fault held constant:
+    0 for the constant terms, ``F / span_axis`` for the slope term along that axis.
+    """
+    from core.structural_modeling_components.structural_objects.structural_objects import FaultOffsetMode
+    sides = fault_drift.sides(points)
+    n = sides.shape[0]
+    if fault_drift.mode == FaultOffsetMode.CONSTANT:
+        return np.zeros((n, fault_drift.n_columns))
+    span = (np.asarray(fault_drift.extent[1::2], dtype=np.float64)
+            - np.asarray(fault_drift.extent[0::2], dtype=np.float64))
+    out = np.zeros((n, fault_drift.n_columns))
+    for j in range(sides.shape[1]):
+        out[:, 4 * j + 1 + axis] = sides[:, j] / max(span[axis], 1e-12)
+    return out
+
+
 def fit_group_universal_cokriging(
     *,
     group: Any,  # expected: StructuralGroup-like (group.name, group.structural_elements with .name)
     extent: Extent6,
     group_surface_points_df: pd.DataFrame,
     group_orientations_points_df: pd.DataFrame,
+    fault_drift: Optional["FaultDriftTerms"] = None,
 ) -> GemPyFittedField:
     """
     Fit the GemPy (Universal Co-Kriging) scalar field of a single structural group without evaluating it.
@@ -188,10 +328,24 @@ def fit_group_universal_cokriging(
     Returns
     -------
     GemPyFittedField
-        The fitted field and the rescaled element scalar values (1..n).
+        The fitted field and the rescaled element scalar values (1..n). With ``fault_drift``
+        (interpolation across faults) a :class:`GemPyDriftFittedField`.
     """
+    names = [e.name for e in group.structural_elements]
+    if fault_drift is not None:
+        spacing = 1.0
+        if len(names) > 1:
+            # units of GemPy's raw field: spacing of the surfaces in a fit without fault terms
+            plain = _fit_gempy_series(group.name, names, extent, group_surface_points_df,
+                                      group_orientations_points_df, rescale=True)
+            raw = np.sort(np.asarray(list(plain._raw_scalar_values.values()), dtype=np.float64))
+            spacing = float(np.median(np.diff(raw))) if np.all(np.diff(raw) > 0) else 1.0
+        geo_model = _build_gempy_model(group.name, names, extent, (2, 2, 2),
+                                       group_surface_points_df, group_orientations_points_df)
+        geo_model.interpolation_options.cache_model_name = f"wbgeo_fit_{uuid.uuid4().hex}"
+        return GemPyDriftFittedField(geo_model, names, fault_drift, group_surface_points_df, spacing)
     return _fit_gempy_series(
-        group.name, [e.name for e in group.structural_elements], extent,
+        group.name, names, extent,
         group_surface_points_df, group_orientations_points_df, rescale=True,
     )
 

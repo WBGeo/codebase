@@ -80,6 +80,7 @@ from core.structural_modeling_components.interpolator_functions.radial_basis_fun
     rbf_input_problem,
 )
 from core.structural_modeling_components.interpolator_functions.universal_cokriging import (
+    fit_group_universal_cokriging,
     interpolate_group_universal_cokriging,
     uck_input_problem,
 )
@@ -198,6 +199,7 @@ fault_drift_fit_dispatch: dict[InterpolationMethod, Callable[..., Any]] = {
     InterpolationMethod.GEOINR: fit_group_geo_inr,
     InterpolationMethod.ORDINARY_KRIGING: fit_group_ordinary_kriging,
     InterpolationMethod.RADIAL_BASIS_FUNCTION: fit_group_radial_basis_function,
+    InterpolationMethod.UNIVERSAL_COKRIGING: fit_group_universal_cokriging,
     InterpolationMethod.UNIVERSAL_KRIGING: fit_group_universal_kriging,
 }
 
@@ -237,7 +239,7 @@ def _minimum_data_problem_for_component(group: StructuralGroup, surface_points: 
     return None if problem is None else f"{_MINIMUM_DATA_METHOD_LABELS[method]}: {problem}"
 
 
-_DRIFT_METHOD_NAMES = "Universal Kriging, Ordinary Kriging, Radial Basis Function or GeoINR"
+_DRIFT_METHOD_NAMES = "Universal Kriging, Universal Co-Kriging, Ordinary Kriging, Radial Basis Function or GeoINR"
 
 
 def _fault_drift_problem(frame: StructuralFrame, group: StructuralGroup, n_points: int) -> Optional[str]:
@@ -657,9 +659,12 @@ def _interpolate_group_with_fault_drift(
 
     shape = tuple(padded_grid.resolution)
     points = padded_grid.grid_coordinates
-    full = fitted.evaluate(points)
+    n_faults = len(drift_faults)
+    # Where the fault terms simply add to the field (kriging, RBF, GeoINR), evaluate it once with all
+    # sides 0 and add each component's terms; otherwise (UCK, rescaled after adding) evaluate per component.
+    additive = getattr(fitted, "fault_terms_additive", True)
+    base = fitted.evaluate(points, [0.0] * n_faults) if additive else None
     coeff = fitted.fault_coefficients
-    true_cols = terms.columns(points)
 
     # Side of each active fault per component: the side of the fault's domain mask in most of its cells.
     domain_map = np.asarray(frame.fault_frame.domain_map)
@@ -674,7 +679,7 @@ def _interpolate_group_with_fault_drift(
         if not in_comp.any():
             continue
         fixed = [1.0 if m[in_comp].mean() >= 0.5 else 0.0 for m in masks]
-        field = full + (terms.columns(points, fixed) - true_cols) @ coeff
+        field = base + terms.columns(points, fixed) @ coeff if additive else fitted.evaluate(points, fixed)
         field = snap_to_isovalues(field.reshape(shape), scalar_values.values())
         padded_acc = np.where(np.isin(padded_domain_map, comp_ids_arr), field, padded_acc)
         comps.append(ComponentScalarField(domain_ids=tuple(int(d) for d in comp_ids_arr), bbox=full_bbox,
@@ -683,8 +688,8 @@ def _interpolate_group_with_fault_drift(
     # Estimated offsets, in value units and as approximate throw next to each fault.
     band_points = {f.name: _fault_band_points(frame, f) for f in drift_faults}
     group.fault_offsets = summarize_offsets(
-        terms, coeff, band_points,
-        footwall_field=lambda xyz: fitted.evaluate(xyz, [0.0] * len(drift_faults)),
+        terms, band_points,
+        field=lambda xyz, sides: fitted.evaluate(xyz, sides),
         spacing=frame.grid.spacing,
     )
     log_fault_offsets(group)

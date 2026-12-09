@@ -392,8 +392,8 @@ def _fit_group_with_fault_drift(
         except (ValueError, KeyError, AttributeError):
             pass
     group.fault_offsets = summarize_offsets(
-        terms, fitted.fault_coefficients, band_points,
-        footwall_field=lambda xyz: fitted.evaluate(xyz, [0.0] * len(drift_faults)),
+        terms, band_points,
+        field=lambda xyz, sides: fitted.evaluate(xyz, sides),
         spacing=tuple(frame.grid.finest_spacing),
     )
     log_fault_offsets(group)

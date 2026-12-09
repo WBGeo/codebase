@@ -59,9 +59,20 @@ def surface_z(name, x, y, hanging, throw=constant_throw):
     return np.where(hanging, z - throw(y), z)
 
 
+def true_normals(x: np.ndarray) -> np.ndarray:
+    """Unit normals of the folded surfaces at x (the throw does not change them)."""
+    g = np.c_[-(30.0 / 250.0) * np.cos(np.asarray(x, dtype=float) / 250.0), np.full(len(x), -0.06), np.ones(len(x))]
+    return g / np.linalg.norm(g, axis=1, keepdims=True)
+
+
 def make_inputs(hw_plan: dict, throw=constant_throw, seed: int = 0, fw_per_surface: int = 10,
-                young_group: bool = False):
-    """Structural and fault input data. ``hw_plan``: surface -> number of hanging-wall points."""
+                young_group: bool = False, normals: bool = False, hw_normals: bool = False):
+    """Structural and fault input data. ``hw_plan``: surface -> number of hanging-wall points.
+
+    Orientations: by default two per formation with one fixed tilt (methods that ignore
+    orientations); ``normals`` puts the true surface normals at three footwall points per
+    formation (for UCK), ``hw_normals`` also at two hanging-wall points per formation.
+    """
     rng = np.random.default_rng(seed)
     rows = []
 
@@ -88,7 +99,15 @@ def make_inputs(hw_plan: dict, throw=constant_throw, seed: int = 0, fw_per_surfa
         # the old group only below the unconformity
         rows = [r for r in rows if r["formation"].startswith("u") or r["Z"] < 500.0 + 0.03 * (r["X"] - 500.0)]
     sp = pd.DataFrame(rows)
-    ori = sp.groupby("formation").head(2)[["X", "Y", "Z", "formation"]].assign(G_x=0.0, G_y=-0.06, G_z=1.0)
+    if normals:
+        hw = hanging_wall(sp[["X", "Y", "Z"]].to_numpy())
+        pick = sp[~hw].groupby("formation").head(3)
+        if hw_normals:
+            pick = pd.concat([pick, sp[hw].groupby("formation").head(2)])
+        g = true_normals(pick["X"].to_numpy())
+        ori = pick[["X", "Y", "Z", "formation"]].assign(G_x=g[:, 0], G_y=g[:, 1], G_z=g[:, 2])
+    else:
+        ori = sp.groupby("formation").head(2)[["X", "Y", "Z", "formation"]].assign(G_x=0.0, G_y=-0.06, G_z=1.0)
     elements = InputData_StructuralElements(name="drift_test", mapping_object=mapping, surface_points=sp,
                                             orientations=ori)
 
@@ -318,6 +337,83 @@ def test_geoinr_damped_offset_follows_a_varying_throw(grid):
     assert t["throw_max_m"] - t["throw_min_m"] > 60.0                  # true: 50 -> 200 m
 
 
+# --- Universal Co-Kriging (GemPy's system with fault columns) ---------------------------------------
+
+def _uck_fit(grid, elements, faults, mode):
+    from core.structural_modeling_components.interpolator_functions.universal_cokriging import (
+        fit_group_universal_cokriging)
+    frame = general.build_structural_frame(input_data_elements=elements, grid=grid,
+                                           fault_model_results=fault_model(grid, faults))
+    frame.fault_offset_mode = mode
+    terms = (general.build_fault_drift_terms(frame, list(frame.fault_frame.fault_elements))
+             if mode != FaultOffsetMode.SEPARATE_DOMAINS else None)
+    return fit_group_universal_cokriging(group=frame["Old"], extent=EXTENT,
+                                         group_surface_points_df=elements.surface_points,
+                                         group_orientations_points_df=elements.orientations, fault_drift=terms)
+
+
+def test_uck_with_an_empty_fault_drift_equals_gempy(grid):
+    from core.structural_modeling_components.interpolator_functions.universal_cokriging import (
+        fit_group_universal_cokriging)
+    elements, faults = make_inputs({"s1": 8, "s2": 8, "s3": 8}, normals=True, hw_normals=True)
+    group = general.build_structural_frame(input_data_elements=elements, grid=grid)["Old"]
+    args = dict(group=group, extent=EXTENT, group_surface_points_df=elements.surface_points,
+                group_orientations_points_df=elements.orientations)
+    plain = fit_group_universal_cokriging(**args)
+    empty = fit_group_universal_cokriging(**args, fault_drift=FaultDriftTerms(
+        faults=[], mode=FaultOffsetMode.DAMPED_LINEAR, extent=EXTENT))
+    q = np.random.default_rng(0).uniform(EXTENT[::2], EXTENT[1::2], (300, 3))
+    np.testing.assert_allclose(empty.evaluate(q), plain.evaluate(q), atol=1e-9)
+    assert empty.scalar_values == plain.scalar_values
+
+
+@pytest.mark.parametrize("mode", DRIFT_MODES, ids=lambda m: m.value)
+def test_uck_with_a_fault_drift_honours_points_and_orientations(grid, mode):
+    """The fault columns use GemPy's own row conventions: the field with the fault terms is exact."""
+    elements, faults = make_inputs({"s1": 8, "s2": 8, "s3": 8}, normals=True, hw_normals=True)
+    fitted = _uck_fit(grid, elements, faults, mode)
+    sp = elements.surface_points
+    values = fitted.evaluate(sp[["X", "Y", "Z"]].to_numpy())
+    for name in BASES:
+        np.testing.assert_allclose(values[sp["formation"].to_numpy() == name], fitted.scalar_values[name], atol=1e-6)
+    ori = elements.orientations
+    points = ori[["X", "Y", "Z"]].to_numpy()
+    grad = np.column_stack([(fitted.evaluate(points + e) - fitted.evaluate(points - e)) / 2.0 for e in np.eye(3)])
+    direction = grad / np.linalg.norm(grad, axis=1, keepdims=True)
+    np.testing.assert_allclose(direction, ori[["G_x", "G_y", "G_z"]].to_numpy(), atol=1e-3)
+
+
+@pytest.mark.parametrize("mode", DRIFT_MODES, ids=lambda m: m.value)
+def test_uck_models_a_data_poor_hanging_wall(grid, mode):
+    """Two hanging-wall points and no hanging-wall orientations: strict UCK refuses this model."""
+    elements, faults = make_inputs({"s2": 2}, normals=True)
+    with pytest.raises(ValueError, match="orientation"):
+        run(grid, elements, faults, InterpolationMethod.UNIVERSAL_COKRIGING, FaultOffsetMode.SEPARATE_DOMAINS)
+    frame = run(grid, elements, faults, InterpolationMethod.UNIVERSAL_COKRIGING, mode)
+    assert accuracy(frame, grid, side="FW") >= 0.98
+    assert accuracy(frame, grid, side="HW") >= 0.95
+    throw = frame["Old"].fault_offsets["F1"]
+    assert throw["throw_median_m"] == pytest.approx(120.0, rel=0.15)
+    assert throw["throw_max_m"] - throw["throw_min_m"] < 30.0
+
+
+def test_uck_offsets_beat_strict_domains_with_rich_data(grid):
+    elements, faults = make_inputs({"s1": 8, "s2": 8, "s3": 8}, normals=True, hw_normals=True)
+    strict = run(grid, elements, faults, InterpolationMethod.UNIVERSAL_COKRIGING, FaultOffsetMode.SEPARATE_DOMAINS)
+    const = run(grid, elements, faults, InterpolationMethod.UNIVERSAL_COKRIGING, FaultOffsetMode.CONSTANT)
+    assert accuracy(const, grid) >= accuracy(strict, grid)
+    assert const["Old"].fault_offsets["F1"]["offset_value"] == pytest.approx(0.8, abs=0.05)   # 120 m / 150 m
+
+
+def test_uck_damped_offset_follows_a_varying_throw(grid):
+    elements, faults = make_inputs({"s2": 6, "s3": 6}, throw=varying_throw, seed=4, normals=True)
+    const = run(grid, elements, faults, InterpolationMethod.UNIVERSAL_COKRIGING, FaultOffsetMode.CONSTANT)
+    damped = run(grid, elements, faults, InterpolationMethod.UNIVERSAL_COKRIGING, FaultOffsetMode.DAMPED_LINEAR)
+    assert accuracy(damped, grid, varying_throw, side="HW") > accuracy(const, grid, varying_throw, side="HW") + 0.02
+    t = damped["Old"].fault_offsets["F1"]
+    assert t["throw_max_m"] - t["throw_min_m"] > 60.0
+
+
 def test_meshes_are_extracted_with_a_drift(grid):
     elements, faults = make_inputs({"s2": 3})
     frame = run(grid, elements, faults, InterpolationMethod.RADIAL_BASIS_FUNCTION, FaultOffsetMode.DAMPED_LINEAR,
@@ -328,8 +424,7 @@ def test_meshes_are_extracted_with_a_drift(grid):
             assert len(faces) > 0, (elem.name, mesh_type)
 
 
-@pytest.mark.parametrize("method", [InterpolationMethod.FINITE_DIFFERENCES, InterpolationMethod.UNIVERSAL_COKRIGING,
-                                    InterpolationMethod.PIECEWISE_LINEAR],
+@pytest.mark.parametrize("method", [InterpolationMethod.FINITE_DIFFERENCES, InterpolationMethod.PIECEWISE_LINEAR],
                          ids=lambda m: m.name)
 def test_methods_without_drift_support_are_refused(grid, method):
     elements, faults = make_inputs({"s1": 8, "s2": 8, "s3": 8})

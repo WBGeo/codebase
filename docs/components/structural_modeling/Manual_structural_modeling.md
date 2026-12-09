@@ -131,8 +131,8 @@ The `fault_offset` option decides how faults enter the interpolation of the grou
 
 The two offset options:
 
-- work with **Universal Kriging, Ordinary Kriging, Radial Basis Function and GeoINR**, on the Regular Grid and the Octree Grid. Groups cut by an active fault must use one of these methods; other methods are refused by the pre-check. Groups not cut by a fault are not affected and can use any method.
-- solve one system over all surface points of the group (kriging and RBF: no moving window, `neighbors` is ignored), limited to 8000 points per group. GeoINR trains the offsets together with its network.
+- work with **Universal Kriging, Universal Co-Kriging, Ordinary Kriging, Radial Basis Function and GeoINR**, on the Regular Grid and the Octree Grid. Groups cut by an active fault must use one of these methods; FDI and PLI are refused by the pre-check. Groups not cut by a fault are not affected and can use any method.
+- solve one system over all surface points of the group (kriging and RBF: no moving window, `neighbors` is ignored), limited to 8000 points per group. Universal Co-Kriging uses GemPy's own system with the offset terms added, so a fault block needs neither orientations nor every formation of its own. GeoINR trains the offsets together with its network.
 - check the minimum data per group instead of per fault block, and also model fault blocks of a group that contain no data of it.
 - report the estimated offset of every fault and group in the log, as a scalar field jump and as an approximate throw in metres next to the fault (minimum, median and maximum along the fault). The values are stored in `frame["GroupName"].fault_offsets`.
 

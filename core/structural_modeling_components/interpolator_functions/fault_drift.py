@@ -326,24 +326,23 @@ def _solve(A: FloatArray, rhs: FloatArray) -> FloatArray:
 
 def summarize_offsets(
         terms: FaultDriftTerms,
-        c_fault: FloatArray,
         fault_band_points: Dict[str, FloatArray],
-        footwall_field: Callable[[FloatArray], FloatArray],
+        field: Callable[[FloatArray, Sequence[float]], FloatArray],
         spacing: Tuple[float, float, float],
 ) -> Dict[str, Dict[str, float]]:
     """
     Offsets of each fault, in scalar value units and as approximate throw in metres.
 
-    The throw at a point next to the fault is ``|offset| / |∇φ|``, with ``∇φ`` the gradient of
-    the group's field on one side of the fault (``footwall_field``: the field with all fault
-    sides set to 0, smooth across the faults), taken by central differences.
+    The offset of fault ``j`` at a point is the jump of the fitted field across it:
+    ``field(x, sides with j = 1) - field(x, all sides 0)``, in the units of the stored field (for
+    every method, including a rescaled one). The throw is ``|offset| / |∇φ|``, with ``∇φ`` the
+    gradient of the field with all sides 0 (smooth across the faults), by central differences.
 
     Parameters
     ----------
     terms : the group's fault drift terms.
-    c_fault : fitted fault coefficients.
     fault_band_points : per fault name, points next to the fault surface, shape (M, 3).
-    footwall_field : callable(xyz) -> field values with all fault sides 0.
+    field : callable(xyz, fixed_sides) -> fitted field values with the fault sides held fixed.
     spacing : grid spacing, used as the finite-difference step.
 
     Returns
@@ -352,18 +351,24 @@ def summarize_offsets(
         Per fault: ``offset_value`` (offset at the model centre, value units), and, if band
         points exist, ``throw_min_m``, ``throw_median_m``, ``throw_max_m``.
     """
+    n = len(terms.faults)
+    zero = [0.0] * n
+    centre = np.array([[(terms.extent[0] + terms.extent[1]) / 2, (terms.extent[2] + terms.extent[3]) / 2,
+                        (terms.extent[4] + terms.extent[5]) / 2]])
     summary: Dict[str, Dict[str, float]] = {}
-    tpf = terms.terms_per_fault
     for j, name in enumerate(terms.fault_names):
-        entry: Dict[str, float] = {"offset_value": float(c_fault[j * tpf])}
+        on = [1.0 if k == j else 0.0 for k in range(n)]
+        offset = lambda xyz: field(xyz, on) - field(xyz, zero)  # noqa: E731
+        entry: Dict[str, float] = {"offset_value": float(offset(centre)[0])}
         pts = fault_band_points.get(name)
         if pts is not None and len(pts):
-            offs = terms.offsets(c_fault, pts)[:, j]
+            pts = np.asarray(pts, dtype=np.float64).reshape(-1, 3)
+            offs = offset(pts)
             grad = np.zeros((len(pts), 3))
             for axis in range(3):
                 h = np.zeros(3)
                 h[axis] = spacing[axis]
-                grad[:, axis] = (footwall_field(pts + h) - footwall_field(pts - h)) / (2 * spacing[axis])
+                grad[:, axis] = (field(pts + h, zero) - field(pts - h, zero)) / (2 * spacing[axis])
             gnorm = np.linalg.norm(grad, axis=1)
             ok = gnorm > 1e-12
             if ok.any():
