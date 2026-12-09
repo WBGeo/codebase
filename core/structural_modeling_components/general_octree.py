@@ -55,6 +55,13 @@ from core.object_components import StructuralModelResults
 from core.structural_modeling_components.interpolator_functions.finite_difference import (
     fit_group_finite_differences,
 )
+from core.structural_modeling_components.interpolator_functions.fault_drift import (
+    CellFaultSide,
+    FaultDriftTerms,
+    drift_faults_for_group,
+    log_fault_offsets,
+    summarize_offsets,
+)
 from core.structural_modeling_components.interpolator_functions.fitted_field import (
     Extent6,
     FittedField,
@@ -266,6 +273,18 @@ def _fit_groups(frame: StructuralFrame) -> GroupFields:
         formations = [e.name for e in group.structural_elements]
         by_domain: Dict[int, Optional[FittedField]] = {}
         scalar_values: Dict[str, float] = {}
+        drift_faults = drift_faults_for_group(frame, group_idx)
+        if drift_faults:
+            in_group = frame.surface_points["formation"].isin(formations).to_numpy()
+            ori = (frame.orientations[frame.orientations["formation"].isin(formations).to_numpy()]
+                   if frame.orientations is not None else None)
+            by_domain = _fit_group_with_fault_drift(
+                frame, group, drift_faults, components, frame.surface_points[in_group],
+                ori if ori is not None and not ori.empty else None, scalar_values,
+            )
+            components = []  # done
+        else:
+            group.fault_offsets = None
         for comp_ids in components:
             in_comp = sorted(comp_ids)
             sp = frame.surface_points[
@@ -298,6 +317,87 @@ def _fit_groups(frame: StructuralFrame) -> GroupFields:
                 elem.set_scalar_value(scalar_values[elem.name])
         fields.append(by_domain)
     return fields
+
+
+class _FixedSidesField:
+    """A field fitted across faults, evaluated as one fault block: every active fault's side held fixed."""
+
+    def __init__(self, field, fixed_sides: List[float]) -> None:
+        self._field = field
+        self._fixed = list(fixed_sides)
+        self.scalar_values = field.scalar_values
+
+    def evaluate(self, xyz: FloatArray) -> FloatArray:
+        return self._field.evaluate(xyz, self._fixed)
+
+
+def build_fault_drift_terms_octree(frame: StructuralFrame, drift_faults: list) -> FaultDriftTerms:
+    """
+    Fault offset terms of a group on an Octree Grid: each fault's side from its field stored per
+    cell of the fault model, interpolated linearly between the cell centres.
+    """
+    ff = frame.fault_frame
+    centers = ff.cells.centers(ff.grid)
+    sides = [CellFaultSide(name=f.name, values=np.asarray(f.scalar_field, dtype=np.float64),
+                           isovalue=float(f.scalar_value), centers=centers)
+             for f in drift_faults]
+    return FaultDriftTerms(faults=sides, mode=frame.fault_offset_mode, extent=tuple(frame.grid.extent))
+
+
+def _fit_group_with_fault_drift(
+        frame: StructuralFrame,
+        group: StructuralGroup,
+        drift_faults: list,
+        components: List[Set[int]],
+        surface_points,
+        orientations,
+        scalar_values: Dict[str, float],
+) -> Dict[int, Optional[FittedField]]:
+    """
+    Fit a group once across its active faults (fault drift) and give every fault-domain component
+    the fitted field with the component's side of each active fault held fixed.
+
+    The octree counterpart of ``general._interpolate_group_with_fault_drift``: the components and
+    everything after the fit are the same as with strict domains. Stores the estimated offsets in
+    ``group.fault_offsets``.
+    """
+    from core.structural_modeling_components.general import fault_drift_fit_dispatch
+    terms = build_fault_drift_terms_octree(frame, drift_faults)
+    fitted = fault_drift_fit_dispatch[group.interpolation_method](
+        group=group,
+        extent=fit_extent(frame.grid),
+        group_surface_points_df=surface_points,
+        group_orientations_points_df=orientations,
+        fault_drift=terms,
+    )
+    _collect_scalar_values(group, fitted, scalar_values)
+
+    ff = frame.fault_frame
+    domain_map = np.asarray(ff.domain_map, dtype=np.int64)
+    masks = [np.asarray(f.get_domain_mask(), dtype=bool) for f in drift_faults]
+    by_domain: Dict[int, Optional[FittedField]] = {}
+    for comp_ids in components:
+        in_comp = np.isin(domain_map, sorted(comp_ids))
+        fixed = [1.0 if m[in_comp].mean() >= 0.5 else 0.0 for m in masks] if in_comp.any() else [0.0] * len(masks)
+        field = _LatticeCachedField(_FixedSidesField(fitted, fixed), frame.grid)
+        for d in comp_ids:
+            by_domain[int(d)] = field
+
+    # Offsets: the throw is measured at the vertices of each fault's surface.
+    band_points = {}
+    for f in drift_faults:
+        try:
+            verts, _ = f.get_mesh(FaultMeshType.UNMASKED)
+            band_points[f.name] = np.asarray(verts, dtype=np.float64)
+        except (ValueError, KeyError, AttributeError):
+            pass
+    group.fault_offsets = summarize_offsets(
+        terms, fitted.fault_coefficients, band_points,
+        footwall_field=lambda xyz: fitted.evaluate(xyz, [0.0] * len(drift_faults)),
+        spacing=tuple(frame.grid.finest_spacing),
+    )
+    log_fault_offsets(group)
+    return by_domain
 
 
 class _LatticeCachedField:

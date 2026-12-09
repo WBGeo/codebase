@@ -101,8 +101,11 @@ from core.structural_modeling_components.interpolator_functions.fault_drift impo
     FAULT_DRIFT_MAX_POINTS,
     FaultDriftTerms,
     FaultSideField,
+    drift_faults_for_group,
+    log_fault_offsets,
     summarize_offsets,
 )
+from core.structural_modeling_components.interpolator_functions.geoinr import fit_group_geo_inr
 from core.structural_modeling_components.interpolator_functions.ordinary_kriging import fit_group_ordinary_kriging
 from core.structural_modeling_components.interpolator_functions.radial_basis_function import (
     fit_group_radial_basis_function,
@@ -192,6 +195,7 @@ interpolate_dispatch: dict[InterpolationMethod, Callable[..., Any]] = {
 
 # Methods that can interpolate a group across its faults with fault offset terms (fault drift).
 fault_drift_fit_dispatch: dict[InterpolationMethod, Callable[..., Any]] = {
+    InterpolationMethod.GEOINR: fit_group_geo_inr,
     InterpolationMethod.ORDINARY_KRIGING: fit_group_ordinary_kriging,
     InterpolationMethod.RADIAL_BASIS_FUNCTION: fit_group_radial_basis_function,
     InterpolationMethod.UNIVERSAL_KRIGING: fit_group_universal_kriging,
@@ -233,29 +237,12 @@ def _minimum_data_problem_for_component(group: StructuralGroup, surface_points: 
     return None if problem is None else f"{_MINIMUM_DATA_METHOD_LABELS[method]}: {problem}"
 
 
-def drift_faults_for_group(frame: StructuralFrame, group_idx: int) -> list:
-    """
-    Faults whose offset enters the interpolation of a group as fault drift terms.
-
-    Empty with ``FaultOffsetMode.SEPARATE_DOMAINS`` or without a fault model; otherwise the faults
-    active for the group (``group_idx >= fault_activity[fault]``). Faults that stop below the group
-    are not included: across them the group is continuous (domains merged), as in strict mode.
-    """
-    ff = frame.fault_frame
-    if frame.fault_offset_mode == FaultOffsetMode.SEPARATE_DOMAINS or ff is None or frame.fault_activity is None:
-        return []
-    return [f for f in ff.fault_elements if group_idx >= frame.fault_activity[f.name]]
-
-
-_DRIFT_METHOD_NAMES = "Universal Kriging, Ordinary Kriging or Radial Basis Function"
+_DRIFT_METHOD_NAMES = "Universal Kriging, Ordinary Kriging, Radial Basis Function or GeoINR"
 
 
 def _fault_drift_problem(frame: StructuralFrame, group: StructuralGroup, n_points: int) -> Optional[str]:
     """Why a group cannot be interpolated across its faults, or None."""
     mode = frame.fault_offset_mode.value
-    if isinstance(frame.grid, OctreeGrid):
-        return (f"fault_offset '{mode}' (interpolation across faults) is not available on an Octree Grid yet. "
-                f"Use a Regular Grid, or fault_offset 'separate_domains'.")
     if group.interpolation_method not in fault_drift_fit_dispatch:
         label = _MINIMUM_DATA_METHOD_LABELS.get(group.interpolation_method,
                                                 str(getattr(group.interpolation_method, "value", group.interpolation_method)))
@@ -655,7 +642,7 @@ def _interpolate_group_with_fault_drift(
     terms = build_fault_drift_terms(frame, drift_faults)
     fitted = fault_drift_fit_dispatch[group.interpolation_method](
         group=group,
-        extent=None,
+        extent=tuple(frame.grid.extent),
         group_surface_points_df=surface_points,
         group_orientations_points_df=orientations,
         fault_drift=terms,
@@ -700,13 +687,7 @@ def _interpolate_group_with_fault_drift(
         footwall_field=lambda xyz: fitted.evaluate(xyz, [0.0] * len(drift_faults)),
         spacing=frame.grid.spacing,
     )
-    for name, entry in group.fault_offsets.items():
-        if "throw_median_m" in entry:
-            logger.info("Group '%s', fault '%s': offset %.3g (value units), throw about %.0f m (%.0f to %.0f m "
-                        "along the fault).", group.name, name, entry["offset_value"], entry["throw_median_m"],
-                        entry["throw_min_m"], entry["throw_max_m"])
-        else:
-            logger.info("Group '%s', fault '%s': offset %.3g (value units).", group.name, name, entry["offset_value"])
+    log_fault_offsets(group)
     return padded_acc, comps
 
 

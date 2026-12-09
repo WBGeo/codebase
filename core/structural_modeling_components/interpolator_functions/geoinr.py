@@ -38,7 +38,7 @@ import os
 import warnings
 import time
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, Optional, Tuple, TypeAlias
+from typing import TYPE_CHECKING, Any, Dict, Iterator, Optional, Sequence, Tuple, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
@@ -46,6 +46,11 @@ import pandas as pd
 import torch
 import torch.autograd as autograd
 import torch.nn as nn
+
+from core.structural_modeling_components.structural_objects.structural_objects import FaultOffsetMode
+
+if TYPE_CHECKING:
+    from core.structural_modeling_components.interpolator_functions.fault_drift import FaultDriftTerms
 
 
 
@@ -62,6 +67,11 @@ ScalarFieldAndValues: TypeAlias = Tuple[np.ndarray, Dict[str, float]]
 
 # Number of domain points for the eikonal regularization (see `loss_eikonal`).
 _N_EIKONAL_SAMPLES: int = 2000
+
+# Weight of the L2 penalty on the slope terms of a damped fault offset (FaultOffsetMode.DAMPED_LINEAR),
+# relative to the interface loss: a slope of one prior standard deviation costs as much as this mean
+# interface misfit (in label units). See tests/tests_structural_modeling_components/test_fault_drift.py.
+GEOINR_SLOPE_PENALTY: float = 0.01
 
 
 def _usable_cpu_count() -> int:
@@ -223,17 +233,78 @@ class GeoINRFittedField:
         network: "ConcatMLP",
         extent: Tuple[float, float, float, float, float, float],
         scalar_values: Dict[str, float],
+        fault_drift: Optional["FaultDriftTerms"] = None,
+        fault_coefficients: Optional[FloatArray] = None,
     ) -> None:
         self._network = network
         self._extent = extent
         self.scalar_values = scalar_values
+        self.fault_drift = fault_drift
+        self._fault_coefficients = None if fault_coefficients is None else np.asarray(fault_coefficients, dtype=np.float64)
 
-    def evaluate(self, xyz: FloatArray) -> FloatArray:
-        """Field values at points of shape ``(M, 3)``; returns shape ``(M,)``."""
+    @property
+    def fault_coefficients(self) -> FloatArray:
+        """Fitted coefficients of the fault drift columns (empty without a fault drift)."""
+        return np.zeros(0) if self._fault_coefficients is None else self._fault_coefficients
+
+    def evaluate(self, xyz: FloatArray, fixed_sides: Optional[Sequence[float]] = None) -> FloatArray:
+        """Field values at points of shape ``(M, 3)``; returns shape ``(M,)``.
+
+        With a fault drift, ``fixed_sides`` holds the side of every fault constant (see
+        ``FaultDriftTerms.columns``); otherwise each point takes its own side.
+        """
         points = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
         with _limit_torch_threads():
             predictions = predict_stratigraphic_mlp(self._network, normalize(points, self._extent))
-        return predictions.astype(np.float64)
+        values = predictions.astype(np.float64)
+        if self.fault_drift is not None and self.fault_drift.n_columns:
+            values = values + self.fault_drift.columns(points, fixed_sides) @ self.fault_coefficients
+        return values
+
+
+class _TorchFaultDrift:
+    """
+    Fault offset terms for training a GeoINR network: ``Σ c_k col_k(x)`` added to the network output.
+
+    The sides of the faults are fixed per training point (they do not change during training); the
+    slope terms of DAMPED_LINEAR depend on the coordinates, so their gradient enters the orientation
+    loss. The slopes get an L2 penalty, the counterpart of the Gaussian prior of the kernel methods.
+    """
+
+    def __init__(self, terms: "FaultDriftTerms", points: np.ndarray, extent, label_spacing: float,
+                 device) -> None:
+        self.terms = terms
+        self.sides = torch.tensor(terms.sides(points), dtype=torch.float32, device=device)
+        lo = np.array(terms.extent[0::2], dtype=np.float64)
+        hi = np.array(terms.extent[1::2], dtype=np.float64)
+        centre = np.array([(extent[0] + extent[1]) / 2, (extent[2] + extent[3]) / 2, (extent[4] + extent[5]) / 2])
+        range_max = max(extent[1] - extent[0], extent[3] - extent[2], extent[5] - extent[4])
+        # scaled coordinate x' = a * x_normalized + b (normalize: x_n = (x - centre) / range_max * 2)
+        span = np.maximum(hi - lo, 1e-12)
+        self._a = torch.tensor(range_max / 2 / span, dtype=torch.float32, device=device)
+        self._b = torch.tensor((centre - lo) / span - 0.5, dtype=torch.float32, device=device)
+        self.coefficients = torch.zeros(terms.n_columns, dtype=torch.float32, device=device, requires_grad=True)
+        damping = terms.damping()
+        # prior in label units: one surface spacing = label_spacing
+        self._penalised = torch.tensor(damping != 0, device=device)
+        prior = terms.slope_prior * label_spacing
+        self._penalty_weight = GEOINR_SLOPE_PENALTY / prior ** 2
+
+    def columns(self, normalized_x: torch.Tensor) -> torch.Tensor:
+        if self.terms.mode == FaultOffsetMode.CONSTANT:
+            return self.sides
+        q = normalized_x * self._a + self._b
+        cols = []
+        for j in range(self.sides.shape[1]):
+            f = self.sides[:, j]
+            cols.extend([f, f * q[:, 0], f * q[:, 1], f * q[:, 2]])
+        return torch.stack(cols, dim=1)
+
+    def output(self, normalized_x: torch.Tensor) -> torch.Tensor:
+        return self.columns(normalized_x) @ self.coefficients
+
+    def penalty(self) -> torch.Tensor:
+        return self._penalty_weight * torch.sum(self.coefficients[self._penalised] ** 2)
 
 
 def fit_group_geo_inr(
@@ -242,9 +313,13 @@ def fit_group_geo_inr(
     extent: Tuple[float, float, float, float, float, float],
     group_surface_points_df: pd.DataFrame,
     group_orientations_points_df: Optional[pd.DataFrame] = None,
+    fault_drift: Optional["FaultDriftTerms"] = None,
 ) -> GeoINRFittedField:
     """
     Train the GeoINR network of a single structural group without evaluating it on a grid.
+
+    With ``fault_drift`` the group is interpolated across its faults: the network output gets the
+    fault offset terms, whose coefficients are trained together with the network.
 
     Same inputs, checks, labels, parameters and scalar values as
     :func:`interpolate_group_geo_inr`. Coordinates are normalized with ``extent``, as the
@@ -278,9 +353,18 @@ def fit_group_geo_inr(
     lower, upper = np.array(extent[0::2], dtype=np.float64), np.array(extent[1::2], dtype=np.float64)
     domain_samples = lower + rng.random((_N_EIKONAL_SAMPLES, 3)) * (upper - lower)
 
+    drift_points = None
+    if fault_drift is not None and fault_drift.n_columns:
+        drift_points = np.vstack([interface_data[:, 1:4].astype(np.float64),
+                                  orientation_data[:, 0:3].astype(np.float64), domain_samples])
+    else:
+        fault_drift = None
+    n_elements = len(group.structural_elements)
+    label_spacing = 2.0 / (n_elements - 1) if n_elements > 1 else 1.0
+
     with warnings.catch_warnings(), _limit_torch_threads(), _seeded_torch(params.seed):
         warnings.simplefilter("ignore")
-        network, _ = train_stratigraphic_mlp(
+        network, _, coefficients = train_stratigraphic_mlp(
             interface_data=interface_data,
             orientation_data=orientation_data,
             normalized_domain_samples=normalize(domain_samples, extent),
@@ -295,9 +379,12 @@ def fit_group_geo_inr(
             epochs=params.epochs,
             lr=params.lr,
             alpha=params.orientation_weight,
+            fault_drift=fault_drift,
+            drift_points=drift_points,
+            label_spacing=label_spacing,
         )
 
-    return GeoINRFittedField(network, extent, dict(formation_to_label))
+    return GeoINRFittedField(network, extent, dict(formation_to_label), fault_drift, coefficients)
 
 
 def _geo_inr_training_data(
@@ -665,7 +752,7 @@ def stratigraphic_ConcatMLP(
     # Seeded runs use their own random state, so the caller's global NumPy/PyTorch state is
     # neither used nor changed.
     with _seeded_torch(seed):
-        best_model, iso_values = train_stratigraphic_mlp(
+        best_model, iso_values, _ = train_stratigraphic_mlp(
             interface_data=interface_data,
             orientation_data=orientation_data,
             normalized_domain_samples=normalized_meshgrid_data[eik_idx],
@@ -708,10 +795,17 @@ def train_stratigraphic_mlp(
     lr: float = 0.001,
     alpha: float = 0.1,
     lambda_g: float = 0.05,
-) -> Tuple[ConcatMLP, np.ndarray]:
+    fault_drift: Optional["FaultDriftTerms"] = None,
+    drift_points: Optional[np.ndarray] = None,
+    label_spacing: float = 1.0,
+) -> Tuple[ConcatMLP, np.ndarray, Optional[np.ndarray]]:
     """
     Train a ConcatMLP on interface and orientation data (the training part of
     :func:`stratigraphic_ConcatMLP`). Seeding is up to the caller.
+
+    With ``fault_drift`` the fault offset terms are added to the network output and trained with
+    it; ``drift_points`` are the training points in model coordinates, in the order interface,
+    orientation, domain samples, and ``label_spacing`` the label difference of two surfaces.
 
     Parameters
     ----------
@@ -727,6 +821,8 @@ def train_stratigraphic_mlp(
         The network with the weights of the epoch with the lowest loss, on the training device.
     iso_values : np.ndarray
         Unique interface labels (as used for isosurface extraction).
+    fault_coefficients : np.ndarray or None
+        The fault drift coefficients of the same epoch, None without a fault drift.
     """
     # read the input data
     train_data_x = interface_data[:, 1:].astype("float")
@@ -769,17 +865,23 @@ def train_stratigraphic_mlp(
     # amsgrad=True matches the reference implementation's optimizer (more stable updates via
     # a running max of past squared gradients). weight_decay is omitted - the reference's own
     # default for it is 0.0, so there is nothing to port there.
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, amsgrad=True)
+    drift = (_TorchFaultDrift(fault_drift, drift_points, extent, label_spacing, device)
+             if fault_drift is not None else None)
+    parameters = list(model.parameters()) + ([drift.coefficients] if drift is not None else [])
+    optimizer = torch.optim.AdamW(parameters, lr=lr, amsgrad=True)
     # Cosine LR decay over the full training run, matching the reference implementation.
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=0)
 
     # Track minimum loss and corresponding parameters
     min_loss = float("inf")
     best_params = None
+    best_coefficients = None
 
     t1_train = time.time()
     for epoch in range(epochs):
         y_pred = model(x_dx_tensor)
+        if drift is not None:
+            y_pred = y_pred + drift.output(x_dx_tensor)[:, None]
 
         # single autograd call covers interface, orientation, and eikonal-domain points
         gradients = compute_gradients(x_dx_tensor, y_pred)
@@ -799,10 +901,14 @@ def train_stratigraphic_mlp(
         loss_eik = loss_eikonal(gradients[n_intf + n_orie:, :], target_norm)
 
         loss = loss_i + alpha * loss_o + lambda_g * loss_eik
+        if drift is not None:
+            loss = loss + drift.penalty()
         if loss < min_loss:
             min_loss = loss
             # copy: state_dict() returns the live weights, which the optimizer keeps changing
             best_params = {k: v.detach().clone() for k, v in model.state_dict().items()}
+            if drift is not None:
+                best_coefficients = drift.coefficients.detach().cpu().numpy().astype(np.float64)
             min_loss_i = loss_i
             min_loss_o = loss_o
             min_loss_eik = loss_eik
@@ -835,7 +941,7 @@ def train_stratigraphic_mlp(
     # get the iso values for extracting the stratigraphic surfaces
     iso_values = np.unique(interface_data[:, 0])
 
-    return best_model, iso_values
+    return best_model, iso_values, best_coefficients
 
 
 def predict_stratigraphic_mlp(network: ConcatMLP, normalized_points: np.ndarray) -> np.ndarray:

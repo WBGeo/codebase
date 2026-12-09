@@ -30,12 +30,13 @@ from __future__ import annotations
 import logging
 import warnings
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple, TypeAlias
+from typing import Callable, Dict, List, Optional, Protocol, Sequence, Tuple, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
 import scipy.linalg
 from scipy.interpolate import RegularGridInterpolator
+from scipy.spatial import cKDTree
 
 from core.structural_modeling_components.structural_objects.structural_objects import FaultOffsetMode
 
@@ -96,6 +97,60 @@ class FaultSideField:
 
 
 @dataclass
+class CellFaultSide:
+    """
+    One fault's side function ``F(x)`` from a fault field stored per cell (e.g. on an Octree Grid).
+
+    The field at a point is a local linear fit through the values at the nearest cell centres,
+    so the side is placed within the cells, as the trilinear interpolation of
+    :class:`FaultSideField` does on a regular grid (the cell containing a point can lie across
+    the fault from it). Near a fault the cells are at the finest level. Outside the grid the
+    fit extrapolates.
+
+    Attributes:
+        name: Fault name.
+        values: Fault scalar field per cell.
+        isovalue: Scalar value of the fault surface.
+        centers: Cell centres, shape (n_cells, 3).
+        n_neighbors: Number of cell centres in each local fit.
+    """
+    name: str
+    values: FloatArray
+    isovalue: float
+    centers: FloatArray
+    n_neighbors: int = 10
+    _tree: Optional[cKDTree] = field(default=None, init=False, repr=False)
+
+    def field_at(self, xyz: FloatArray) -> FloatArray:
+        """The fault field at points of shape (M, 3), by local linear fits."""
+        points = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
+        if self._tree is None:
+            self._tree = cKDTree(np.asarray(self.centers, dtype=np.float64))
+        k = min(self.n_neighbors, len(self.values))
+        dist, idx = self._tree.query(points, k=k)
+        dist, idx = dist.reshape(len(points), k), idx.reshape(len(points), k)
+        d = np.asarray(self.centers, dtype=np.float64)[idx] - points[:, None, :]       # (M, k, 3)
+        scale = np.maximum(dist.max(axis=1, keepdims=True), 1e-12)
+        w = 1.0 / (dist / scale + 1e-3)                                                 # (M, k)
+        A = np.concatenate([np.ones((len(points), k, 1)), d / scale[..., None]], axis=2)  # (M, k, 4)
+        Aw = A * w[..., None]
+        normal = np.einsum("mki,mkj->mij", Aw, A) + 1e-9 * np.eye(4)
+        rhs = np.einsum("mki,mk->mi", Aw, np.asarray(self.values, dtype=np.float64)[idx])
+        return np.linalg.solve(normal, rhs[..., None])[:, 0, 0]
+
+    def side(self, xyz: FloatArray) -> FloatArray:
+        """1.0 on the positive side of the fault, 0.0 on the other, at points of shape (M, 3)."""
+        return (self.field_at(xyz) > self.isovalue).astype(np.float64)
+
+
+class FaultSide(Protocol):
+    """What the fault drift needs of a fault: its name and its side function."""
+    name: str
+
+    def side(self, xyz: FloatArray) -> FloatArray: ...
+
+
+@dataclass
 class FaultDriftTerms:
     """
     The fault offset terms of one group: which faults, which form of the offset, and the solver.
@@ -106,7 +161,7 @@ class FaultDriftTerms:
         extent: Model extent, used to scale the coordinates of the slope terms.
         slope_prior: Prior standard deviation of the slope terms (``DAMPED_LINEAR`` only).
     """
-    faults: List[FaultSideField]
+    faults: List[FaultSide]
     mode: FaultOffsetMode
     extent: Extent6
     slope_prior: float = FAULT_OFFSET_SLOPE_PRIOR
@@ -273,7 +328,7 @@ def summarize_offsets(
         terms: FaultDriftTerms,
         c_fault: FloatArray,
         fault_band_points: Dict[str, FloatArray],
-        footwall_field: "callable",
+        footwall_field: Callable[[FloatArray], FloatArray],
         spacing: Tuple[float, float, float],
 ) -> Dict[str, Dict[str, float]]:
     """
@@ -317,3 +372,28 @@ def summarize_offsets(
                              throw_max_m=float(np.max(throw)))
         summary[name] = entry
     return summary
+
+
+def drift_faults_for_group(frame, group_idx: int) -> list:
+    """
+    Faults whose offset enters the interpolation of a group as fault drift terms.
+
+    Empty with ``FaultOffsetMode.SEPARATE_DOMAINS`` or without a fault model; otherwise the faults
+    active for the group (``group_idx >= fault_activity[fault]``). Faults that stop below the group
+    are not included: across them the group is continuous (domains merged), as in strict mode.
+    """
+    ff = frame.fault_frame
+    if frame.fault_offset_mode == FaultOffsetMode.SEPARATE_DOMAINS or ff is None or frame.fault_activity is None:
+        return []
+    return [f for f in ff.fault_elements if group_idx >= frame.fault_activity[f.name]]
+
+
+def log_fault_offsets(group) -> None:
+    """Log the estimated offsets of a group (``group.fault_offsets``)."""
+    for name, entry in (group.fault_offsets or {}).items():
+        if "throw_median_m" in entry:
+            logger.info("Group '%s', fault '%s': offset %.3g (value units), throw about %.0f m (%.0f to %.0f m "
+                        "along the fault).", group.name, name, entry["offset_value"], entry["throw_median_m"],
+                        entry["throw_min_m"], entry["throw_max_m"])
+        else:
+            logger.info("Group '%s', fault '%s': offset %.3g (value units).", group.name, name, entry["offset_value"])

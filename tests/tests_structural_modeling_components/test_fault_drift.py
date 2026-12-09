@@ -25,7 +25,7 @@ from core.structural_modeling_components.interpolator_functions.fault_drift impo
 )
 from core.structural_modeling_components.interpolator_functions.fitted_field import KrigingFittedField
 from core.structural_modeling_components.interpolator_functions.radial_basis_function import DriftRBFFittedField
-from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid
+from core.structural_modeling_components.structural_objects.grids.grid_classes import OctreeGrid, RegularGrid
 from core.structural_modeling_components.structural_objects.structural_objects import (
     FaultOffsetMode,
     InterpolationMethod,
@@ -103,7 +103,10 @@ def make_inputs(hw_plan: dict, throw=constant_throw, seed: int = 0, fw_per_surfa
 
 
 def expected_units(grid: RegularGrid, throw=constant_throw, young_group: bool = False) -> np.ndarray:
-    pts = grid.grid_coordinates
+    return expected_units_at(grid.grid_coordinates, throw, young_group).reshape(tuple(grid.resolution))
+
+
+def expected_units_at(pts: np.ndarray, throw=constant_throw, young_group: bool = False) -> np.ndarray:
     hw = hanging_wall(pts)
     units = np.zeros(len(pts), dtype=int)
     for name in BASES:
@@ -112,7 +115,7 @@ def expected_units(grid: RegularGrid, throw=constant_throw, young_group: bool = 
         u1 = 500.0 + 0.03 * (pts[:, 0] - 500.0)
         u2 = 560.0 + 0.03 * (pts[:, 0] - 500.0)
         units = np.where(pts[:, 2] >= u1, 4 + (pts[:, 2] >= u2), units)
-    return units.reshape(tuple(grid.resolution))
+    return units
 
 
 @pytest.fixture(scope="module")
@@ -285,6 +288,36 @@ def test_a_fault_that_stops_below_a_group_adds_no_offset_to_it(grid):
     np.testing.assert_allclose(drift_rich["Young"].scalar_field, strict["Young"].scalar_field, atol=1e-9)
 
 
+def _run_geoinr(grid, elements, faults, mode, seed=2):
+    frame = general.build_structural_frame(input_data_elements=elements, grid=grid,
+                                           fault_model_results=fault_model(grid, faults))
+    frame["Old"].set_interpolation_method(InterpolationMethod.GEOINR)
+    frame["Old"].configure_interpolation_params(epochs=1000, seed=seed)
+    frame.fault_offset_mode = mode
+    return general.compute_structural_model(frame, extract_meshes=False).structural_frame
+
+
+@pytest.mark.parametrize("mode", DRIFT_MODES, ids=lambda m: m.value)
+def test_geoinr_models_a_data_poor_hanging_wall(grid, mode):
+    """GeoINR trains the fault offsets together with the network (seeded)."""
+    elements, faults = make_inputs({"s2": 2})
+    frame = _run_geoinr(grid, elements, faults, mode)
+    assert accuracy(frame, grid, side="FW") >= 0.95
+    assert accuracy(frame, grid, side="HW") >= 0.90
+    throw = frame["Old"].fault_offsets["F1"]
+    assert throw["throw_median_m"] == pytest.approx(120.0, rel=0.3)
+    assert throw["throw_max_m"] - throw["throw_min_m"] < 60.0          # stays close to constant
+
+
+def test_geoinr_damped_offset_follows_a_varying_throw(grid):
+    elements, faults = make_inputs({"s2": 6, "s3": 6}, throw=varying_throw, seed=4)
+    const = _run_geoinr(grid, elements, faults, FaultOffsetMode.CONSTANT)
+    damped = _run_geoinr(grid, elements, faults, FaultOffsetMode.DAMPED_LINEAR)
+    assert accuracy(damped, grid, varying_throw, side="HW") > accuracy(const, grid, varying_throw, side="HW") + 0.02
+    t = damped["Old"].fault_offsets["F1"]
+    assert t["throw_max_m"] - t["throw_min_m"] > 60.0                  # true: 50 -> 200 m
+
+
 def test_meshes_are_extracted_with_a_drift(grid):
     elements, faults = make_inputs({"s2": 3})
     frame = run(grid, elements, faults, InterpolationMethod.RADIAL_BASIS_FUNCTION, FaultOffsetMode.DAMPED_LINEAR,
@@ -296,7 +329,7 @@ def test_meshes_are_extracted_with_a_drift(grid):
 
 
 @pytest.mark.parametrize("method", [InterpolationMethod.FINITE_DIFFERENCES, InterpolationMethod.UNIVERSAL_COKRIGING,
-                                    InterpolationMethod.GEOINR, InterpolationMethod.PIECEWISE_LINEAR],
+                                    InterpolationMethod.PIECEWISE_LINEAR],
                          ids=lambda m: m.name)
 def test_methods_without_drift_support_are_refused(grid, method):
     elements, faults = make_inputs({"s1": 8, "s2": 8, "s3": 8})
@@ -353,3 +386,33 @@ def test_result_with_fault_offsets_survives_a_json_round_trip(grid):
     back = StructuralModelResults(**json.loads(json.dumps(to_jsonable_python(result))))
     assert back.structural_frame.fault_offset_mode == FaultOffsetMode.CONSTANT
     assert back.structural_frame["Old"].fault_offsets == frame["Old"].fault_offsets
+
+
+# --- Octree Grid ----------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def octree() -> OctreeGrid:
+    # finest cells 20 x 16 x 12 (asymmetric)
+    return OctreeGrid(extent=EXTENT, base_resolution=(5, 4, 3), max_level=2)
+
+
+@pytest.mark.parametrize("mode", DRIFT_MODES, ids=lambda m: m.value)
+@pytest.mark.parametrize("method", [InterpolationMethod.UNIVERSAL_KRIGING, InterpolationMethod.RADIAL_BASIS_FUNCTION],
+                         ids=lambda m: m.name)
+def test_fault_offset_on_an_octree_grid(octree, method, mode):
+    """The data-poor hanging wall on an Octree Grid: same quality and offsets as on the regular grid."""
+    elements, faults = make_inputs({"s2": 2})
+    frame = run(octree, elements, faults, method, mode, extract_meshes=True)
+    centers = frame.cells.centers(octree)
+    volume = 8.0 ** (octree.max_level - frame.cells.level.astype(float))
+    hw = hanging_wall(centers)
+    right = frame.lith_block == expected_units_at(centers)
+    regular_grid = RegularGrid(extent=EXTENT, resolution=octree.finest_resolution)
+    regular = run(regular_grid, elements, faults, method, mode)
+    assert np.average(right[~hw], weights=volume[~hw]) >= 0.95
+    assert np.average(right[hw], weights=volume[hw]) >= accuracy(regular, regular_grid, side="HW") - 0.02
+    assert frame["Old"].fault_offsets["F1"]["throw_median_m"] == pytest.approx(120.0, rel=0.4)
+    for elem in frame["Old"].structural_elements:
+        assert len(elem.get_mesh("masked")[1]) > 0
+    assert frame["Old"].fault_offsets["F1"]["offset_value"] == pytest.approx(
+        regular["Old"].fault_offsets["F1"]["offset_value"], abs=0.1)

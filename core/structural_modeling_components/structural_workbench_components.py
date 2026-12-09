@@ -304,8 +304,8 @@ def structural_modeling(
       with one offset per fault estimated from the data, so a block with few data takes the
       trend of its neighbours. 'damped_linear_offset': like 'constant_offset', but the offset
       may change gradually along the fault where the data clearly ask for it. The two offset
-      options work with Universal Kriging, Ordinary Kriging and Radial Basis Function on a
-      Regular Grid. The estimated offsets are reported in the log and stored per group.
+      options work with Universal Kriging, Ordinary Kriging, Radial Basis Function and GeoINR,
+      on both grids. The estimated offsets are reported in the log and stored per group.
   :return: StructuralModelResults containing scalar fields, lithology block, and surface meshes.
 
   Raises:

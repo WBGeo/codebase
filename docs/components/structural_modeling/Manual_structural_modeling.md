@@ -131,8 +131,8 @@ The `fault_offset` option decides how faults enter the interpolation of the grou
 
 The two offset options:
 
-- work with **Universal Kriging, Ordinary Kriging and Radial Basis Function** on a **Regular Grid**. Groups cut by an active fault must use one of these methods; other methods, and the Octree Grid, are refused by the pre-check. Groups not cut by a fault are not affected and can use any method.
-- solve one system over all surface points of the group (no moving window: `neighbors` is ignored), limited to 8000 points per group.
+- work with **Universal Kriging, Ordinary Kriging, Radial Basis Function and GeoINR**, on the Regular Grid and the Octree Grid. Groups cut by an active fault must use one of these methods; other methods are refused by the pre-check. Groups not cut by a fault are not affected and can use any method.
+- solve one system over all surface points of the group (kriging and RBF: no moving window, `neighbors` is ignored), limited to 8000 points per group. GeoINR trains the offsets together with its network.
 - check the minimum data per group instead of per fault block, and also model fault blocks of a group that contain no data of it.
 - report the estimated offset of every fault and group in the log, as a scalar field jump and as an approximate throw in metres next to the fault (minimum, median and maximum along the fault). The values are stored in `frame["GroupName"].fault_offsets`.
 
