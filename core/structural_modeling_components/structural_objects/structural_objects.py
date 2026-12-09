@@ -651,6 +651,20 @@ class StructuralFrame(_PerCellResults, BaseModel):
                 return group
         raise KeyError(f"Structural group '{group_name}' not found.")
 
+    @staticmethod
+    def _fault_offset_report_lines(group: "StructuralGroup") -> List[str]:
+        """Report lines of a group's estimated fault offsets (none with separate fault domains)."""
+        if not group.fault_offsets:
+            return []
+        lines = ["  ├─ Fault offsets (estimated):"]
+        for fault, entry in group.fault_offsets.items():
+            text = f"  │   {fault}: offset {entry['offset_value']:.3g}"
+            if "throw_median_m" in entry:
+                text += (f", throw about {entry['throw_median_m']:.0f} m "
+                         f"({entry['throw_min_m']:.0f} to {entry['throw_max_m']:.0f} m along the fault)")
+            lines.append(text)
+        return lines
+
     def detailed_report(self) -> None:
         """Print a human-readable report of the structural frame state."""
         print("📦 Structural Frame — Detailed Report")
@@ -660,13 +674,18 @@ class StructuralFrame(_PerCellResults, BaseModel):
             print(line)
         print(f"• Total surface points: {len(self.surface_points)} entries")
         if self.orientations is not None:
-            print(f"• Total orientations: {len(self.orientations)} entries\n")
+            print(f"• Total orientations: {len(self.orientations)} entries")
         else:
-            print("• Orientations: None\n")
+            print("• Orientations: None")
+        if self.fault_frame is not None:
+            print(f"• Fault offset: {self.fault_offset_mode.value}")
+        print()
 
         for group in self.structural_groups:
             print(f"▶ {group.name}")
             print(f"  ├─ Interpolation method: {group.interpolation_method}")
+            for line in self._fault_offset_report_lines(group):
+                print(line)
 
             # Interpolation parameters
             try:

@@ -511,3 +511,18 @@ def test_fault_offset_on_an_octree_grid(octree, method, mode):
         assert len(elem.get_mesh("masked")[1]) > 0
     assert frame["Old"].fault_offsets["F1"]["offset_value"] == pytest.approx(
         regular["Old"].fault_offsets["F1"]["offset_value"], abs=0.1)
+
+
+def test_detailed_report_shows_the_fault_offsets(grid, capsys):
+    elements, faults = make_inputs({"s2": 3})
+    frame = run(grid, elements, faults, InterpolationMethod.UNIVERSAL_KRIGING, FaultOffsetMode.DAMPED_LINEAR)
+    frame.detailed_report()
+    out = capsys.readouterr().out
+    assert "Fault offset: damped_linear_offset" in out
+    assert "Fault offsets (estimated):" in out
+    assert "F1: offset" in out and "throw about" in out
+    strict = run(grid, *make_inputs({"s1": 8, "s2": 8, "s3": 8}), InterpolationMethod.UNIVERSAL_KRIGING,
+                 FaultOffsetMode.SEPARATE_DOMAINS)
+    strict.detailed_report()
+    out = capsys.readouterr().out
+    assert "Fault offset: separate_domains" in out and "Fault offsets (estimated)" not in out
