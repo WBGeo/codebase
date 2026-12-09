@@ -172,6 +172,60 @@ class LoopStructuralFittedField:
         return values
 
 
+def fit_loopstructural_with_fault_drift(
+        model: Any,
+        feature_name: str,
+        scalar_values: Dict[str, float],
+        fault_drift: "FaultDriftTerms",
+) -> LoopStructuralFittedField:
+    """
+    Solve a LoopStructural foliation (FDI or PLI, not yet built) with fault offset columns.
+
+    LoopStructural assembles its least-squares system as usual; its custom-solver hook hands the
+    system to ``fault_drift.solve_discrete_with_fault_drift``, which adds the fault columns and
+    returns the node values (LoopStructural stores them as the feature's field) and the fault
+    coefficients (added on evaluation by the returned field).
+
+    - LoopStructural's column scaling is switched off for this solve: the fault columns are built
+      from the unscaled rows, and the solver preconditions the system itself.
+    - The support is (re)built just before the solve, so its nodes are read inside the hook. They
+      are in LoopStructural's internal coordinates (shifted and scaled); the fault terms are placed
+      in model coordinates.
+    """
+    import logging
+
+    from LoopStructural.interpolators import DiscreteInterpolator
+
+    from core.structural_modeling_components.interpolator_functions.fault_drift import (
+        solve_discrete_with_fault_drift,
+    )
+
+    builder = model[feature_name].builder
+    interpolator = builder.interpolator
+    interpolator.apply_scaling_matrix = False
+    solution: Dict[str, FloatArray] = {}
+
+    def solver(A, b):
+        nodes = model.bounding_box.reproject(np.asarray(interpolator.support.nodes, dtype=np.float64))
+        result = solve_discrete_with_fault_drift(A, b, nodes, fault_drift)
+        solution["c"] = result.c_fault
+        return result.u
+
+    builder.build_arguments["solver"] = solver
+    # LoopStructural warns "Using custom solver" on every such solve; here that is intended.
+    ls_logger = logging.getLogger(DiscreteInterpolator.__module__)
+    level = ls_logger.level
+    ls_logger.setLevel(logging.ERROR)
+    try:
+        builder.up_to_date()                  # runs the solve now, so the coefficients exist
+    finally:
+        ls_logger.setLevel(level)
+    if "c" not in solution:
+        raise RuntimeError(f"Fault offsets: LoopStructural did not solve '{feature_name}'.")
+    return LoopStructuralFittedField(model, feature_name, True, scalar_values,
+                                     fault_drift=fault_drift, fault_coefficients=solution["c"])
+
+
 class KrigingFittedField:
     """
     A fitted pykrige ``OrdinaryKriging3D`` or ``UniversalKriging3D``, evaluable anywhere.

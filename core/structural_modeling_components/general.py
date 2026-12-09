@@ -92,6 +92,7 @@ from core.structural_modeling_components.interpolator_functions.finite_differenc
     interpolate_group_finite_differences,
 )
 from core.structural_modeling_components.interpolator_functions.piecewise_linear import (
+    fit_group_piecewise_linear,
     interpolate_group_piecewise_linear,
 )
 from core.structural_modeling_components.interpolator_functions.universal_kriging import (
@@ -200,6 +201,7 @@ fault_drift_fit_dispatch: dict[InterpolationMethod, Callable[..., Any]] = {
     InterpolationMethod.FINITE_DIFFERENCES: fit_group_finite_differences,
     InterpolationMethod.GEOINR: fit_group_geo_inr,
     InterpolationMethod.ORDINARY_KRIGING: fit_group_ordinary_kriging,
+    InterpolationMethod.PIECEWISE_LINEAR: fit_group_piecewise_linear,
     InterpolationMethod.RADIAL_BASIS_FUNCTION: fit_group_radial_basis_function,
     InterpolationMethod.UNIVERSAL_COKRIGING: fit_group_universal_cokriging,
     InterpolationMethod.UNIVERSAL_KRIGING: fit_group_universal_kriging,
@@ -241,9 +243,8 @@ def _minimum_data_problem_for_component(group: StructuralGroup, surface_points: 
     return None if problem is None else f"{_MINIMUM_DATA_METHOD_LABELS[method]}: {problem}"
 
 
-_DRIFT_METHOD_NAMES = ("Universal Kriging, Universal Co-Kriging, Ordinary Kriging, Radial Basis Function, GeoINR "
-                       "or Finite Differences")
-
+_DRIFT_METHOD_NAMES = ("Universal Kriging, Universal Co-Kriging, Ordinary Kriging, Radial Basis Function, GeoINR, "
+                       "Finite Differences or Piecewise Linear")
 
 
 def _fault_drift_problem(frame: StructuralFrame, group: StructuralGroup, n_points: int) -> Optional[str]:
@@ -254,8 +255,9 @@ def _fault_drift_problem(frame: StructuralFrame, group: StructuralGroup, n_point
                                                 str(getattr(group.interpolation_method, "value", group.interpolation_method)))
         return (f"fault_offset '{mode}' interpolates across faults, which {label} cannot do yet. "
                 f"Use {_DRIFT_METHOD_NAMES} for this group, or fault_offset 'separate_domains'.")
-    # FDI solves a sparse system on its own grid, whose size does not grow with the points.
-    if group.interpolation_method != InterpolationMethod.FINITE_DIFFERENCES and n_points > FAULT_DRIFT_MAX_POINTS:
+    # FDI and PLI solve a sparse system on their own grid or mesh, whose size does not grow with the points.
+    sparse = group.interpolation_method in (InterpolationMethod.FINITE_DIFFERENCES, InterpolationMethod.PIECEWISE_LINEAR)
+    if not sparse and n_points > FAULT_DRIFT_MAX_POINTS:
         return (f"fault_offset '{mode}' solves one system over all {n_points} surface points of the group, "
                 f"more than the limit of {FAULT_DRIFT_MAX_POINTS}. Thin out the points, or use fault_offset "
                 f"'separate_domains'.")

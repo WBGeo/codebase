@@ -25,7 +25,7 @@ system. The damping is ``-1 / prior**2`` on the diagonal of the slope rows. Beca
 an RBF kernel is arbitrary, the kernel block is first scaled to the data (maximum likelihood
 estimate of the process variance), so the prior means the same for every method.
 
-LoopStructural's FDI solves a sparse least-squares system on a grid of nodes instead; there the
+LoopStructural's FDI and PLI solve a sparse least-squares system on a grid or mesh of nodes instead; there the
 fault terms are extra columns of that system (:func:`solve_discrete_with_fault_drift`).
 """
 from __future__ import annotations
@@ -349,7 +349,7 @@ def solve_discrete_with_fault_drift(
         maxiter: int = 20000,
 ) -> DiscreteDriftSolution:
     """
-    Solve the least-squares system of a discrete interpolator (LoopStructural FDI) with fault columns.
+    Solve the least-squares system of a discrete interpolator (LoopStructural FDI, PLI) with fault columns.
 
     ``A`` (rows: data and smoothness constraints, columns: the support nodes) and ``b`` are the
     system as LoopStructural assembles it, without column scaling. Each row is a linear functional
@@ -403,7 +403,7 @@ def solve_discrete_with_fault_drift(
         x, info = scipy.sparse.linalg.cg(N, rhs, x0=x0, rtol=rtol, maxiter=maxiter,
                                          M=scipy.sparse.diags(1.0 / diag))
         if info != 0:
-            logger.warning("Fault drift (FDI): conjugate gradients did not converge (info %d).", info)
+            logger.warning("Fault drift (LoopStructural): conjugate gradients did not converge (info %d).", info)
         return x
 
     damping = -terms.damping()                                             # 1/prior² on slopes, else 0

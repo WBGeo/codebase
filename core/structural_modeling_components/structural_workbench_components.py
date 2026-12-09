@@ -254,7 +254,7 @@ def check_interpolation_inputs(elements: InputData_StructuralElements,
   every fault domain (e.g. at least 4 surface points for RBF with the kernel
   thin_plate_spline). Lists all problems at once, naming group and domain. With a
   fault_offset other than 'separate_domains' a group cut by faults is checked as
-  one block, and its method must be able to interpolate across faults.
+  one block.
   """
   frame = _build_frame_with_options(elements, grid, fault_model, options, fault_offset)
   general.validate_interpolation_inputs(frame=frame, fault_frame=frame.fault_frame)
@@ -304,8 +304,8 @@ def structural_modeling(
       with one offset per fault estimated from the data, so a block with few data takes the
       trend of its neighbours. 'damped_linear_offset': like 'constant_offset', but the offset
       may change gradually along the fault where the data clearly ask for it. The two offset
-      options work with Universal Kriging, Universal Co-Kriging, Ordinary Kriging, Radial Basis
-      Function, GeoINR and Finite Differences, on both grids. The estimated offsets are reported in the log and stored per group.
+      options work with all interpolation methods, on both grids. The estimated offsets are
+      reported in the log and stored per group.
   :return: StructuralModelResults containing scalar fields, lithology block, and surface meshes.
 
   Raises:
