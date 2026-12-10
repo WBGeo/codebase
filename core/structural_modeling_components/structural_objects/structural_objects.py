@@ -177,6 +177,23 @@ class FaultMeshType(StrEnum):
     EXTENDED_MASKED = "extended_masked"
 
 
+class FaultOffsetMode(StrEnum):
+    """How a fault that affects a group enters the group's interpolation.
+
+    - ``SEPARATE_DOMAINS``: every fault block is interpolated on its own, from its own data only
+      (strict, the default).
+    - ``CONSTANT``: one interpolation across the fault blocks, with one offset per fault estimated
+      from the data ("fault drift").
+    - ``DAMPED_LINEAR``: like ``CONSTANT``, but the offset may change linearly along the fault where
+      the data clearly ask for it.
+
+    See ``interpolator_functions/fault_drift.py``.
+    """
+    SEPARATE_DOMAINS = "separate_domains"
+    CONSTANT = "constant_offset"
+    DAMPED_LINEAR = "damped_linear_offset"
+
+
 class StructuralElement(BaseModel):
     """
     A structural element within a structural group.
@@ -269,6 +286,12 @@ class StructuralGroup(BaseModel):
     interpolation_params: Optional[InterpolationParameterSet] = Field(default=None)
     mask: Optional[NpNDArrayBool] = Field(default=None)
     context: Optional[InterpolationContext] = Field(default=None)
+    # Fault offsets estimated for this group when it is interpolated across its faults (fault drift):
+    # per fault name, 'offset_value' (jump of the scalar field, at the model centre) and the throw
+    # (vertical separation of the horizons at the fault, in model units), 'throw_min' / 'throw_median' /
+    # 'throw_max'. 'not_estimable' = 1.0 marks a fault whose offset the group's data cannot determine
+    # (offset 0, the layers continue across it). None otherwise.
+    fault_offsets: Optional[dict[str, dict[str, float]]] = Field(default=None)
 
     @model_validator(mode="before")
     @classmethod
@@ -464,6 +487,8 @@ class StructuralFrame(_PerCellResults, BaseModel):
     lith_block: Optional[NpNDArrayInt32] = Field(default=None)
     fault_frame: Optional["FaultFrame"] = Field(default=None)
     fault_activity: Optional[dict[str, int]] = Field(default=None)
+    # How active faults enter the interpolation of a group (see FaultOffsetMode).
+    fault_offset_mode: FaultOffsetMode = Field(default=FaultOffsetMode.SEPARATE_DOMAINS)
 
     def set_fault_frame(self, fault_frame: Optional["FaultFrame"]) -> None:
         """
@@ -628,6 +653,23 @@ class StructuralFrame(_PerCellResults, BaseModel):
                 return group
         raise KeyError(f"Structural group '{group_name}' not found.")
 
+    @staticmethod
+    def _fault_offset_report_lines(group: "StructuralGroup") -> List[str]:
+        """Report lines of a group's estimated fault offsets (none with separate fault domains)."""
+        if not group.fault_offsets:
+            return []
+        lines = ["  ├─ Fault throws (estimated, in model units):"]
+        for fault, entry in group.fault_offsets.items():
+            if entry.get("not_estimable"):
+                lines.append(f"  │   {fault}: no offset (the data of the group cannot determine it, "
+                             f"e.g. no data on one side; the layers continue across the fault)")
+            elif "throw_median" in entry:
+                lines.append(f"  │   {fault}: about {entry['throw_median']:.3g} "
+                             f"({entry['throw_min']:.3g} to {entry['throw_max']:.3g} along the fault)")
+            else:
+                lines.append(f"  │   {fault}: not measured (no horizon of the group meets the fault)")
+        return lines
+
     def detailed_report(self) -> None:
         """Print a human-readable report of the structural frame state."""
         print("📦 Structural Frame — Detailed Report")
@@ -637,13 +679,18 @@ class StructuralFrame(_PerCellResults, BaseModel):
             print(line)
         print(f"• Total surface points: {len(self.surface_points)} entries")
         if self.orientations is not None:
-            print(f"• Total orientations: {len(self.orientations)} entries\n")
+            print(f"• Total orientations: {len(self.orientations)} entries")
         else:
-            print("• Orientations: None\n")
+            print("• Orientations: None")
+        if self.fault_frame is not None:
+            print(f"• Fault offset: {self.fault_offset_mode.value}")
+        print()
 
         for group in self.structural_groups:
             print(f"▶ {group.name}")
             print(f"  ├─ Interpolation method: {group.interpolation_method}")
+            for line in self._fault_offset_report_lines(group):
+                print(line)
 
             # Interpolation parameters
             try:
