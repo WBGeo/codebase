@@ -287,8 +287,9 @@ class StructuralGroup(BaseModel):
     mask: Optional[NpNDArrayBool] = Field(default=None)
     context: Optional[InterpolationContext] = Field(default=None)
     # Fault offsets estimated for this group when it is interpolated across its faults (fault drift):
-    # per fault name, 'offset_value' (scalar value units, at the model centre) and the approximate
-    # throw next to the fault, 'throw_min_m' / 'throw_median_m' / 'throw_max_m'. None otherwise.
+    # per fault name, 'offset_value' (jump of the scalar field, at the model centre) and the throw
+    # (vertical separation of the horizons at the fault, in model units), 'throw_min' / 'throw_median' /
+    # 'throw_max'. None otherwise.
     fault_offsets: Optional[dict[str, dict[str, float]]] = Field(default=None)
 
     @model_validator(mode="before")
@@ -656,13 +657,13 @@ class StructuralFrame(_PerCellResults, BaseModel):
         """Report lines of a group's estimated fault offsets (none with separate fault domains)."""
         if not group.fault_offsets:
             return []
-        lines = ["  ├─ Fault offsets (estimated):"]
+        lines = ["  ├─ Fault throws (estimated, in model units):"]
         for fault, entry in group.fault_offsets.items():
-            text = f"  │   {fault}: offset {entry['offset_value']:.3g}"
-            if "throw_median_m" in entry:
-                text += (f", throw about {entry['throw_median_m']:.0f} m "
-                         f"({entry['throw_min_m']:.0f} to {entry['throw_max_m']:.0f} m along the fault)")
-            lines.append(text)
+            if "throw_median" in entry:
+                lines.append(f"  │   {fault}: about {entry['throw_median']:.3g} "
+                             f"({entry['throw_min']:.3g} to {entry['throw_max']:.3g} along the fault)")
+            else:
+                lines.append(f"  │   {fault}: not measured (no horizon of the group meets the fault)")
         return lines
 
     def detailed_report(self) -> None:

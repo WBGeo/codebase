@@ -430,19 +430,42 @@ def solve_discrete_with_fault_drift(
     return DiscreteDriftSolution(u=x[:-m], c_fault=x[-m:], noise_variance=noise_variance)
 
 
+# Throws are measured only where the layers dip less than this (in degrees): in steeper layers a
+# horizon has no well-defined vertical separation.
+THROW_MAX_LAYER_DIP: float = 80.0
+
+# Throws are measured where a horizon meets the fault: at points on the fault whose field is within
+# this fraction of the surface spacing of a horizon's isovalue.
+HORIZON_TOLERANCE: float = 0.25
+
+
 def summarize_offsets(
         terms: FaultDriftTerms,
         fault_band_points: Dict[str, FloatArray],
         field: Callable[[FloatArray, Sequence[float]], FloatArray],
         spacing: Tuple[float, float, float],
+        isovalues: Optional[Sequence[float]] = None,
 ) -> Dict[str, Dict[str, float]]:
     """
-    Offsets of each fault, in scalar value units and as approximate throw in metres.
+    Offsets of each fault, in scalar value units and as throw in model units (those of the coordinates).
 
     The offset of fault ``j`` at a point is the jump of the fitted field across it:
     ``field(x, sides with j = 1) - field(x, all sides 0)``, in the units of the stored field (for
-    every method, including a rescaled one). The throw is ``|offset| / |∇φ|``, with ``∇φ`` the
-    gradient of the field with all sides 0 (smooth across the faults), by central differences.
+    every method, including a rescaled one).
+
+    The throw is the vertical separation of a horizon at the fault: ``|offset| / |∂φ/∂z|``, with
+    ``φ`` the field with all sides 0 (smooth across the faults), by central differences. It is
+    measured only at points on the fault
+
+    - where a horizon of the group meets the fault (field within ``HORIZON_TOLERANCE`` surface
+      spacings of one of the ``isovalues``); if no horizon meets the fault, anywhere within the
+      range of the group's surfaces (plus half a spacing). Elsewhere, e.g. where the group is
+      eroded, the field is extrapolated and its gradient is not that of the layers; and the
+      linear continuation of each block's field across the fault is best near its data;
+    - where the layers dip less than ``THROW_MAX_LAYER_DIP``.
+
+    Without such points only the offset is reported. In folded layers along an inclined fault
+    the vertical separation changes along the fault, so the range can be wide.
 
     Parameters
     ----------
@@ -450,17 +473,25 @@ def summarize_offsets(
     fault_band_points : per fault name, points next to the fault surface, shape (M, 3).
     field : callable(xyz, fixed_sides) -> fitted field values with the fault sides held fixed.
     spacing : grid spacing, used as the finite-difference step.
+    isovalues : the scalar values of the group's surfaces (None: no range limit).
 
     Returns
     -------
     dict
-        Per fault: ``offset_value`` (offset at the model centre, value units), and, if band
-        points exist, ``throw_min_m``, ``throw_median_m``, ``throw_max_m``.
+        Per fault: ``offset_value`` (offset at the model centre, value units), and, if there
+        are points to measure at, ``throw_min``, ``throw_median``, ``throw_max``.
     """
     n = len(terms.faults)
     zero = [0.0] * n
     centre = np.array([[(terms.extent[0] + terms.extent[1]) / 2, (terms.extent[2] + terms.extent[3]) / 2,
                         (terms.extent[4] + terms.extent[5]) / 2]])
+    if isovalues is not None and len(isovalues):
+        iso = np.sort(np.asarray(list(isovalues), dtype=np.float64))
+        step = float(np.min(np.diff(iso))) if len(iso) > 1 else 1.0
+        value_range = (iso[0] - 0.5 * step, iso[-1] + 0.5 * step)
+    else:
+        iso, step, value_range = None, 1.0, (-np.inf, np.inf)
+    min_vertical = np.cos(np.radians(THROW_MAX_LAYER_DIP))
     summary: Dict[str, Dict[str, float]] = {}
     for j, name in enumerate(terms.fault_names):
         on = [1.0 if k == j else 0.0 for k in range(n)]
@@ -469,6 +500,15 @@ def summarize_offsets(
         pts = fault_band_points.get(name)
         if pts is not None and len(pts):
             pts = np.asarray(pts, dtype=np.float64).reshape(-1, 3)
+            values = field(pts, zero)
+            in_range = (values >= value_range[0]) & (values <= value_range[1])
+            if iso is not None:
+                # where a horizon meets the fault; else anywhere in the group's range
+                near = np.min(np.abs(values[:, None] - iso[None, :]), axis=1) <= HORIZON_TOLERANCE * step
+                pts = pts[near] if near.any() else pts[in_range]
+            else:
+                pts = pts[in_range]
+        if pts is not None and len(pts):
             offs = offset(pts)
             grad = np.zeros((len(pts), 3))
             for axis in range(3):
@@ -476,11 +516,12 @@ def summarize_offsets(
                 h[axis] = spacing[axis]
                 grad[:, axis] = (field(pts + h, zero) - field(pts - h, zero)) / (2 * spacing[axis])
             gnorm = np.linalg.norm(grad, axis=1)
-            ok = gnorm > 1e-12
+            vertical = np.abs(grad[:, 2])
+            ok = (gnorm > 1e-12) & (vertical >= min_vertical * gnorm)
             if ok.any():
-                throw = np.abs(offs[ok]) / gnorm[ok]
-                entry.update(throw_min_m=float(np.min(throw)), throw_median_m=float(np.median(throw)),
-                             throw_max_m=float(np.max(throw)))
+                throw = np.abs(offs[ok]) / vertical[ok]
+                entry.update(throw_min=float(np.min(throw)), throw_median=float(np.median(throw)),
+                             throw_max=float(np.max(throw)))
         summary[name] = entry
     return summary
 
@@ -529,11 +570,11 @@ def check_fault_offset_mode(frame, warn: bool = True) -> None:
 
 
 def log_fault_offsets(group) -> None:
-    """Log the estimated offsets of a group (``group.fault_offsets``)."""
+    """Log the estimated throws of a group (``group.fault_offsets``), in model units."""
     for name, entry in (group.fault_offsets or {}).items():
-        if "throw_median_m" in entry:
-            logger.info("Group '%s', fault '%s': offset %.3g (value units), throw about %.0f m (%.0f to %.0f m "
-                        "along the fault).", group.name, name, entry["offset_value"], entry["throw_median_m"],
-                        entry["throw_min_m"], entry["throw_max_m"])
+        if "throw_median" in entry:
+            logger.info("Group '%s', fault '%s': throw about %.3g model units (%.3g to %.3g along the fault).",
+                        group.name, name, entry["throw_median"], entry["throw_min"], entry["throw_max"])
         else:
-            logger.info("Group '%s', fault '%s': offset %.3g (value units).", group.name, name, entry["offset_value"])
+            logger.info("Group '%s', fault '%s': throw not measured (no horizon of the group meets the fault).",
+                        group.name, name)

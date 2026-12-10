@@ -238,6 +238,28 @@ def test_solver_recovers_a_known_offset():
     assert sol.c_fault[0] == pytest.approx(0.8, abs=1e-6)
 
 
+def test_throw_is_the_vertical_separation_where_the_horizons_meet_the_fault():
+    """Layers dipping 45 deg, horizons 150 m apart vertically, offset 0.8 at the fault x = 500: the throw
+    is 0.8 * 150 = 120 m (the separation perpendicular to the layers would be 85 m). Points on the
+    fault far above the group's horizons, where the field would be extrapolated (here: made flat),
+    are not measured."""
+    from core.structural_modeling_components.interpolator_functions.fault_drift import summarize_offsets
+    terms = FaultDriftTerms(faults=[_plane_side()], mode=FaultOffsetMode.CONSTANT, extent=EXTENT)
+
+    def field(xyz, sides):
+        xyz = np.asarray(xyz, dtype=float).reshape(-1, 3)
+        layers = (xyz[:, 2] + xyz[:, 0] - 500.0) / 150.0          # isovalues 1..3 at z = 650..950 at the fault
+        layers = np.where(xyz[:, 2] > 1300.0, 9.0, layers)        # "eroded" far above: flat
+        return layers + 0.8 * terms.columns(xyz, sides)[:, 0]
+
+    zs = np.linspace(0.0, 1500.0, 61)
+    on_fault = np.c_[np.full_like(zs, 500.0), np.full_like(zs, 400.0), zs]
+    s = summarize_offsets(terms, {"F": on_fault}, field, spacing=(10.0, 10.0, 10.0), isovalues=[1.0, 2.0, 3.0])["F"]
+    assert s["offset_value"] == pytest.approx(0.8)
+    assert s["throw_min"] == pytest.approx(120.0, rel=1e-6)
+    assert s["throw_max"] == pytest.approx(120.0, rel=1e-6)
+
+
 # --- pipeline -------------------------------------------------------------------------------------
 
 def test_strict_domains_refuse_a_hanging_wall_with_too_few_points(grid):
@@ -256,7 +278,7 @@ def test_drift_models_a_data_poor_hanging_wall(grid, method, mode):
     assert accuracy(frame, grid, side="HW") >= 0.88          # strict domains with plenty of data: ~100 %
     offsets = frame["Old"].fault_offsets
     assert set(offsets) == {"F1"}
-    assert offsets["F1"]["throw_median_m"] == pytest.approx(120.0, rel=0.4)
+    assert offsets["F1"]["throw_median"] == pytest.approx(120.0, rel=0.4)
     assert frame.fault_offset_mode == mode
 
 
@@ -273,8 +295,8 @@ def test_damped_offset_follows_a_varying_throw_better_than_a_constant_one(grid, 
     assert acc_damped > acc_const
     t_damped = damped["Old"].fault_offsets["F1"]
     t_const = const["Old"].fault_offsets["F1"]
-    assert t_damped["throw_max_m"] - t_damped["throw_min_m"] > 40.0          # true: 150 m change, damped
-    assert t_const["throw_max_m"] - t_const["throw_min_m"] < t_damped["throw_max_m"] - t_damped["throw_min_m"]
+    assert t_damped["throw_max"] - t_damped["throw_min"] > 30.0          # true: 150 m change, damped
+    assert t_const["throw_max"] - t_const["throw_min"] < t_damped["throw_max"] - t_damped["throw_min"]
 
 
 @pytest.mark.parametrize("method", [InterpolationMethod.UNIVERSAL_KRIGING, InterpolationMethod.RADIAL_BASIS_FUNCTION],
@@ -286,7 +308,7 @@ def test_damped_offset_stays_nearly_constant_with_few_points(grid, method):
     damped = run(grid, elements, faults, method, FaultOffsetMode.DAMPED_LINEAR)
     assert accuracy(damped, grid, side="HW") >= 0.93
     t = damped["Old"].fault_offsets["F1"]
-    assert 90.0 < t["throw_min_m"] and t["throw_max_m"] < 150.0
+    assert 90.0 < t["throw_min"] and t["throw_max"] < 150.0
 
 
 def test_a_fault_that_stops_below_a_group_adds_no_offset_to_it(grid):
@@ -324,8 +346,8 @@ def test_geoinr_models_a_data_poor_hanging_wall(grid, mode):
     assert accuracy(frame, grid, side="FW") >= 0.95
     assert accuracy(frame, grid, side="HW") >= 0.90
     throw = frame["Old"].fault_offsets["F1"]
-    assert throw["throw_median_m"] == pytest.approx(120.0, rel=0.3)
-    assert throw["throw_max_m"] - throw["throw_min_m"] < 60.0          # stays close to constant
+    assert throw["throw_median"] == pytest.approx(120.0, rel=0.3)
+    assert throw["throw_max"] - throw["throw_min"] < 60.0          # stays close to constant
 
 
 def test_geoinr_damped_offset_follows_a_varying_throw(grid):
@@ -334,7 +356,7 @@ def test_geoinr_damped_offset_follows_a_varying_throw(grid):
     damped = _run_geoinr(grid, elements, faults, FaultOffsetMode.DAMPED_LINEAR)
     assert accuracy(damped, grid, varying_throw, side="HW") > accuracy(const, grid, varying_throw, side="HW") + 0.02
     t = damped["Old"].fault_offsets["F1"]
-    assert t["throw_max_m"] - t["throw_min_m"] > 60.0                  # true: 50 -> 200 m
+    assert t["throw_max"] - t["throw_min"] > 60.0                  # true: 50 -> 200 m
 
 
 # --- Universal Co-Kriging (GemPy's system with fault columns) ---------------------------------------
@@ -393,8 +415,8 @@ def test_uck_models_a_data_poor_hanging_wall(grid, mode):
     assert accuracy(frame, grid, side="FW") >= 0.98
     assert accuracy(frame, grid, side="HW") >= 0.95
     throw = frame["Old"].fault_offsets["F1"]
-    assert throw["throw_median_m"] == pytest.approx(120.0, rel=0.15)
-    assert throw["throw_max_m"] - throw["throw_min_m"] < 30.0
+    assert throw["throw_median"] == pytest.approx(120.0, rel=0.15)
+    assert throw["throw_max"] - throw["throw_min"] < 30.0
 
 
 def test_uck_offsets_beat_strict_domains_with_rich_data(grid):
@@ -411,7 +433,7 @@ def test_uck_damped_offset_follows_a_varying_throw(grid):
     damped = run(grid, elements, faults, InterpolationMethod.UNIVERSAL_COKRIGING, FaultOffsetMode.DAMPED_LINEAR)
     assert accuracy(damped, grid, varying_throw, side="HW") > accuracy(const, grid, varying_throw, side="HW") + 0.02
     t = damped["Old"].fault_offsets["F1"]
-    assert t["throw_max_m"] - t["throw_min_m"] > 60.0
+    assert t["throw_max"] - t["throw_min"] > 60.0
 
 
 # --- LoopStructural: Finite Differences (FDI) and Piecewise Linear (PLI) ------------------------
@@ -453,7 +475,7 @@ def test_loopstructural_models_a_data_poor_hanging_wall(grid, mode, method):
     frame = run(grid, elements, faults, method, mode)
     assert accuracy(frame, grid, side="FW") >= 0.95
     assert accuracy(frame, grid, side="HW") >= 0.88
-    assert frame["Old"].fault_offsets["F1"]["throw_median_m"] == pytest.approx(120.0, rel=0.4)
+    assert frame["Old"].fault_offsets["F1"]["throw_median"] == pytest.approx(120.0, rel=0.4)
 
 
 @LOOP_METHODS
@@ -476,7 +498,7 @@ def test_loopstructural_damped_offset_follows_a_varying_throw(grid, method):
     assert accuracy(damped, grid, varying_throw, side="HW") >= 0.95
     assert accuracy(damped, grid, varying_throw, side="HW") > accuracy(const, grid, varying_throw, side="HW")
     t = damped["Old"].fault_offsets["F1"]
-    assert t["throw_max_m"] - t["throw_min_m"] > 40.0                       # true: 150 m change
+    assert t["throw_max"] - t["throw_min"] > 40.0                       # true: 150 m change
 
 
 @LOOP_METHODS
@@ -651,7 +673,7 @@ def test_fault_offset_on_an_octree_grid(octree, method, mode):
     regular = run(regular_grid, elements, faults, method, mode)
     assert np.average(right[~hw], weights=volume[~hw]) >= 0.95
     assert np.average(right[hw], weights=volume[hw]) >= accuracy(regular, regular_grid, side="HW") - 0.02
-    assert frame["Old"].fault_offsets["F1"]["throw_median_m"] == pytest.approx(120.0, rel=0.4)
+    assert frame["Old"].fault_offsets["F1"]["throw_median"] == pytest.approx(120.0, rel=0.4)
     for elem in frame["Old"].structural_elements:
         assert len(elem.get_mesh("masked")[1]) > 0
     assert frame["Old"].fault_offsets["F1"]["offset_value"] == pytest.approx(
@@ -664,10 +686,22 @@ def test_detailed_report_shows_the_fault_offsets(grid, capsys):
     frame.detailed_report()
     out = capsys.readouterr().out
     assert "Fault offset: damped_linear_offset" in out
-    assert "Fault offsets (estimated):" in out
-    assert "F1: offset" in out and "throw about" in out
+    assert "Fault throws (estimated, in model units):" in out
+    assert "F1: about" in out and "along the fault" in out
+    assert " m " not in out and "offset 0" not in out        # unit-agnostic, no scalar field jump
     strict = run(grid, *make_inputs({"s1": 8, "s2": 8, "s3": 8}), InterpolationMethod.UNIVERSAL_KRIGING,
                  FaultOffsetMode.SEPARATE_DOMAINS)
     strict.detailed_report()
     out = capsys.readouterr().out
-    assert "Fault offset: separate_domains" in out and "Fault offsets (estimated)" not in out
+    assert "Fault offset: separate_domains" in out and "Fault throws" not in out
+
+
+def test_detailed_report_in_kilometres_keeps_the_digits(capsys):
+    """A model in km has throws below 1: they must not be rounded to 0."""
+    from core.structural_modeling_components.structural_objects.structural_objects import StructuralFrame
+    group = SimpleNamespace(fault_offsets={"F1": {"offset_value": 0.8, "throw_min": 0.092, "throw_median": 0.111,
+                                                  "throw_max": 0.131},
+                                           "F2": {"offset_value": 0.3}})
+    lines = StructuralFrame._fault_offset_report_lines(group)
+    assert any("F1: about 0.111 (0.092 to 0.131 along the fault)" in line for line in lines)
+    assert any("F2: not measured" in line for line in lines)

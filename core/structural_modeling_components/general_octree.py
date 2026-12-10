@@ -395,6 +395,7 @@ def _fit_group_with_fault_drift(
         terms, band_points,
         field=lambda xyz, sides: fitted.evaluate(xyz, sides),
         spacing=tuple(frame.grid.finest_spacing),
+        isovalues=list(fitted.scalar_values.values()),
     )
     log_fault_offsets(group)
     return by_domain

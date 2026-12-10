@@ -613,11 +613,20 @@ def build_fault_drift_terms(frame: StructuralFrame, drift_faults: list) -> Fault
 
 
 def _fault_band_points(frame: StructuralFrame, fault) -> np.ndarray:
-    """Cell centres within about one cell of a fault surface (for the throw summary).
+    """Points on a fault surface, where the throw summary is measured.
 
-    Same band as the domain pairs of the fault model (``compute_domain_pairs_from_fault_band``).
+    The vertices of the fault's surface mesh (as on the Octree Grid). Without a mesh, the cell
+    centres within about one cell of the fault: the band of the domain pairs of the fault model
+    (``compute_domain_pairs_from_fault_band``), which can be much wider where the fault field's
+    gradient is uneven.
     """
-    sf =np.asarray(fault.scalar_field, dtype=np.float64)
+    try:
+        verts, _ = fault.get_mesh(FaultMeshType.UNMASKED)
+        if verts is not None and len(verts):
+            return np.asarray(verts, dtype=np.float64).reshape(-1, 3)
+    except (ValueError, KeyError, AttributeError):
+        pass
+    sf = np.asarray(fault.scalar_field, dtype=np.float64)
     spacing = frame.grid.spacing
     gx, gy, gz = np.gradient(sf, *spacing, edge_order=1)
     med = float(np.nanmedian(np.sqrt(gx * gx + gy * gy + gz * gz)))
@@ -700,6 +709,7 @@ def _interpolate_group_with_fault_drift(
         terms, band_points,
         field=lambda xyz, sides: fitted.evaluate(xyz, sides),
         spacing=frame.grid.spacing,
+        isovalues=list(fitted.scalar_values.values()),
     )
     log_fault_offsets(group)
     return padded_acc, comps
