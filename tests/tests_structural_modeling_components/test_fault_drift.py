@@ -552,16 +552,45 @@ def test_methods_without_drift_support_are_refused(grid, monkeypatch):
         general.validate_interpolation_inputs(frame=frame, fault_frame=frame.fault_frame)
 
 
-def test_without_a_fault_model_the_offset_option_changes_nothing(grid):
+def test_without_a_fault_model_the_offset_option_changes_nothing(grid, caplog):
+    """... and Python users are warned that it has no effect."""
     elements, _ = make_inputs({"s1": 8, "s2": 8, "s3": 8})
     results = []
     for mode in (FaultOffsetMode.SEPARATE_DOMAINS, FaultOffsetMode.CONSTANT):
         frame = general.build_structural_frame(input_data_elements=elements, grid=grid)
         frame["Old"].set_interpolation_method(InterpolationMethod.UNIVERSAL_KRIGING)
         frame.fault_offset_mode = mode
+        caplog.clear()
         results.append(general.compute_structural_model(frame, extract_meshes=False).structural_frame)
+        warned = any("has no effect: the model has no fault model" in r.getMessage() for r in caplog.records)
+        assert warned == (mode == FaultOffsetMode.CONSTANT)
     np.testing.assert_array_equal(results[0].lith_block, results[1].lith_block)
     assert results[1]["Old"].fault_offsets is None
+
+
+def test_offset_option_without_an_active_fault_is_warned(grid, caplog):
+    """A fault model whose fault cuts no group (fault activity): the option has no effect."""
+    elements, faults = make_inputs({"s1": 8, "s2": 8, "s3": 8})
+    frame = general.build_structural_frame(input_data_elements=elements, grid=grid,
+                                           fault_model_results=fault_model(grid, faults))
+    frame.fault_activity["F1"] = len(frame.structural_groups)          # active for no group
+    frame.fault_offset_mode = FaultOffsetMode.CONSTANT
+    general.compute_structural_model(frame, extract_meshes=False)
+    assert any("no group is cut by an active fault" in r.getMessage() for r in caplog.records)
+
+
+def test_fault_offset_given_as_text(grid):
+    """Python users may assign a plain string: a valid one works, a typo gets a clear error."""
+    elements, faults = make_inputs({"s2": 3})
+    frame = general.build_structural_frame(input_data_elements=elements, grid=grid,
+                                           fault_model_results=fault_model(grid, faults))
+    frame.fault_offset_mode = "constant"
+    with pytest.raises(ValueError, match="Unknown fault offset 'constant'.*'constant_offset'"):
+        general.compute_structural_model(frame, extract_meshes=False)
+    frame.fault_offset_mode = "constant_offset"
+    result = general.compute_structural_model(frame, extract_meshes=False).structural_frame
+    assert result.fault_offset_mode is FaultOffsetMode.CONSTANT
+    assert set(result["Old"].fault_offsets) == {"F1"}
 
 
 def test_pre_check_reports_an_unsupported_method(grid):

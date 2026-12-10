@@ -104,6 +104,7 @@ from core.structural_modeling_components.interpolator_functions.fault_drift impo
     FAULT_DRIFT_MAX_POINTS,
     FaultDriftTerms,
     FaultSideField,
+    check_fault_offset_mode,
     drift_faults_for_group,
     log_fault_offsets,
     summarize_offsets,
@@ -282,6 +283,7 @@ def validate_interpolation_inputs(
         A single error listing ALL detected issues so the user can fix them
         together rather than discovering them one by one.
     """
+    check_fault_offset_mode(frame, warn=False)        # compute_structural_model warns
     if isinstance(frame.grid, OctreeGrid):
         # Fault domains of an octree are stored per fault-model cell: same assignment as
         # the octree pipeline (the cell containing a point; nearest boundary cell outside).
@@ -1205,6 +1207,7 @@ def compute_structural_model(
         Results object containing the updated (deepcopied) structural frame with
         scalar fields, masks, and meshes.
     """
+    check_fault_offset_mode(frame)
     if isinstance(frame.grid, OctreeGrid):
         # Separate octree path; the regular-grid pipeline below stays as it is.
         logger.info("Validating interpolation inputs ...")

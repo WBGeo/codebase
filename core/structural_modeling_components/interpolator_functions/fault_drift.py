@@ -499,6 +499,35 @@ def drift_faults_for_group(frame, group_idx: int) -> list:
     return [f for f in ff.fault_elements if group_idx >= frame.fault_activity[f.name]]
 
 
+def check_fault_offset_mode(frame, warn: bool = True) -> None:
+    """
+    Check ``frame.fault_offset_mode`` before a model is computed.
+
+    The frame does not validate assignments, so a plain string is accepted there: a valid one
+    (e.g. ``"constant_offset"``) is converted to the enum, anything else raises a ``ValueError``
+    that lists the options. With ``warn``, an offset option that has no effect (no fault model,
+    or no group cut by an active fault) is reported as a warning.
+    """
+    mode = frame.fault_offset_mode
+    if not isinstance(mode, FaultOffsetMode):
+        try:
+            mode = FaultOffsetMode(mode)
+        except ValueError:
+            options = ", ".join(f"'{m.value}'" for m in FaultOffsetMode)
+            raise ValueError(f"Unknown fault offset {mode!r}. Use one of {options} "
+                             f"(or FaultOffsetMode.SEPARATE_DOMAINS, .CONSTANT, .DAMPED_LINEAR).") from None
+        frame.fault_offset_mode = mode
+    if not warn or mode == FaultOffsetMode.SEPARATE_DOMAINS:
+        return
+    if frame.fault_frame is None:
+        logger.warning("Fault offset '%s' has no effect: the model has no fault model. Every group is "
+                       "interpolated as one block, as with 'separate_domains'.", mode.value)
+        return
+    if not any(drift_faults_for_group(frame, i) for i in range(len(frame.structural_groups))):
+        logger.warning("Fault offset '%s' has no effect: no group is cut by an active fault (see the fault "
+                       "activity). The model is the same as with 'separate_domains'.", mode.value)
+
+
 def log_fault_offsets(group) -> None:
     """Log the estimated offsets of a group (``group.fault_offsets``)."""
     for name, entry in (group.fault_offsets or {}).items():
