@@ -13,7 +13,7 @@ No mutation of the passed `group` is performed.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple, TypeAlias, Union
+from typing import Any, Dict, Optional, Sequence, Tuple, TypeAlias, Union
 
 import logging
 import numpy as np
@@ -34,8 +34,10 @@ from core.structural_modeling_components.interpolator_functions.minimum_data imp
     points_support_polynomial,
 )
 
-if TYPE_CHECKING:
-    from core.structural_modeling_components.interpolator_functions.fault_drift import FaultDriftTerms
+from core.structural_modeling_components.interpolator_functions.fault_drift import (
+    FaultDriftTerms,
+    solve_with_fault_drift,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -191,7 +193,7 @@ def fit_group_radial_basis_function(
     extent: Optional[Extent6] = None,  # unused here: an RBF has no support mesh
     group_surface_points_df: pd.DataFrame,
     group_orientations_points_df: Optional[pd.DataFrame] = None,  # unused here
-    fault_drift: Optional["FaultDriftTerms"] = None,
+    fault_drift: Optional[FaultDriftTerms] = None,
 ) -> Union[RBFFittedField, "DriftRBFFittedField"]:
     """
     Fit the RBF scalar field of a single structural group without evaluating it.
@@ -374,8 +376,7 @@ class DriftRBFFittedField:
     _CHUNK_ENTRIES: int = 10_000_000
 
     def __init__(self, coords: FloatArray, vals: FloatArray, scalar_values: Dict[str, float],
-                 axis_scaling: FloatArray, params: Any, fault_drift: "FaultDriftTerms") -> None:
-        from core.structural_modeling_components.interpolator_functions.fault_drift import solve_with_fault_drift
+                 axis_scaling: FloatArray, params: Any, fault_drift: FaultDriftTerms) -> None:
         self.scalar_values = scalar_values
         self.fault_drift = fault_drift
         self._axis_scaling = np.asarray(axis_scaling, dtype=np.float64)

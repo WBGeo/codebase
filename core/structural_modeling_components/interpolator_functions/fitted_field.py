@@ -9,7 +9,7 @@ during refinement, so they use ``fit_group_*`` functions that return a
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Protocol, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, Optional, Protocol, Sequence, Tuple, Union
 
 import numpy as np
 import numpy.typing as npt
@@ -19,11 +19,12 @@ from pykrige.ok3d import OrdinaryKriging3D
 from pykrige.uk3d import UniversalKriging3D
 from scipy.spatial.distance import cdist
 
-if TYPE_CHECKING:
-    from core.structural_modeling_components.interpolator_functions.fault_drift import (
-        DriftSolution,
-        FaultDriftTerms,
-    )
+from core.structural_modeling_components.interpolator_functions.fault_drift import (
+    DriftSolution,
+    FaultDriftTerms,
+    solve_discrete_with_fault_drift,
+    solve_with_fault_drift,
+)
 
 FloatArray = npt.NDArray[np.floating]
 Extent6 = Tuple[float, float, float, float, float, float]
@@ -143,7 +144,7 @@ class LoopStructuralFittedField:
     """
 
     def __init__(self, model: Any, feature_name: str, scale: bool, scalar_values: Dict[str, float],
-                 fault_drift: Optional["FaultDriftTerms"] = None,
+                 fault_drift: Optional[FaultDriftTerms] = None,
                  fault_coefficients: Optional[FloatArray] = None) -> None:
         self._model = model
         self._feature_name = feature_name
@@ -176,7 +177,7 @@ def fit_loopstructural_with_fault_drift(
         model: Any,
         feature_name: str,
         scalar_values: Dict[str, float],
-        fault_drift: "FaultDriftTerms",
+        fault_drift: FaultDriftTerms,
 ) -> LoopStructuralFittedField:
     """
     Solve a LoopStructural foliation (FDI or PLI, not yet built) with fault offset columns.
@@ -195,10 +196,6 @@ def fit_loopstructural_with_fault_drift(
     import logging
 
     from LoopStructural.interpolators import DiscreteInterpolator
-
-    from core.structural_modeling_components.interpolator_functions.fault_drift import (
-        solve_discrete_with_fault_drift,
-    )
 
     builder = model[feature_name].builder
     interpolator = builder.interpolator
@@ -260,7 +257,7 @@ class KrigingFittedField:
             kriging: Union[OrdinaryKriging3D, UniversalKriging3D],
             scalar_values: Dict[str, float],
             n_closest_points: Union[int, None] = None,
-            fault_drift: Optional["FaultDriftTerms"] = None,
+            fault_drift: Optional[FaultDriftTerms] = None,
     ) -> None:
         if isinstance(kriging, UniversalKriging3D) and (kriging.specified_drift or kriging.functional_drift):
             raise NotImplementedError("Only the 'regional_linear' drift is supported for evaluation at points.")
@@ -272,7 +269,7 @@ class KrigingFittedField:
         self.fault_drift = fault_drift
         self._regional_linear = isinstance(kriging, UniversalKriging3D) and kriging.regional_linear_drift
         self._data = np.column_stack((kriging.X_ADJUSTED, kriging.Y_ADJUSTED, kriging.Z_ADJUSTED))
-        self._drift_solution: Optional["DriftSolution"] = None
+        self._drift_solution: Optional[DriftSolution] = None
         self._weights = None if n_closest_points is not None else self._dual_weights()
 
     @property
@@ -294,7 +291,6 @@ class KrigingFittedField:
         n = self._data.shape[0]
         a = self._kriging_matrix()
         if self.fault_drift is not None:
-            from core.structural_modeling_components.interpolator_functions.fault_drift import solve_with_fault_drift
             data_orig = np.column_stack((k.X_ORIG, k.Y_ORIG, k.Z_ORIG))
             self._drift_solution = solve_with_fault_drift(
                 kernel_matrix=a[:n, :n],

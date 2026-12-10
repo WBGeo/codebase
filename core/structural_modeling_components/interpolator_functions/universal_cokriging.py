@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import uuid
-from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence, Tuple, TypeAlias
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
@@ -28,8 +28,10 @@ import gempy as gp
 from core.structural_modeling_components.interpolator_functions.fitted_field import Extent6
 from core.structural_modeling_components.structural_modeling_utility.surface_mesh_gradients import normalize_vectors
 
-if TYPE_CHECKING:
-    from core.structural_modeling_components.interpolator_functions.fault_drift import FaultDriftTerms
+from core.structural_modeling_components.interpolator_functions.fault_drift import (
+    FaultDriftTerms,
+    solve_with_fault_drift,
+)
 
 # -----------------------------------------------------------------------------
 # Type aliases (readability only)
@@ -184,7 +186,7 @@ class GemPyDriftFittedField(GemPyFittedField):
 
     fault_terms_additive = False
 
-    def __init__(self, geo_model: Any, element_names: List[str], fault_drift: "FaultDriftTerms",
+    def __init__(self, geo_model: Any, element_names: List[str], fault_drift: FaultDriftTerms,
                  surface_points_df: pd.DataFrame, raw_surface_spacing: float = 1.0) -> None:
         import dataclasses
         self._geo_model = geo_model
@@ -232,7 +234,7 @@ class GemPyDriftFittedField(GemPyFittedField):
 
 
 def _solve_gempy_system_with_fault_drift(geo_model: Any, interp_input: Any, kernel_options: Any,
-                                         fault_drift: "FaultDriftTerms"):
+                                         fault_drift: FaultDriftTerms):
     """
     GemPy's co-kriging matrix and right-hand side, extended by the fault columns and solved.
 
@@ -245,7 +247,6 @@ def _solve_gempy_system_with_fault_drift(geo_model: Any, interp_input: Any, kern
     from gempy_engine.modules.kernel_constructor import kernel_constructor_interface as kc
     from gempy_engine.modules.kernel_constructor._kernels_assembler import create_cov_kernel
     from gempy_engine.modules.kernel_constructor._vectors_preparation import cov_vectors_preparation
-    from core.structural_modeling_components.interpolator_functions.fault_drift import solve_with_fault_drift
 
     kernel_data = cov_vectors_preparation(interp_input, kernel_options)
     A = np.asarray(create_cov_kernel(kernel_data, kernel_options), dtype=np.float64)
@@ -280,7 +281,7 @@ def _solve_gempy_system_with_fault_drift(geo_model: Any, interp_input: Any, kern
     )
 
 
-def _fault_column_derivative(fault_drift: "FaultDriftTerms", points: FloatArray, axis: int) -> FloatArray:
+def _fault_column_derivative(fault_drift: FaultDriftTerms, points: FloatArray, axis: int) -> FloatArray:
     """
     Derivative of the fault columns along one axis at points, the side of each fault held constant:
     0 for the constant terms, ``F / span_axis`` for the slope term along that axis.
@@ -304,7 +305,7 @@ def fit_group_universal_cokriging(
     extent: Extent6,
     group_surface_points_df: pd.DataFrame,
     group_orientations_points_df: pd.DataFrame,
-    fault_drift: Optional["FaultDriftTerms"] = None,
+    fault_drift: Optional[FaultDriftTerms] = None,
 ) -> GemPyFittedField:
     """
     Fit the GemPy (Universal Co-Kriging) scalar field of a single structural group without evaluating it.

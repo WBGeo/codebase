@@ -36,7 +36,7 @@ Expected attributes on params
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, TypeAlias
+from typing import Any, Dict, Optional, Tuple, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
@@ -50,8 +50,7 @@ from core.structural_modeling_components.interpolator_functions.fitted_field imp
     fit_loopstructural_with_fault_drift,
 )
 
-if TYPE_CHECKING:
-    from core.structural_modeling_components.interpolator_functions.fault_drift import FaultDriftTerms
+from core.structural_modeling_components.interpolator_functions.fault_drift import FaultDriftTerms
 
 # -----------------------------------------------------------------------------
 # Type aliases (readability only)
@@ -124,7 +123,7 @@ def fit_group_finite_differences(
     extent: Extent6,
     group_surface_points_df: pd.DataFrame,
     group_orientations_points_df: pd.DataFrame,
-    fault_drift: Optional["FaultDriftTerms"] = None,
+    fault_drift: Optional[FaultDriftTerms] = None,
 ) -> LoopStructuralFittedField:
     """
     Fit the FDI scalar field of a single structural group without evaluating it.

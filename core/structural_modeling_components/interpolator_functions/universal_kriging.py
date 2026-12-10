@@ -16,7 +16,7 @@ drift, a + b·x + c·y + d·z) and always uses all points.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, TypeAlias
+from typing import Any, Dict, Optional, Tuple, TypeAlias
 import warnings
 
 import numpy as np
@@ -35,8 +35,7 @@ from core.structural_modeling_components.interpolator_functions.minimum_data imp
     points_support_polynomial,
 )
 
-if TYPE_CHECKING:
-    from core.structural_modeling_components.interpolator_functions.fault_drift import FaultDriftTerms
+from core.structural_modeling_components.interpolator_functions.fault_drift import FaultDriftTerms
 
 FloatArray: TypeAlias = npt.NDArray[np.floating]
 ScalarFieldAndValues: TypeAlias = Tuple[np.ndarray, Dict[str, float]]
@@ -123,7 +122,7 @@ def fit_group_universal_kriging(
     extent: Optional[Extent6] = None,  # unused here: kriging has no support mesh
     group_surface_points_df: pd.DataFrame,
     group_orientations_points_df: Optional[pd.DataFrame] = None,  # unused here
-    fault_drift: Optional["FaultDriftTerms"] = None,
+    fault_drift: Optional[FaultDriftTerms] = None,
 ) -> KrigingFittedField:
     """
     Fit the Universal Kriging scalar field of a single structural group without evaluating it.

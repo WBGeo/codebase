@@ -38,7 +38,7 @@ import os
 import warnings
 import time
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Dict, Iterator, Optional, Sequence, Tuple, TypeAlias
+from typing import Any, Dict, Iterator, Optional, Sequence, Tuple, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
@@ -49,8 +49,7 @@ import torch.nn as nn
 
 from core.structural_modeling_components.structural_objects.structural_objects import FaultOffsetMode
 
-if TYPE_CHECKING:
-    from core.structural_modeling_components.interpolator_functions.fault_drift import FaultDriftTerms
+from core.structural_modeling_components.interpolator_functions.fault_drift import FaultDriftTerms
 
 
 
@@ -233,7 +232,7 @@ class GeoINRFittedField:
         network: "ConcatMLP",
         extent: Tuple[float, float, float, float, float, float],
         scalar_values: Dict[str, float],
-        fault_drift: Optional["FaultDriftTerms"] = None,
+        fault_drift: Optional[FaultDriftTerms] = None,
         fault_coefficients: Optional[FloatArray] = None,
     ) -> None:
         self._network = network
@@ -271,7 +270,7 @@ class _TorchFaultDrift:
     loss. The slopes get an L2 penalty, the counterpart of the Gaussian prior of the kernel methods.
     """
 
-    def __init__(self, terms: "FaultDriftTerms", points: np.ndarray, extent, label_spacing: float,
+    def __init__(self, terms: FaultDriftTerms, points: np.ndarray, extent, label_spacing: float,
                  device) -> None:
         self.terms = terms
         self.sides = torch.tensor(terms.sides(points), dtype=torch.float32, device=device)
@@ -313,7 +312,7 @@ def fit_group_geo_inr(
     extent: Tuple[float, float, float, float, float, float],
     group_surface_points_df: pd.DataFrame,
     group_orientations_points_df: Optional[pd.DataFrame] = None,
-    fault_drift: Optional["FaultDriftTerms"] = None,
+    fault_drift: Optional[FaultDriftTerms] = None,
 ) -> GeoINRFittedField:
     """
     Train the GeoINR network of a single structural group without evaluating it on a grid.
@@ -795,7 +794,7 @@ def train_stratigraphic_mlp(
     lr: float = 0.001,
     alpha: float = 0.1,
     lambda_g: float = 0.05,
-    fault_drift: Optional["FaultDriftTerms"] = None,
+    fault_drift: Optional[FaultDriftTerms] = None,
     drift_points: Optional[np.ndarray] = None,
     label_spacing: float = 1.0,
 ) -> Tuple[ConcatMLP, np.ndarray, Optional[np.ndarray]]:

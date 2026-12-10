@@ -11,7 +11,7 @@ The function does NOT mutate the passed `group`.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, TypeAlias
+from typing import Any, Dict, Optional, Tuple, TypeAlias
 import logging
 import warnings
 
@@ -29,8 +29,7 @@ from core.structural_modeling_components.interpolator_functions.minimum_data imp
     add_phantom_element,
 )
 
-if TYPE_CHECKING:
-    from core.structural_modeling_components.interpolator_functions.fault_drift import FaultDriftTerms
+from core.structural_modeling_components.interpolator_functions.fault_drift import FaultDriftTerms
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +135,7 @@ def fit_group_ordinary_kriging(
     extent: Optional[Extent6] = None,  # unused here: kriging has no support mesh
     group_surface_points_df: pd.DataFrame,
     group_orientations_points_df: Optional[pd.DataFrame] = None,  # unused here
-    fault_drift: Optional["FaultDriftTerms"] = None,
+    fault_drift: Optional[FaultDriftTerms] = None,
 ) -> KrigingFittedField:
     """
     Fit the Ordinary Kriging scalar field of a single structural group without evaluating it.
