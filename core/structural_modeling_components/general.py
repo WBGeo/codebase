@@ -107,6 +107,7 @@ from core.structural_modeling_components.interpolator_functions.fault_drift impo
     check_fault_offset_mode,
     drift_faults_for_group,
     log_fault_offsets,
+    restrict_to_estimable_faults,
     summarize_offsets,
 )
 from core.structural_modeling_components.interpolator_functions.geoinr import fit_group_geo_inr
@@ -660,6 +661,9 @@ def _interpolate_group_with_fault_drift(
     and the estimated offsets (``group.fault_offsets``).
     """
     terms = build_fault_drift_terms(frame, drift_faults)
+    # Faults whose offset the data cannot determine (e.g. no data on one side) get no offset term.
+    drift_faults, terms, not_estimable = restrict_to_estimable_faults(
+        drift_faults, terms, surface_points[["X", "Y", "Z"]].to_numpy(), group.name)
     fitted = fault_drift_fit_dispatch[group.interpolation_method](
         group=group,
         extent=tuple(frame.grid.extent),
@@ -705,12 +709,12 @@ def _interpolate_group_with_fault_drift(
 
     # Estimated offsets, in value units and as approximate throw next to each fault.
     band_points = {f.name: _fault_band_points(frame, f) for f in drift_faults}
-    group.fault_offsets = summarize_offsets(
+    group.fault_offsets = {**summarize_offsets(
         terms, band_points,
         field=lambda xyz, sides: fitted.evaluate(xyz, sides),
         spacing=frame.grid.spacing,
         isovalues=list(fitted.scalar_values.values()),
-    )
+    ), **not_estimable}
     log_fault_offsets(group)
     return padded_acc, comps
 

@@ -60,6 +60,7 @@ from core.structural_modeling_components.interpolator_functions.fault_drift impo
     FaultDriftTerms,
     drift_faults_for_group,
     log_fault_offsets,
+    restrict_to_estimable_faults,
     summarize_offsets,
 )
 from core.structural_modeling_components.interpolator_functions.fitted_field import (
@@ -363,6 +364,9 @@ def _fit_group_with_fault_drift(
     """
     from core.structural_modeling_components.general import fault_drift_fit_dispatch
     terms = build_fault_drift_terms_octree(frame, drift_faults)
+    # Faults whose offset the data cannot determine (e.g. no data on one side) get no offset term.
+    drift_faults, terms, not_estimable = restrict_to_estimable_faults(
+        drift_faults, terms, surface_points[["X", "Y", "Z"]].to_numpy(), group.name)
     fitted = fault_drift_fit_dispatch[group.interpolation_method](
         group=group,
         extent=fit_extent(frame.grid),
@@ -391,12 +395,12 @@ def _fit_group_with_fault_drift(
             band_points[f.name] = np.asarray(verts, dtype=np.float64)
         except (ValueError, KeyError, AttributeError):
             pass
-    group.fault_offsets = summarize_offsets(
+    group.fault_offsets = {**summarize_offsets(
         terms, band_points,
         field=lambda xyz, sides: fitted.evaluate(xyz, sides),
         spacing=tuple(frame.grid.finest_spacing),
         isovalues=list(fitted.scalar_values.values()),
-    )
+    ), **not_estimable}
     log_fault_offsets(group)
     return by_domain
 

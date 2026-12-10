@@ -198,6 +198,19 @@ def test_fault_columns_and_damping():
     np.testing.assert_allclose(damped.offsets([1.0, 0.0, 2.0, 0.0], pts)[:, 0], [1.0, 1.0, 0.0])  # 1 + 2 y'
 
 
+def test_offsets_the_data_cannot_determine_are_dropped():
+    """A fault with all points on one side, or one that splits the points exactly like another fault,
+    has an undetermined offset (its column equals the constant term or the other fault's column)."""
+    from core.structural_modeling_components.interpolator_functions.fault_drift import estimable_fault_indices
+    both = np.array([[200.0, 400.0, 300.0], [300.0, 100.0, 200.0], [800.0, 400.0, 300.0], [700.0, 600.0, 100.0]])
+    one_side = both[:2]
+    terms = FaultDriftTerms(faults=[_plane_side("A")], mode=FaultOffsetMode.CONSTANT, extent=EXTENT)
+    assert estimable_fault_indices(terms, both) == [0]
+    assert estimable_fault_indices(terms, one_side) == []
+    twins = FaultDriftTerms(faults=[_plane_side("A"), _plane_side("B")], mode=FaultOffsetMode.DAMPED_LINEAR,
+                            extent=EXTENT)
+    assert estimable_fault_indices(twins, both) == [0]
+
 def test_separate_domains_is_not_a_drift_mode():
     with pytest.raises(ValueError, match="CONSTANT or DAMPED_LINEAR"):
         FaultDriftTerms(faults=[], mode=FaultOffsetMode.SEPARATE_DOMAINS, extent=EXTENT)
@@ -573,6 +586,25 @@ def test_methods_without_drift_support_are_refused(grid, monkeypatch):
     with pytest.raises(ValueError, match="cannot do yet"):
         general.validate_interpolation_inputs(frame=frame, fault_frame=frame.fault_frame)
 
+
+@pytest.mark.parametrize("method", [InterpolationMethod.UNIVERSAL_KRIGING, InterpolationMethod.RADIAL_BASIS_FUNCTION,
+                                    PLI, FDI], ids=lambda m: m.name)
+def test_a_fault_without_data_on_one_side_gets_no_offset(grid, method, caplog, capsys):
+    """No hanging-wall data at all: the offset is undetermined. The fault gets no offset term (warned,
+    shown in the report) instead of a singular system (kernel methods: least-squares fallback that
+    spoils the fit) or an arbitrary offset (damped LoopStructural system). The footwall is unaffected;
+    the hanging wall continues the footwall layers without an offset."""
+    elements, faults = make_inputs({}, normals=True)
+    frame = run(grid, elements, faults, method, FaultOffsetMode.CONSTANT)
+    assert frame["Old"].fault_offsets == {"F1": {"offset_value": 0.0, "not_estimable": 1.0}}
+    assert any("fault 'F1': no offset estimated, because all surface points of the group lie on one side"
+               in r.getMessage() for r in caplog.records)
+    assert accuracy(frame, grid, side="FW") >= 0.95
+    no_fault = expected_units_at(grid.grid_coordinates, throw=lambda y: np.zeros_like(np.asarray(y, dtype=float)))
+    hw = hanging_wall(grid.grid_coordinates)
+    assert float((frame.lith_block.ravel() == no_fault)[hw].mean()) >= 0.8          # fold extrapolated: ~0.86-0.88
+    frame.detailed_report()
+    assert "F1: no offset (the data of the group cannot determine it" in capsys.readouterr().out
 
 def test_without_a_fault_model_the_offset_option_changes_nothing(grid, caplog):
     """... and Python users are warned that it has no effect."""

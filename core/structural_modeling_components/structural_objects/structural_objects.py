@@ -289,7 +289,8 @@ class StructuralGroup(BaseModel):
     # Fault offsets estimated for this group when it is interpolated across its faults (fault drift):
     # per fault name, 'offset_value' (jump of the scalar field, at the model centre) and the throw
     # (vertical separation of the horizons at the fault, in model units), 'throw_min' / 'throw_median' /
-    # 'throw_max'. None otherwise.
+    # 'throw_max'. 'not_estimable' = 1.0 marks a fault whose offset the group's data cannot determine
+    # (offset 0, the layers continue across it). None otherwise.
     fault_offsets: Optional[dict[str, dict[str, float]]] = Field(default=None)
 
     @model_validator(mode="before")
@@ -659,7 +660,10 @@ class StructuralFrame(_PerCellResults, BaseModel):
             return []
         lines = ["  ├─ Fault throws (estimated, in model units):"]
         for fault, entry in group.fault_offsets.items():
-            if "throw_median" in entry:
+            if entry.get("not_estimable"):
+                lines.append(f"  │   {fault}: no offset (the data of the group cannot determine it, "
+                             f"e.g. no data on one side; the layers continue across the fault)")
+            elif "throw_median" in entry:
                 lines.append(f"  │   {fault}: about {entry['throw_median']:.3g} "
                              f"({entry['throw_min']:.3g} to {entry['throw_max']:.3g} along the fault)")
             else:

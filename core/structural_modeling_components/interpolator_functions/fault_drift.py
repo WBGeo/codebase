@@ -526,6 +526,70 @@ def summarize_offsets(
     return summary
 
 
+def estimable_fault_indices(terms: FaultDriftTerms, xyz: FloatArray) -> List[int]:
+    """
+    Indices of the faults whose offset the surface points ``xyz`` of a group can determine.
+
+    An offset is estimated from the difference between the data on the two sides of a fault. If
+    all points lie on one side, the fault's side column is constant over the data, the same as the
+    constant term of the interpolation, and the offset is undetermined: a kernel system becomes
+    singular (and its least-squares fallback also spoils the other offsets), and a damped discrete
+    system returns an arbitrary value that shifts the whole block beyond the fault. The same holds
+    for a fault that separates the data exactly like another fault. A fault is kept if its side
+    column adds to the rank of the constant column and the columns of the faults kept before it.
+    """
+    points = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
+    if not len(terms.faults) or not len(points):
+        return []
+    sides = terms.sides(points)
+    basis = np.ones((len(points), 1))
+    kept: List[int] = []
+    for j in range(sides.shape[1]):
+        candidate = np.column_stack([basis, sides[:, j]])
+        if np.linalg.matrix_rank(candidate) > basis.shape[1]:
+            basis = candidate
+            kept.append(j)
+    return kept
+
+
+# Entry of ``group.fault_offsets`` for a fault whose offset the group's data cannot determine.
+NOT_ESTIMABLE_KEY: str = "not_estimable"
+
+
+def restrict_to_estimable_faults(drift_faults: list, terms: FaultDriftTerms, xyz: FloatArray,
+                                 group_name: str) -> Tuple[list, FaultDriftTerms, Dict[str, Dict[str, float]]]:
+    """
+    Drop the faults whose offset the group's surface points cannot determine
+    (:func:`estimable_fault_indices`).
+
+    Returns the remaining faults, their terms, and the ``fault_offsets`` entries of the dropped
+    faults (offset 0). Across a dropped fault the group's field continues without an offset. Every
+    dropped fault is reported as a warning.
+    """
+    kept = estimable_fault_indices(terms, xyz)
+    if len(kept) == len(drift_faults):
+        return drift_faults, terms, {}
+    points = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
+    sides = terms.sides(points) if len(points) else np.empty((0, len(drift_faults)))
+    dropped: Dict[str, Dict[str, float]] = {}
+    for j, fault in enumerate(drift_faults):
+        if j in kept:
+            continue
+        n_pos = int(sides[:, j].sum()) if len(points) else 0
+        n_short = min(n_pos, len(points) - n_pos)
+        if n_short == 0:
+            reason = "all surface points of the group lie on one side of the fault"
+        else:
+            reason = "the surface points of the group are split by this fault exactly as by another fault"
+        logger.warning("Group '%s', fault '%s': no offset estimated, because %s. The layers continue across "
+                       "this fault without an offset.", group_name, terms.faults[j].name, reason)
+        dropped[terms.faults[j].name] = {"offset_value": 0.0, NOT_ESTIMABLE_KEY: 1.0}
+    remaining = [drift_faults[j] for j in kept]
+    restricted = FaultDriftTerms(faults=[terms.faults[j] for j in kept], mode=terms.mode, extent=terms.extent,
+                                 slope_prior=terms.slope_prior)
+    return remaining, restricted, dropped
+
+
 def drift_faults_for_group(frame, group_idx: int) -> list:
     """
     Faults whose offset enters the interpolation of a group as fault drift terms.
@@ -572,6 +636,8 @@ def check_fault_offset_mode(frame, warn: bool = True) -> None:
 def log_fault_offsets(group) -> None:
     """Log the estimated throws of a group (``group.fault_offsets``), in model units."""
     for name, entry in (group.fault_offsets or {}).items():
+        if entry.get(NOT_ESTIMABLE_KEY):
+            continue  # already reported as a warning
         if "throw_median" in entry:
             logger.info("Group '%s', fault '%s': throw about %.3g model units (%.3g to %.3g along the fault).",
                         group.name, name, entry["throw_median"], entry["throw_min"], entry["throw_max"])
