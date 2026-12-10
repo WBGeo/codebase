@@ -146,6 +146,11 @@ frame = general.build_structural_frame(input_data_elements=data_elements,
                                        fault_model_results=fault_model_result
                                        )
 
+# Give the fault a damage zone: every cell within 60 m of the fault surface (on each side, in the
+# groups the fault cuts) becomes the rock unit "fault_damage_zone". The fault itself stays a 2D
+# surface inside the zone (the fault core). 0 removes the zone again.
+frame.set_fault_damage_zone("fault", 60)
+
 frame.detailed_report()
 
 # Plot the input data (2D and 3D possible)
@@ -212,7 +217,8 @@ structural_model_result = load_structural_model(model_file)
 # Implicit structured mesh
 mesh_implicit_structured = create_implicit_structured_mesh(geomodel_result=structural_model_result)
 
-# Explicit unstructured mesh (contains the fault as its own 2D block, which GOLEM uses)
+# Explicit unstructured mesh (the damage zone is a volume of its own; the fault is a 2D block inside
+# it, which GOLEM uses)
 mesh_explicit_unstructured = create_unstructured_mesh_data(
     geomodel_result=structural_model_result,
     tolerance=50,
@@ -328,12 +334,18 @@ golem_workspace = os.environ.get("GOLEM_PROJECT_DIR", "./projects")
 #%% 3.1 Rock, fault and fluid properties
 
 # One entry per rock unit of the structural model (used by GOLEM and by the SfePy alternative in section 4)
+# Fault rock (low porosity and permeability compared with the host rock); use higher values for a conduit.
+fault_rock_properties = RockUnitProperties(
+    name="fault_damage_zone", porosity=0.02, permeability=1e-19, k_solid=0.5, rho_c_solid=2.3e6
+)
 rock_properties = {
     "basement": RockUnitProperties(name="basement", porosity=0.05, permeability=1e-15, k_solid=3.0, rho_c_solid=2.2e6),
     "rock1": RockUnitProperties(name="rock1", porosity=0.15, permeability=1e-14, k_solid=2.5, rho_c_solid=2.2e6),
     "rock2": RockUnitProperties(name="rock2", porosity=0.15, permeability=1e-14, k_solid=2.5, rho_c_solid=2.2e6),
     "rock3": RockUnitProperties(name="rock3", porosity=0.15, permeability=1e-14, k_solid=2.0, rho_c_solid=2.1e6),
     "rock4": RockUnitProperties(name="rock4", porosity=0.15, permeability=1e-14, k_solid=2.0, rho_c_solid=2.1e6),
+    # the fault's damage zone is a rock unit too
+    "fault_damage_zone": fault_rock_properties,
 }
 fluid = FluidProperties(
     viscosity=1.0e-3,
@@ -341,20 +353,15 @@ fluid = FluidProperties(
     density=1000,
     fluid_modulus=2.2e9,
 )
-# Fault rock (low porosity and permeability compared with the host rock); use higher values for a conduit.
-# SfePy (section 4) assigns it to a damage zone of cells along the fault.
-fault_zone_properties = RockUnitProperties(
-    name="fault_zone", porosity=0.02, permeability=1e-19, k_solid=0.5, rho_c_solid=2.3e6
-)
-# GOLEM represents the fault as the mesh's 2D fault block. It uses the fault rock values from
-# above; the aperture scales the lower-dimensional fault elements.
+# GOLEM also simulates the fault core, the mesh's 2D fault block inside the damage zone. It uses
+# the fault rock values from above; the aperture scales the lower-dimensional fault elements.
 golem_fault_properties = GolemFaultProperties(
     name="fault",
-    porosity=fault_zone_properties.porosity,
-    permeability=fault_zone_properties.permeability,
-    k_solid=fault_zone_properties.k_solid,
-    rho_c_solid=fault_zone_properties.rho_c_solid,
-    fluid_modulus=fault_zone_properties.fluid_modulus,
+    porosity=fault_rock_properties.porosity,
+    permeability=fault_rock_properties.permeability,
+    k_solid=fault_rock_properties.k_solid,
+    rho_c_solid=fault_rock_properties.rho_c_solid,
+    fluid_modulus=fault_rock_properties.fluid_modulus,
     aperture=40,
 )
 
@@ -362,7 +369,6 @@ golem_fault_properties = GolemFaultProperties(
 
 golem_problem = GolemHydrothermalProblemBuilder(
     mesh_results=mesh_explicit_unstructured,
-    geomodel_result=structural_model_result,
     rock_properties=rock_properties,
     fault_properties=golem_fault_properties,
     fluid=fluid,
@@ -372,6 +378,7 @@ golem_problem = GolemHydrothermalProblemBuilder(
     t_bottom=60.0,
     end_time=5.0e11,
     num_steps=3,
+    # zone_only_faults=["fault"],  # simulate the fault by its damage zone only (without the 2D fault)
 )
 
 # Check the material assignment before running the solver
@@ -400,14 +407,14 @@ plot_cross_section_2D(golem_results, "T", origin=(1250, 500, 500), normal=(0, 1,
 
 #%% 3.3 GOLEM: custom input file
 
-# Simulate with a hand-written GOLEM input file instead of the generated one (custom problem)
+# Simulate with a hand-written GOLEM input file instead of the generated one (custom problem).
+# The file refers to the blocks of the unstructured mesh above (see its header).
 with open(cwd + "/examples/synthetic_examples/model2/input_data/simulation_files/custom_hydrothermal.i",
           encoding="utf-8") as f:
     custom_golem_input = f.read()
 custom_golem_problem = GolemCustomBuilder(
     input_file_contents=custom_golem_input,
     mesh_results=mesh_explicit_unstructured,
-    geomodel_result=structural_model_result,
 )
 plot_builder_materials(custom_golem_problem, show_edges=True)
 plot_builder_materials(custom_golem_problem, property_name="porosity_initial")
@@ -491,7 +498,6 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(1250, 500, 500), normal
 #     problem=GolemCustomBuilder(
 #         input_file_contents=reservoir_input,
 #         mesh_results=reservoir_mesh,
-#         geomodel_result=structural_model_result,
 #     ),
 #     image_name=golem_image,
 #     workspace_dir=golem_workspace,
@@ -508,20 +514,20 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(1250, 500, 500), normal
 
 # SfePy runs inside the WBGeo Python environment (no Docker needed for the solver itself). The
 # simulations use the PETSc solver and need petsc4py (e.g. in Docker). Without it, pass
-# linear_solver="iterative" to the generated problem; the custom input files use PETSc themselves.
+# linear_solver="direct" to the generated problem (robust for the permeability contrast of the
+# damage zone); the custom input file uses PETSc if available, otherwise a direct solver.
 # The rock, fault and fluid properties are the ones of section 3.1.
 
 #%% 4.1 SfePy: generated hydrothermal problem
 
-# The fault gets its own material in a damage zone of cells along it (fault_zone_properties).
+# SfePy has no fault elements: a fault only acts as its damage zone (section 1.5), a rock unit with
+# its own properties (section 3.1). Without a damage zone the fault is not considered (the builder
+# logs a warning).
 # builder = SfepyHydrothermalProblemBuilder(
 #     mesh_results=mesh_explicit_unstructured,
-#     geomodel_result=structural_model_result,
 #     rock_properties=rock_properties,
 #     fluid=fluid,
 #     include_flow=True,
-#     fault_zone_properties=fault_zone_properties,
-#     fault_zone_n_voxels=1,
 #     end_time=5.0e11,
 #     num_steps=3,
 #     print_linear_residuals=True,
@@ -548,15 +554,12 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(1250, 500, 500), normal
 #%% 4.2 SfePy: custom input file
 
 # Simulate with a hand-written SfePy input file instead of the generated one (custom problem).
-# custom_hydrothermal.py solves the same two-stage problem (pressure, Darcy velocity, heat) with the
-# fault damage zone; it agrees with the generated problem within solver tolerance (see its docstring).
+# The file refers to the mesh groups (volume blocks) of the unstructured mesh above (see its docstring).
 # with open(cwd + "/examples/synthetic_examples/model2/input_data/simulation_files/custom_hydrothermal.py") as f:
 #     custom_input_file_contents = f.read()
 # custom_builder = SfepyCustomBuilder(
 #     input_file_contents=custom_input_file_contents,
 #     mesh_results=mesh_explicit_unstructured,
-#     geomodel_result=structural_model_result,
-#     fault_zone_n_voxels=1,
 # )
 # plot_builder_materials(custom_builder)
 # plot_builder_materials(custom_builder, property_name="porosity")
@@ -598,6 +601,7 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(1250, 500, 500), normal
 #                                               grid=grid_octree,
 #                                               fault_model_results=fault_model_result_octree
 #                                               )
+# frame_octree.set_fault_damage_zone("fault", 60)  # the same damage zone as in section 1
 # structural_model_result_octree = general.compute_structural_model(
 #     frame_octree,
 #     extract_meshes=True,
@@ -647,12 +651,9 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(1250, 500, 500), normal
 # 15 minutes; "iterative" does not converge because of the fault zone's strong permeability contrast.
 # builder_octree = SfepyHydrothermalProblemBuilder(
 #     mesh_results=mesh_octree_informed,
-#     geomodel_result=structural_model_result_octree,
 #     rock_properties=rock_properties,
 #     fluid=fluid,
 #     include_flow=True,
-#     fault_zone_properties=fault_zone_properties,
-#     fault_zone_n_voxels=1,
 #     end_time=5.0e11,
 #     num_steps=3,
 # )

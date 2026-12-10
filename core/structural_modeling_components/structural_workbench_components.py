@@ -20,7 +20,8 @@ from core.structural_modeling_components.structural_objects.grids import grid_cl
 from core.structural_modeling_components.structural_model_export import (StructuralModelExportFormat,
                                                                          export_structural_model as _export)
 from core.structural_modeling_components.structural_model_file import FILE_EXTENSION, load_structural_model
-from core.structural_modeling_components.structural_objects.structural_objects import GeoMeshType, FaultMeshType
+from core.structural_modeling_components.structural_objects.structural_objects import (
+  GeoMeshType, FaultMeshType, damage_zone_name)
 from core import workbench_palette as palette
 
 
@@ -69,6 +70,14 @@ class StructuralFrameInputOptions_Frame(pydantic.BaseModel):
 class StructuralFrameInputOptions_Root(pydantic.BaseModel):
   frame: typing.Dict[str, StructuralFrameInputOptions_Frame]
   faults: typing.Dict[str, str] = {} # fault -> group name
+  # fault -> damage zone margin (distance on each side of the fault, model units); 0 or missing = no zone
+  damage_zones: typing.Dict[str, typing.Optional[float]] = {}
+  # fault -> FAULT_CUTS_BASEMENT (default) or FAULT_ENDS_AT_BASEMENT
+  basement: typing.Dict[str, str] = {}
+
+
+FAULT_CUTS_BASEMENT = "cuts the basement"
+FAULT_ENDS_AT_BASEMENT = "ends at the basement"
 
 
 @wbgeo_type(name='StructuralFrameInputOptions', color=palette.PARAMETER,
@@ -174,6 +183,26 @@ def structural_modeling_smart_options(data_elements: InputData_StructuralElement
     [CtrlSelect(label=fault_elem.name, id=fault_elem.name, options=fault_options) for
      fault_elem in fault_model.fault_frame.fault_elements]
                          ))
+    ret.append(CtrlGroup(id='damage_zones', inner=
+    [CtrlLabel(label='Fault Damage Zone Margin (0 = none): ')]
+    +
+    [CtrlFloat(label=fault_elem.name, id=fault_elem.name, defaultValue=0.0,
+               description='Distance from the fault surface on each side, in model units (e.g. m). '
+                           'Every cell this close to the fault, in the groups the fault cuts, becomes the '
+                           f'lithology {damage_zone_name(fault_elem.name)}. 0: no damage zone, the fault stays '
+                           'a 2D surface only.')
+     for fault_elem in fault_model.fault_frame.fault_elements]
+                         ))
+    ret.append(CtrlGroup(id='basement', inner=
+    [CtrlLabel(label='Fault and Basement: ')]
+    +
+    [CtrlSelect(label=fault_elem.name, id=fault_elem.name,
+                options=[FAULT_CUTS_BASEMENT, FAULT_ENDS_AT_BASEMENT], defaultValue=FAULT_CUTS_BASEMENT,
+                description='cuts the basement: the fault and its damage zone continue into the basement '
+                            '(below the oldest formation). ends at the basement: both end at the top of the '
+                            'basement, where there is basement on both sides of the fault.')
+     for fault_elem in fault_model.fault_frame.fault_elements]
+                         ))
   return CtrlGroup(id='root', inner=ret)
     # CtrlGroup(id='faults', inner=[CtrlLabel(label='Faults: (WIP) ')]) # show nothing for faults
 
@@ -232,7 +261,32 @@ def _build_frame_with_options(elements: InputData_StructuralElements,
       if group_name != '<All>':
         frame.set_fault_activity_by_group(fault_name=fault_name, group_name=group_name)
 
+  if options and options.root and options.root.damage_zones and frame.fault_frame is not None:
+    for fault_name, margin in options.root.damage_zones.items():
+      if margin:
+        frame.set_fault_damage_zone(fault_name, margin)
+
+  if options and options.root and options.root.basement and frame.fault_frame is not None:
+    for fault_name, choice in options.root.basement.items():
+      if choice == FAULT_ENDS_AT_BASEMENT and fault_name in (frame.fault_activity or {}):
+        frame.set_fault_cuts_basement(fault_name, False)
+
   return frame
+
+
+def pre_check_damage_zones(elements: InputData_StructuralElements,
+                           grid: typing.Union[grid_classes.RegularGrid, grid_classes.OctreeGrid],
+                           fault_model: typing.Optional[FaultModelResults] = None,
+                           options: SmartStructuralFrameInputOptions = None) -> None:
+  """
+  Pre-check: the fault damage zones in the options are valid for this model: a
+  finite margin of at least 0, for faults of the connected fault model.
+  """
+  margins = {name: margin for name, margin in (options.root.damage_zones.items()
+                                               if options and options.root else {}.items()) if margin}
+  if not margins or fault_model is None:
+    return
+  _build_frame_with_options(elements, grid, fault_model, options)  # raises for an invalid margin
 
 
 def check_interpolation_inputs(elements: InputData_StructuralElements,
@@ -257,7 +311,8 @@ def check_interpolation_inputs(elements: InputData_StructuralElements,
                  return_name='structural_model',  # the name for the returned-port
                  input_checks=[general_faults.check_fault_model_not_crosscutting,
                                check_interpolation_inputs,
-                               pre_check_fault_model_grid],
+                               pre_check_fault_model_grid,
+                               pre_check_damage_zones],
                  positionInGroup=880,
                  )  # inputs are handled via the method signature
 def structural_modeling(
@@ -274,28 +329,35 @@ def structural_modeling(
   connected, interpolation is performed per fault domain so that formations
   are correctly offset across faults. The optional smart options input allows
   selecting the interpolation method (e.g. RBF, Kriging) and tuning its
-  parameters per stratigraphic group.
+  parameters per stratigraphic group, the groups each fault cuts, and a damage
+  zone per fault: with a margin above 0, every cell within that distance of the
+  fault, in the groups it cuts, becomes the lithology <fault>_damage_zone. Per
+  fault you can also choose whether it cuts the basement (default) or ends at
+  the top of the basement, together with its damage zone.
 
   The output contains the lithology block, scalar fields, and surface meshes
-  for all geological formations and — if present — fault surfaces.
+  for all geological formations, damage zones and — if present — fault surfaces.
 
   :param elements: Structural input data including surface points, orientations, and group mapping.
   :param grid: The computation grid defining the model domain.
   :param fault_model: Optional fault model output from the Compute Fault Model component.
       Must have cross_cutting=False (raises ValueError otherwise) -- a
       cross-cutting fault model has no domain map to interpolate against.
-  :param options: Optional smart options for interpolation method and parameter selection.
+  :param options: Optional smart options: interpolation method and parameters per group, fault activity
+      damage zone margin and whether the fault cuts the basement, per fault.
   :return: StructuralModelResults containing scalar fields, lithology block, and surface meshes.
 
   Raises:
       ValueError: fault_model is connected and has cross_cutting=True, or was
-          computed on a different grid than the one connected here.
+          computed on a different grid than the one connected here, or a
+          damage zone is invalid (see pre_check_damage_zones).
   """
   # Pre-checks can be ignored/skipped by a caller (see docs/developers/components.md),
   # so also enforced here rather than relying solely on the Workbench's
   # input_checks catching the connection.
   general_faults.check_fault_model_not_crosscutting(fault_model)
   pre_check_fault_model_grid(grid, fault_model)
+  pre_check_damage_zones(elements, grid, fault_model, options)
 
   # The interpolation input check (check_interpolation_inputs) runs again inside
   # compute_structural_model, before any interpolation.

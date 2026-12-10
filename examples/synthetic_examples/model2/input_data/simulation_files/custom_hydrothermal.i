@@ -1,4 +1,9 @@
 # Solving hydrothermal problem
+#
+# Written for the unstructured mesh of WBGeo1.0_model2.py (fault damage zone of 60 m;
+# tolerance=50, mesh_size=50, curve_mesh_size=5). Blocks are referred to by name: the rock
+# units basement, fault_damage_zone, rock1-rock4 (3D) and the fault (2D, material_type = FRAC),
+# so the file keeps working when other mesh settings change the block order.
 
 [Mesh]
   [input_mesh]
@@ -125,9 +130,9 @@
 []
 
 [Materials]
-  [./block_1]
+  [./basement]
     type = GolemMaterialTHSUPG
-    block = 1
+    block = basement
     porosity_initial = 0.05
     porosity_uo = porosity_1
     permeability_initial = 1e-15
@@ -142,12 +147,13 @@
     solid_heat_capacity_uo = solid_heat_capacity_1
     solid_density_uo = solid_density_1
   [../]
-  [./block_2]
+  # fault_damage_zone (the fault rock, as a volume)
+  [./fault_damage_zone]
     type = GolemMaterialTHSUPG
-    block = 2
-    porosity_initial = 0.15
+    block = fault_damage_zone
+    porosity_initial = 0.02
     porosity_uo = porosity_2
-    permeability_initial = 1e-14
+    permeability_initial = 1e-19
     permeability_uo = permeability_2
     fluid_viscosity_initial = 0.001
     fluid_viscosity_uo = fluid_viscosity_2
@@ -159,9 +165,9 @@
     solid_heat_capacity_uo = solid_heat_capacity_2
     solid_density_uo = solid_density_2
   [../]
-  [./block_3]
+  [./rock1]
     type = GolemMaterialTHSUPG
-    block = 3
+    block = rock1
     porosity_initial = 0.15
     porosity_uo = porosity_3
     permeability_initial = 1e-14
@@ -176,9 +182,9 @@
     solid_heat_capacity_uo = solid_heat_capacity_3
     solid_density_uo = solid_density_3
   [../]
-  [./block_4]
+  [./rock2]
     type = GolemMaterialTHSUPG
-    block = 4
+    block = rock2
     porosity_initial = 0.15
     porosity_uo = porosity_4
     permeability_initial = 1e-14
@@ -193,9 +199,9 @@
     solid_heat_capacity_uo = solid_heat_capacity_4
     solid_density_uo = solid_density_4
   [../]
-  [./block_5]
+  [./rock3]
     type = GolemMaterialTHSUPG
-    block = 5
+    block = rock3
     porosity_initial = 0.15
     porosity_uo = porosity_5
     permeability_initial = 1e-14
@@ -210,14 +216,12 @@
     solid_heat_capacity_uo = solid_heat_capacity_5
     solid_density_uo = solid_density_5
   [../]
-  [./block_6]
+  [./rock4]
     type = GolemMaterialTHSUPG
-    block = 6
-    material_type = FRAC
-    fracture_aperture_uo = fracture_aperture_6
-    porosity_initial = 0.02
+    block = rock4
+    porosity_initial = 0.15
     porosity_uo = porosity_6
-    permeability_initial = 1e-19
+    permeability_initial = 1e-14
     permeability_uo = permeability_6
     fluid_viscosity_initial = 0.001
     fluid_viscosity_uo = fluid_viscosity_6
@@ -228,6 +232,25 @@
     solid_thermal_conductivity_uo = solid_thermal_conductivity_6
     solid_heat_capacity_uo = solid_heat_capacity_6
     solid_density_uo = solid_density_6
+  [../]
+  [./fault]
+    type = GolemMaterialTHSUPG
+    block = fault
+    material_type = FRAC
+    fracture_aperture_uo = fracture_aperture_7
+    porosity_initial = 0.02
+    porosity_uo = porosity_7
+    permeability_initial = 1e-19
+    permeability_uo = permeability_7
+    fluid_viscosity_initial = 0.001
+    fluid_viscosity_uo = fluid_viscosity_7
+    fluid_density_initial = 1000.0
+    fluid_density_uo = fluid_density_7
+    fluid_thermal_conductivity_uo = fluid_thermal_conductivity_7
+    fluid_heat_capacity_uo = fluid_heat_capacity_7
+    solid_thermal_conductivity_uo = solid_thermal_conductivity_7
+    solid_heat_capacity_uo = solid_heat_capacity_7
+    solid_density_uo = solid_density_7
   [../]
 []
 
@@ -309,12 +332,12 @@
   [../]
   [./solid_thermal_conductivity_2]
     type = GolemSolidThermalConductivityConstant
-    value = 2.5
+    value = 0.5
     execute_on = 'INITIAL'
   [../]
   [./solid_heat_capacity_2]
     type = GolemSolidHeatCapacityConstant
-    value = 846.1538461538462
+    value = 884.6153846153846
     execute_on = 'INITIAL'
   [../]
   [./solid_density_2]
@@ -391,12 +414,12 @@
   [../]
   [./solid_thermal_conductivity_4]
     type = GolemSolidThermalConductivityConstant
-    value = 2.0
+    value = 2.5
     execute_on = 'INITIAL'
   [../]
   [./solid_heat_capacity_4]
     type = GolemSolidHeatCapacityConstant
-    value = 807.6923076923077
+    value = 846.1538461538462
     execute_on = 'INITIAL'
   [../]
   [./solid_density_4]
@@ -473,12 +496,12 @@
   [../]
   [./solid_thermal_conductivity_6]
     type = GolemSolidThermalConductivityConstant
-    value = 0.5
+    value = 2.0
     execute_on = 'INITIAL'
   [../]
   [./solid_heat_capacity_6]
     type = GolemSolidHeatCapacityConstant
-    value = 884.6153846153846
+    value = 807.6923076923077
     execute_on = 'INITIAL'
   [../]
   [./solid_density_6]
@@ -486,7 +509,48 @@
     value = 2600.0
     execute_on = 'INITIAL'
   [../]
-  [./fracture_aperture_6]
+  [./porosity_7]
+    type = GolemPorosityConstant
+    execute_on = 'INITIAL'
+  [../]
+  [./permeability_7]
+    type = GolemPermeabilityConstant
+    execute_on = 'INITIAL'
+  [../]
+  [./fluid_density_7]
+    type = GolemFluidDensityConstant
+    execute_on = 'INITIAL'
+  [../]
+  [./fluid_viscosity_7]
+    type = GolemFluidViscosityConstant
+    execute_on = 'INITIAL'
+  [../]
+  [./fluid_thermal_conductivity_7]
+    type = GolemFluidThermalConductivityConstant
+    value = 0.6
+    execute_on = 'INITIAL'
+  [../]
+  [./fluid_heat_capacity_7]
+    type = GolemFluidHeatCapacityConstant
+    value = 4186.0
+    execute_on = 'INITIAL'
+  [../]
+  [./solid_thermal_conductivity_7]
+    type = GolemSolidThermalConductivityConstant
+    value = 0.5
+    execute_on = 'INITIAL'
+  [../]
+  [./solid_heat_capacity_7]
+    type = GolemSolidHeatCapacityConstant
+    value = 884.6153846153846
+    execute_on = 'INITIAL'
+  [../]
+  [./solid_density_7]
+    type = GolemSolidDensityConstant
+    value = 2600.0
+    execute_on = 'INITIAL'
+  [../]
+  [./fracture_aperture_7]
     type = GolemFractureApertureConstant
     value = 40.0
     execute_on = 'INITIAL'

@@ -128,6 +128,14 @@ frame.set_fault_activity_by_group(fault_name="fault5", group_name="D")
 
 frame.fault_activity_verbose
 
+# Optional: Fault damage zones. Every cell within the margin (m, on each side) of a fault, in the
+# groups the fault cuts, becomes a lithology of its own, <fault>_damage_zone. Faults without a
+# margin stay 2D surfaces only (here fault4). Where zones overlap, the nearest fault wins.
+# frame.set_fault_damage_zone("fault1", 40)
+# frame.set_fault_damage_zone("fault2", 20)
+# frame.set_fault_damage_zone("fault3", 60)
+# frame.set_fault_damage_zone("fault5", 30)
+
 #%% 1.7 Interpolation settings (optional)
 
 # Set another interpolation method per group

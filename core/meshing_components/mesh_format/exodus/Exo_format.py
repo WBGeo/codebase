@@ -1219,6 +1219,15 @@ class ExodusInput:
                 ),
             )
 
+            # MeshResults.block_names (rock units, faults, wells) where the mesh
+            # has them, so GOLEM files can say block = 'rock1'; otherwise
+            # generic names. Matched by identity: elements may be a subset.
+            mesh_names = getattr(self.mesh, "block_names", None) or []
+            name_of_block = {
+                id(block): name
+                for block, name in zip(self.mesh.elements, mesh_names)
+            }
+
             block_names = []
 
             for i, block in enumerate(
@@ -1230,7 +1239,9 @@ class ExodusInput:
                     block
                 )
 
-                block_names.append( f"block_{i}_{cell_type}" )
+                block_names.append(
+                    name_of_block.get(id(block), f"block_{i}_{cell_type}")
+                )
 
             self.write_string_array( eb_names, block_names, )
 

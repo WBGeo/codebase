@@ -3,7 +3,16 @@ import pandas as pd
 import pytest
 
 
+import json
+
+from pydantic_core import to_jsonable_python
+
+from core.object_components import StructuralModelResults
+from core.structural_modeling_components import structural_model_file as smf
 from core.structural_modeling_components.structural_objects.structural_objects import (  # type: ignore
+    DAMAGE_ZONE_COLORS,
+    DAMAGE_ZONE_DEFAULT_COLOR,
+    DamageZone,
     StructuralElement,
     StructuralGroup,
     StructuralFrame,
@@ -373,3 +382,161 @@ def test_structural_frame_detach_fault_frame_clears_state():
     assert sf.fault_frame is None
     assert sf.fault_activity is None
     assert sf.fault_activity_verbose is None
+
+
+# -----------------------------------------------------------------------------
+# Damage zones
+# -----------------------------------------------------------------------------
+def _frame_with_faults(*fault_names: str) -> StructuralFrame:
+    sf = StructuralFrame(structural_groups=[
+        StructuralGroup(name="G1", structural_elements=[StructuralElement(name="e1")]),
+        StructuralGroup(name="G2", structural_elements=[StructuralElement(name="e2")]),
+    ])
+    sf.grid = make_grid()
+    ff = FaultFrame([FaultElement(name) for name in fault_names])
+    ff.set_grid(sf.grid)
+    ff.set_domain_map(np.zeros(sf.grid.resolution, dtype=np.int32))
+    sf.set_fault_frame(ff)
+    return sf
+
+
+def test_no_damage_zones_by_default():
+    sf = _frame_with_faults("F1")
+    assert sf.damage_zones == []
+    assert sf.get_damage_zone("F1") is None
+    assert StructuralFrame().damage_zones == []
+
+
+def test_set_change_and_remove_a_damage_zone():
+    sf = _frame_with_faults("F1", "F2")
+    sf.set_fault_damage_zone("F1", 20)
+    zone = sf.get_damage_zone("F1")
+    assert isinstance(zone, DamageZone) and isinstance(zone, StructuralElement)
+    assert (zone.name, zone.fault_name, zone.margin) == ("F1_damage_zone", "F1", 20.0)
+    assert zone.color in DAMAGE_ZONE_COLORS
+    assert zone.id is None  # assigned when the model is computed
+    assert sf.get_damage_zone("F2") is None  # mixed model: F2 stays a 2D fault only
+
+    zone.set_color("#123456")
+    sf.set_fault_damage_zone("F1", 35.5)
+    assert sf.get_damage_zone("F1") is zone and zone.margin == 35.5 and zone.color == "#123456"
+
+    sf.set_fault_damage_zone("F1", 0)
+    assert sf.damage_zones == [] and sf.get_damage_zone("F1") is None
+    sf.set_fault_damage_zone("F1", 0)  # removing a zone that doesn't exist is fine
+
+
+def test_damage_zones_follow_the_fault_order():
+    sf = _frame_with_faults("F1", "F2", "F3")
+    sf.set_fault_damage_zone("F3", 5)
+    sf.set_fault_damage_zone("F1", 5)
+    assert [z.fault_name for z in sf.damage_zones] == ["F1", "F3"]
+
+
+@pytest.mark.parametrize("margin", [-1, float("nan"), float("inf")])
+def test_damage_zone_rejects_bad_margins(margin):
+    sf = _frame_with_faults("F1")
+    with pytest.raises(ValueError, match="margin"):
+        sf.set_fault_damage_zone("F1", margin)
+
+
+def test_damage_zone_needs_a_fault_frame_and_a_known_fault():
+    sf = StructuralFrame(structural_groups=[StructuralGroup(name="G1", structural_elements=[])])
+    with pytest.raises(RuntimeError, match="without a FaultFrame"):
+        sf.set_fault_damage_zone("F1", 10)
+    sf = _frame_with_faults("F1")
+    with pytest.raises(KeyError, match="not found in fault frame"):
+        sf.set_fault_damage_zone("missing", 10)
+
+
+def test_damage_zone_name_must_not_clash_with_a_formation():
+    sf = _frame_with_faults("F1")
+    sf.structural_groups[0].structural_elements.append(StructuralElement(name="F1_damage_zone"))
+    with pytest.raises(ValueError, match="already the name of a formation"):
+        sf.set_fault_damage_zone("F1", 10)
+
+
+def test_attaching_or_detaching_the_fault_frame_removes_the_damage_zones():
+    sf = _frame_with_faults("F1")
+    sf.set_fault_damage_zone("F1", 10)
+    ff = sf.fault_frame
+    sf.set_fault_frame(ff)
+    assert sf.damage_zones == []
+    sf.set_fault_damage_zone("F1", 10)
+    sf.set_fault_frame(None)
+    assert sf.damage_zones == []
+
+
+def test_faults_cut_the_basement_unless_set_to_end_at_it():
+    sf = _frame_with_faults("F1", "F2", "F3")
+    assert all(sf.fault_cuts_basement(name) for name in ("F1", "F2", "F3"))
+    sf.set_fault_cuts_basement("F3", False)
+    sf.set_fault_cuts_basement("F1", False)
+    assert sf.faults_ending_at_basement == ["F1", "F3"]  # in the fault frame's order
+    assert not sf.fault_cuts_basement("F1") and sf.fault_cuts_basement("F2")
+    sf.set_fault_cuts_basement("F1", True)
+    assert sf.faults_ending_at_basement == ["F3"]
+    assert StructuralFrame().faults_ending_at_basement == []
+
+
+def test_basement_setting_needs_a_fault_frame_and_a_known_fault_and_resets_with_it():
+    with pytest.raises(RuntimeError, match="without a FaultFrame"):
+        StructuralFrame(structural_groups=[]).set_fault_cuts_basement("F1", False)
+    sf = _frame_with_faults("F1")
+    with pytest.raises(KeyError, match="not found in fault frame"):
+        sf.set_fault_cuts_basement("missing", False)
+    sf.set_fault_cuts_basement("F1", False)
+    sf.set_fault_frame(sf.fault_frame)
+    assert sf.faults_ending_at_basement == []
+    sf.set_fault_cuts_basement("F1", False)
+    sf.set_fault_frame(None)
+    assert sf.faults_ending_at_basement == []
+
+
+def _assert_same_zones(restored: StructuralFrame, frame: StructuralFrame) -> None:
+    assert [type(z) for z in restored.damage_zones] == [DamageZone] * len(frame.damage_zones)
+    for got, want in zip(restored.damage_zones, frame.damage_zones):
+        assert (got.name, got.fault_name, got.margin, got.color, got.id) ==                (want.name, want.fault_name, want.margin, want.color, want.id)
+        assert got.vertices.keys() == want.vertices.keys()
+        for key in want.vertices:
+            np.testing.assert_allclose(got.vertices[key], want.vertices[key])
+            np.testing.assert_array_equal(got.edges[key], want.edges[key])
+    assert restored.faults_ending_at_basement == frame.faults_ending_at_basement
+
+
+def _frame_with_zones() -> StructuralFrame:
+    sf = _frame_with_faults("F1", "F2")
+    sf.surface_points = surface_points_df(["e1", "e2"])
+    sf.set_fault_damage_zone("F2", 12.5)
+    sf.set_fault_cuts_basement("F1", False)
+    zone = sf.get_damage_zone("F2")
+    zone.set_id(3)
+    zone.set_mesh("masked", np.array([[0.0, 0, 0], [1, 0, 0], [0, 1, 0]]), np.array([[0, 1, 2]], dtype=np.int32))
+    return sf
+
+
+def test_damage_zones_survive_the_runner_round_trip():
+    frame = _frame_with_zones()
+    result = StructuralModelResults(structural_frame=frame)
+    restored = type(result)(**json.loads(json.dumps(to_jsonable_python(result)))).structural_frame
+    _assert_same_zones(restored, frame)
+
+
+def test_damage_zones_survive_the_structural_model_file():
+    frame = _frame_with_zones()
+    loaded = smf.structural_model_from_bytes(
+        smf.structural_model_to_bytes(StructuralModelResults(structural_frame=frame)))
+    _assert_same_zones(loaded.structural_frame, frame)
+
+
+def test_damage_zones_of_different_faults_get_different_default_colours():
+    sf = _frame_with_faults("F1", "F2")
+    sf.set_fault_damage_zone("F1", 20)
+    sf.set_fault_damage_zone("F2", 20)
+    colours = [sf.get_damage_zone(f).color for f in ("F1", "F2")]
+    assert len(set(colours)) == 2 and set(colours) <= set(DAMAGE_ZONE_COLORS)
+    # by the fault's position, so removing and re-adding a zone gives it the same colour again
+    sf.set_fault_damage_zone("F1", 0)
+    sf.set_fault_damage_zone("F1", 30)
+    assert sf.get_damage_zone("F1").color == colours[0]
+    assert DAMAGE_ZONE_DEFAULT_COLOR == DAMAGE_ZONE_COLORS[0]

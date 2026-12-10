@@ -136,13 +136,17 @@ def split_connected_pieces(vertices: NDArray[np.float64], faces: NDArray[np.int6
 
 def collect_surface_pieces(geomodel_result: StructuralModelResults) -> List[SurfacePiece]:
     """
-    Connected pieces of the extended masked meshes of all elements and faults.
+    Connected pieces of the extended masked meshes of all elements, fault damage zones and faults.
+
+    The boundary of a damage zone is a geological surface like a formation's: the
+    zone becomes a volume of its own, and its fault stays a fault piece inside it.
 
     Args:
         geomodel_result: Structural model result computed with extended masked meshes.
 
     Returns:
-        Geological pieces first (youngest group first), then fault pieces.
+        Geological pieces first (youngest group first, then the damage zone
+        boundaries), then fault pieces.
 
     Raises:
         ValueError: If an element or fault has no extended masked mesh, i.e. the
@@ -155,6 +159,7 @@ def collect_surface_pieces(geomodel_result: StructuralModelResults) -> List[Surf
     sources: List[Tuple[str, bool, object]] = [
         (elem.name, False, elem) for group in frame.structural_groups for elem in group.structural_elements
     ]
+    sources += [(zone.name, False, zone) for zone in frame.damage_zones]
     if frame.fault_frame is not None:
         sources += [(fault.name, True, fault) for fault in frame.fault_frame.fault_elements]
 

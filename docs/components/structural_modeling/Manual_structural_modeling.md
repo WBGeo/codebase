@@ -104,6 +104,8 @@ This step combines configuration and computation. The input data, grid, and — 
 - **Interpolation method per group** (optional) — defaults to Radial Basis Function. Set per group with `frame["GroupName"].set_interpolation_method("Universal Co-Kriging")`.
 - **Interpolation parameters** (optional) — default values are estimated from the input data. Override with `frame["GroupName"].configure_interpolation_params(nelements=20000)`.
 - **Fault activity** (only relevant when a fault model is attached) — controls which stratigraphic groups are offset by each fault. `frame.set_fault_activity_by_group(fault_name="Fault-1", group_name="Strat_Series2")` marks the specified group as the youngest one affected. Groups older than or equal to it are interpolated separately in each fault domain; groups younger than it are treated as post-fault and interpolated across the full grid.
+- **Fault damage zones** (optional, per fault) — a fault can get a damage zone: every cell within a **margin** of the fault surface, on either side (zone thickness 2 × margin), becomes a lithology of its own, `<fault>_damage_zone`. In the Workbench, set the margin per fault in the options (**Fault Damage Zone Margin**, 0 = none); in the codebase, `frame.set_fault_damage_zone("Fault-1", 20)` (0 removes the zone). See [Fault damage zones](#fault-damage-zones).
+- **Fault and basement** (optional, per fault) — by default a fault cuts the basement (everything below the oldest formation). It can instead end at the top of the basement, together with its damage zone. In the Workbench, choose **ends at the basement** per fault in the options (**Fault and Basement**); in the codebase, `frame.set_fault_cuts_basement("Fault-1", False)`. See [Faults that end at the basement](#faults-that-end-at-the-basement).
 
 The computation runs the following steps in sequence:
 
@@ -119,6 +121,65 @@ The computation runs the following steps in sequence:
 - **Sufficient data required in every active fault domain.** When a fault is active for a group, the interpolation in each fault domain uses only the data points that fall within that domain. The validation step rejects domains with too few surface points for the chosen method, or without orientations for methods that need them (UCK, FDI, PLI, GeoINR); the minimum for each method is given in its section below. A domain without any surface points of a group is skipped: the group is not interpolated there. Even above the minimum, sparse data in a domain gives a less reliable result.
 
 ---
+
+### Fault damage zones
+
+A damage zone turns the rock around a fault into a rock unit of its own, so that
+meshing and simulation can give it its own properties (a sealing fault gouge, or a
+fracture-enhanced conduit).
+
+- **Which cells:** every cell whose centre lies within the margin of the fault
+  surface. The distance is measured to the fault's extended surface, so the zone has
+  no rounded ends at the model boundary.
+- **Fault activity:** the zone only replaces cells of groups the fault cuts (the
+  basement counts as cut, unless the fault ends at the basement, see below). It
+  reaches up to the base of the youngest group the fault does not cut, on both
+  sides of the fault, and ends flat there.
+- **Mixed models:** faults without a margin have no zone and stay 2D surfaces. The
+  2D fault surface is kept for faults with a zone too (the fault core inside the
+  zone).
+- **Overlapping zones:** where the zones of two faults overlap, each cell goes to
+  the zone of the nearest fault.
+- **Ids and surfaces:** the zones get lithology ids after the formations (in the
+  order of the faults), so the ids of the formations don't change. Each zone has
+  its boundary (the surface at the margin, two sheets) as `masked` and
+  `extended_masked` meshes, which the unstructured mesher uses. A zone never crosses
+  the unconformity, so it has no unmasked surfaces; for the other mesh types, the 3D
+  plot shows its masked surfaces.
+- **Colours:** each zone gets its own default colour, by the position of its fault in
+  the fault model; `frame.get_damage_zone("Fault-1").set_color("#123456")` changes it.
+- **Both grids:** on an Octree Grid the octree refines along the zone boundaries.
+
+A modelled damage zone replaces the formations in its cells for everything
+downstream: meshing and simulation treat it as a rock unit. A simulation that uses
+only the 2D fault core (without the zone) is therefore not possible for a fault with
+a damage zone; remove the zone in the structural model instead.
+
+### Faults that end at the basement
+
+The basement is everything below the base of every group: the cells no formation
+claims (lithology id 0). By default every fault cuts it. A fault set to end at the
+basement (`frame.set_fault_cuts_basement("Fault-1", False)`, or **ends at the
+basement** in the Workbench options) stops at the top of the basement, together
+with its damage zone:
+
+- **Top of the basement** is wherever the basement begins, whichever formation lies
+  directly above it. Where the oldest formation is missing in a fault block (eroded,
+  or never deposited there), the fault ends at the base of the formation that is
+  there instead; where a fault block has no basement within the model, the fault
+  continues to the bottom.
+- **Offset basement top:** if the fault cuts the oldest group, it also offsets the
+  base of that group, so the top of the basement lies deeper on one side of the
+  fault. The fault surface reaches down to where there is basement on both sides,
+  so that it still separates the offset formation from the basement. The damage
+  zone ends at the top of the basement on each side.
+- **Surfaces:** the fault's `masked` and `extended_masked` meshes, the zone's
+  boundary surfaces and the fault line in the 2D plot end there; the `extended_masked`
+  meshes overshoot the top of the basement by one cell, as they do at
+  unconformities, so the unstructured mesher can cut them reliably. The `unmasked`
+  and `extended` fault surfaces are unchanged.
+- **Lithology:** the formations and the basement do not change; the option only
+  affects the fault surfaces and the damage zone.
 
 ## Interpolation Methods
 
