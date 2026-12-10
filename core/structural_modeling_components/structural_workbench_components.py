@@ -302,8 +302,9 @@ def structural_modeling(
       fault model). 'separate_domains' (default): every fault block is interpolated on its own,
       from its own data. 'constant_offset': each group is interpolated once across its faults,
       with one offset per fault estimated from the data, so a block with few data takes the
-      trend of its neighbours. 'damped_linear_offset': like 'constant_offset', but the offset
-      may change gradually along the fault where the data clearly ask for it. The two offset
+      trend of its neighbours. 'damped_linear_offset' (experimental): like 'constant_offset', but
+      the offset may change gradually along the fault where the data clearly ask for it; this can
+      give unrealistic offsets, so compare it with 'constant_offset'. The two offset
       options work with all interpolation methods, on both grids. The estimated offsets are
       reported in the log and stored per group.
   :return: StructuralModelResults containing scalar fields, lithology block, and surface meshes.
