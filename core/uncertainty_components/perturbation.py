@@ -8,17 +8,18 @@ version of an input:
 - orientations: von Mises-Fisher tilt of the pole vector (G_x, G_y, G_z); the spread
   is the angle within which 95 % of the perturbed poles lie.
 
-``perturb_tagged_inputs`` applies them to all tagged fields of an object, e.g. a
-Structural Input Data object, using a spread per field. This is the "hook" an
-ensemble runner calls before a component receives its input: the components
-themselves know nothing about uncertainty. Inputs are never modified; a perturbed
-copy is returned.
+``perturb_tagged_inputs`` applies them to the tagged values of an object, e.g. a
+Structural Input Data object, using a spread per path. ``TaggedInputHook`` is the
+"hook" an ensemble runner applies where an input enters a component: it records which
+tagged values actually reach a component (for the uncertainty setup) and returns a
+perturbed copy. The components themselves know nothing about uncertainty. Inputs are
+never modified.
 """
 
 from __future__ import annotations
 
 import dataclasses
-from typing import Callable, Dict, Mapping, Optional
+from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -26,8 +27,9 @@ from scipy.stats import vonmises_fisher
 
 from core.uncertainty_components.uncertainty_tags import (
     UncertaintyKind,
+    TaggedValue,
     UncertaintyTag,
-    tagged_fields,
+    tagged_values,
 )
 
 POSITION_COLUMNS = ("X", "Y", "Z")
@@ -129,28 +131,99 @@ def perturb(value, tag: UncertaintyTag, spread: float, rng: np.random.Generator)
     return PERTURBATIONS[tag.kind](value, spread, rng)
 
 
+def _parse_path(path: str) -> List[Tuple[str, str]]:
+    """``"a[k].b"`` -> [("attr", "a"), ("key", "k"), ("attr", "b")]."""
+    tokens: List[Tuple[str, str]] = []
+    for part in path.split("."):
+        name, *keys = part.split("[")
+        if name:
+            tokens.append(("attr", name))
+        tokens.extend(("key", k.rstrip("]")) for k in keys)
+    return tokens
+
+
+def _replace(obj, tokens: List[Tuple[str, str]], change: Callable):
+    """A copy of ``obj`` with the value at ``tokens`` replaced by ``change(value)``; obj is not modified."""
+    if not tokens:
+        return change(obj)
+    (kind, name), rest = tokens[0], tokens[1:]
+    if kind == "key":
+        new = dict(obj)
+        new[name] = _replace(obj[name], rest, change)
+        return new
+    new_child = _replace(getattr(obj, name), rest, change)
+    if dataclasses.is_dataclass(obj):
+        values = {f.name: getattr(obj, f.name) for f in dataclasses.fields(obj)}
+        return type(obj)(**{**values, name: new_child})
+    return obj.model_copy(update={name: new_child})
+
+
 def perturb_tagged_inputs(obj, spreads: Mapping[str, Optional[float]], rng: np.random.Generator):
     """
-    A copy of ``obj`` with its tagged fields perturbed.
+    A copy of ``obj`` with its tagged values perturbed.
 
     Args:
         obj: An instance of a Pydantic model or Pydantic dataclass with tagged fields,
             e.g. Structural Input Data.
-        spreads: Spread per field name (see the field's tag for its meaning). Fields that
-            are missing or set to None stay fixed.
+        spreads: Spread per path, as :func:`tagged_values` gives it (for a top-level field
+            simply its name, e.g. ``"surface_points"``). Paths that are missing or set to
+            None stay fixed; tagged fields that are empty in ``obj`` are skipped.
         rng: Random number generator.
 
     Returns:
         A new object of the same type (validated again, e.g. duplicate points removed).
     """
-    tags = {f.path: f.tag for f in tagged_fields(type(obj))}
-    unknown = set(spreads) - set(tags)
+    found = {v.path: v for v in tagged_values(obj)}
+    unknown = set(spreads) - set(found)
     if unknown:
-        raise ValueError(f"No tagged field {sorted(unknown)} in {type(obj).__name__}; "
-                         f"tagged fields: {sorted(tags)}.")
-    changes = {name: perturb(getattr(obj, name), tags[name], spread, rng)
-               for name, spread in spreads.items() if spread is not None}
-    if dataclasses.is_dataclass(obj):
-        values = {f.name: getattr(obj, f.name) for f in dataclasses.fields(obj)}
-        return type(obj)(**{**values, **changes})
-    return obj.model_copy(update=changes)
+        raise ValueError(f"No tagged value {sorted(unknown)} in {type(obj).__name__}; "
+                         f"tagged values: {sorted(found)}.")
+    result = obj
+    for path, spread in spreads.items():
+        if spread is None or not found[path].present:
+            continue
+        tag = found[path].tag
+        result = _replace(result, _parse_path(path), lambda value, t=tag, s=spread: perturb(value, t, s, rng))
+    return result
+
+
+class TaggedInputHook:
+    """
+    The hook an ensemble runner applies where an input enters a component.
+
+    Call it as ``hook(name, value)`` and pass its return value to the component:
+
+    - it records the tagged values that actually reach a component (``found``), so the
+      uncertainty setup can list exactly the tagged inputs of this workflow: an input
+      that is not connected, or a tagged field that is empty, never shows up;
+    - with spreads, it returns a perturbed copy. The copy is made once per input name, so
+      an input that feeds several components gets the same perturbation in all of them.
+
+    Args:
+        spreads: Spread per input name and path, e.g. ``{"structural_input":
+            {"surface_points": 20.0}}``. None or {} = record only (nominal run).
+        rng: Random number generator; needed when spreads are given.
+    """
+
+    def __init__(self, spreads: Optional[Mapping[str, Mapping[str, Optional[float]]]] = None,
+                 rng: Optional[np.random.Generator] = None) -> None:
+        self.spreads = dict(spreads or {})
+        self.rng = rng
+        self.found: Dict[str, List[TaggedValue]] = {}
+        self._copies: Dict[str, object] = {}
+
+    def __call__(self, name: str, value):
+        if name in self._copies:
+            return self._copies[name]
+        self.found[name] = [v for v in tagged_values(value) if v.present]
+        spreads = {p: s for p, s in self.spreads.get(name, {}).items() if s is not None}
+        if spreads:
+            if self.rng is None:
+                raise ValueError("The hook needs a random number generator to perturb inputs.")
+            value = perturb_tagged_inputs(value, spreads, self.rng)
+        self._copies[name] = value
+        return value
+
+    def found_table(self) -> List[Tuple[str, TaggedValue]]:
+        """(input name, tagged value) for every tagged value that reached a component."""
+        return [(name, v) for name, values in self.found.items() for v in values]

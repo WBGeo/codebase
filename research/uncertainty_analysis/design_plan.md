@@ -87,6 +87,25 @@ The tags (stage 0) mark which inputs may be varied and how. They decide:
   normal, no default spread; orientations: von Mises-Fisher, 14° = 95 % of the perturbed poles);
 - **the group** (structure / mesh / physics) for attribution.
 
+**Only tagged inputs that actually occur in the workflow are listed.** The setup must not
+show the tags of every type, only those of values that really reach a component in the
+connected workflow:
+- a model without faults has no fault input, so the fault tags never appear;
+- an empty tagged field (e.g. no orientations) is not listed;
+- later, method-dependent parameters (e.g. interpolation parameters, one class per method)
+  are read from the value's actual class, so only the chosen method's parameters appear,
+  one entry per group; switching the method rebuilds the list.
+
+The backend resolves tags on values, not types (`tagged_values()`: concrete paths such as
+`surface_points` or `interpolation[Strat_Series1].smoothing`). The list itself comes from a
+**nominal run**: before the loop, the workflow runs once without perturbation and the hook
+(in record mode) notes every tagged value that reaches a component (`TaggedInputHook.found`).
+This needs no frontend logic, also catches inputs that are connected but never used, and
+yields the nominal model as a reference. (Alternative: the Workbench resolves the values when
+the loop is connected, like the pre-checks; faster for the user, but it needs runner support.)
+Only what enters a component as an input can be varied; values a component derives
+internally (e.g. default interpolation parameters from the data) cannot, by the black-box rule.
+
 The runner needs a hook for this: when a tagged input enters a component inside the loop body, it
 is replaced by its perturbed version (see requirement 7). Tagged scalar parameters inside option
 objects (e.g. a rock property per unit), if they are tagged later, would work the same way: the
@@ -128,7 +147,9 @@ prototype tests the Workbench design before the frontend exists.
 7. **Hook for tagged inputs:** inside the loop body, the runner replaces each tagged input
    (e.g. the surface points of Structural Input Data) by its perturbed version before the
    component receives it, using the realization's seed and the spreads of the uncertainty setup.
-   The perturbation functions come from the WBGeo backend.
+   The perturbation functions come from the WBGeo backend. The same hook in record mode
+   (nominal run) tells the setup which tagged inputs this workflow actually has; an input
+   that feeds several components gets the same perturbed copy in all of them.
 8. **Large results** stay on disk and load lazily; only compact ensembles go back to the frontend.
 9. **Saved pipelines** store inputs by position; composed workflows and tagged inputs need
    stable references (node instance + argument/field path).
@@ -170,6 +191,8 @@ prototype provides the concrete requirements and test cases for the loop.
 - Should default interpolation parameters follow perturbed data, or stay pinned to the nominal
   values?
 - Should realizations that change topology be rejected, or kept and clustered?
+- Which tagged inputs to list: from a nominal run with the hook in record mode (our
+  preference), or resolved by the Workbench when the loop is connected?
 - Which inputs to tag next, after the input data (e.g. rock properties of our own builders)?
 - Default N and default spreads; literature ranges per rock property.
 - Octree ensembles in phase 1, or blocked with a pre-check?

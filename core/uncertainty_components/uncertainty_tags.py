@@ -215,3 +215,53 @@ def tagged_fields(model: type, prefix: str = "") -> List[TaggedField]:
         if nested is not None:
             found.extend(tagged_fields(nested, prefix=f"{path}{suffix}."))
     return found
+
+
+@dataclass(frozen=True)
+class TaggedValue:
+    """
+    A tagged input found in an actual value (not just in its type).
+
+    Attributes:
+        path: Concrete location, e.g. ``"surface_points"`` or ``"interpolation[Strat_Series1].smoothing"``
+            (a dictionary key in square brackets).
+        tag: The uncertainty tag.
+        description: The field's description, if any.
+        present: False if the field is empty (None), e.g. a model without orientations.
+    """
+
+    path: str
+    tag: UncertaintyTag
+    description: Optional[str]
+    present: bool
+
+
+def tagged_values(value: Any, prefix: str = "") -> List[TaggedValue]:
+    """
+    The tagged fields of an actual value, resolved on what it contains.
+
+    Unlike :func:`tagged_fields`, which reads the class, this walks the value: nested
+    objects are read from their actual class (so a parameter object of one interpolation
+    method gives that method's tags only), and dictionaries give one entry per key that
+    exists. Empty tagged fields are returned with ``present=False``.
+
+    Args:
+        value: An instance of a Pydantic model or Pydantic dataclass (anything else gives []).
+        prefix: Path prefix (used for recursion).
+
+    Returns:
+        The tagged values in declaration order.
+    """
+    found: List[TaggedValue] = []
+    for name, field in _fields_of(type(value)).items():
+        path = f"{prefix}{name}"
+        child = getattr(value, name, None)
+        tag = tag_of_field(field)
+        if tag is not None:
+            found.append(TaggedValue(path=path, tag=tag, description=field.description, present=child is not None))
+        elif isinstance(child, dict):
+            for key, item in child.items():
+                found.extend(tagged_values(item, prefix=f"{path}[{key}]."))
+        elif child is not None:
+            found.extend(tagged_values(child, prefix=f"{path}."))
+    return found

@@ -10,14 +10,16 @@ so that each part can later be mapped onto the Workbench. Every part is marked:
 
   [WORKFLOW]   the user's ordinary workflow, unchanged. In the Workbench: a composed
                workflow (W1), i.e. the normal components collapsed into one box.
-  [SETUP]      the uncertainty setup: lists the tagged inputs of the workflow, takes a
-               spread per input (or "fixed"), N and a master seed, and makes the sample
-               table. In the Workbench: the uncertainty setup element.
+  [SETUP]      the uncertainty setup: lists the tagged inputs that actually reach a
+               component in this workflow (found by a nominal run with the hook in record
+               mode), takes a spread per input (or "fixed"), N and a master seed, and makes
+               the sample table. In the Workbench: the Set Up Uncertainty component.
   [LOOP]       runs the workflow once per row of the sample table. In the Workbench: the
                loop (W2), done by the runner.
-  [HOOK]       inside the loop, before a component receives a tagged input, the input is
-               replaced by a perturbed copy (backend function perturb_tagged_inputs).
-               In the Workbench: a hook in the runner that calls this backend function.
+  [HOOK]       where an input enters a component, the runner calls hook(name, value)
+               (backend class TaggedInputHook). It records the tagged values it sees and,
+               inside the loop, returns a perturbed copy. In the Workbench: a hook in the
+               runner that calls this backend class.
   [ACCUMULATE] each result updates the ensemble statistics and is then dropped, so the
                memory does not grow with N. In the Workbench: accumulator ports (W3).
   [EVALUATE]   plots of the ensemble. In the Workbench: inspectors of the ensemble result.
@@ -49,16 +51,16 @@ from core.object_components import InputData_FaultElements, InputData_Structural
 from core.structural_modeling_components import general, general_faults
 from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid
 from core.uncertainty_components.ensemble_statistics import StructuralEnsembleAccumulator
-from core.uncertainty_components.perturbation import perturb_tagged_inputs
-from core.uncertainty_components.uncertainty_tags import tagged_fields
+from core.uncertainty_components.perturbation import TaggedInputHook
 
 N_REALIZATIONS = 200       # number of realizations (runs of the workflow)
 MASTER_SEED = 2026         # one seed makes the whole ensemble reproducible
 N_JOBS = 1                 # parallel processes (1 = serial)
 RESOLUTION = (50, 20, 20)  # coarser than the model 2 example (100, 40, 40) to keep it fast
 
-# Spread per tagged input; None = keep fixed. Units: see the tags (positions in model
-# units = standard deviation per coordinate; orientations in degrees = 95 % of the poles).
+# Spread per input and tagged path; None = keep fixed. Units: see the tags (positions in
+# model units = standard deviation per coordinate; orientations in degrees = 95 % of the
+# poles). Only paths that the nominal run finds in the workflow are used.
 SPREADS = {
     "structural_input": {"surface_points": 20.0, "orientations": 14.0},
     "fault_input": {"fault_surface_points": 20.0, "fault_orientations": None},
@@ -86,12 +88,25 @@ def load_inputs():
     return grid, structural_input, fault_input
 
 
-def workflow(grid, structural_input, fault_input):
-    """Fault model and structural model: the components of the normal workflow, unchanged."""
-    fault_frame = general_faults.build_fault_frame(input_data_fault_elements=fault_input, grid=grid)
+def no_hook(name, value):
+    return value
+
+
+def workflow(grid, structural_input, fault_input, hook=no_hook):
+    """
+    Fault model and structural model: the components of the normal workflow, unchanged.
+
+    ``hook(name, value)`` marks where an input enters a component; in the Workbench the
+    runner does this for every input of every component, here it is written out. Without
+    a hook the workflow is exactly the normal one. A model without faults would simply
+    not call the fault components, so the fault input never reaches the hook and its tags
+    are never listed.
+    """
+    fault_frame = general_faults.build_fault_frame(input_data_fault_elements=hook("fault_input", fault_input),
+                                                   grid=grid)
     fault_model = general_faults.compute_fault_domains(fault_frame)
-    frame = general.build_structural_frame(input_data_elements=structural_input, grid=grid,
-                                           fault_model_results=fault_model)
+    frame = general.build_structural_frame(input_data_elements=hook("structural_input", structural_input),
+                                           grid=grid, fault_model_results=fault_model)
     return general.compute_structural_model(frame, extract_meshes=False)
 
 
@@ -106,17 +121,28 @@ def unit_names(result):
 
 
 # %% [SETUP] List the tagged inputs, choose spreads, make the sample table
-def describe_tagged_inputs(inputs):
-    """What the uncertainty setup would list for the user."""
+def find_tagged_inputs(grid, structural_input, fault_input):
+    """
+    Nominal run with the hook in record mode: which tagged values reach a component?
+    Returns the nominal result and the list the uncertainty setup shows.
+    """
+    recorder = TaggedInputHook()
+    nominal = workflow(grid, structural_input, fault_input, hook=recorder)
     rows = []
-    for key, obj in inputs.items():
-        for field in tagged_fields(type(obj)):
-            spread = SPREADS.get(key, {}).get(field.path)
-            rows.append({"input": f"{field.path} ({type(obj).__name__})", "kind": field.tag.kind.value,
-                         "distribution": field.tag.distribution.value,
-                         "suggested spread": field.tag.spread, "chosen spread": spread,
-                         "unit": field.tag.unit})
-    return pd.DataFrame(rows)
+    for name, value in recorder.found_table():
+        rows.append({"input": name, "path": value.path, "kind": value.tag.kind.value,
+                     "distribution": value.tag.distribution.value, "suggested spread": value.tag.spread,
+                     "chosen spread": SPREADS.get(name, {}).get(value.path), "unit": value.tag.unit})
+    return nominal, pd.DataFrame(rows)
+
+
+def check_spreads(found):
+    """Spreads for inputs that are not in this workflow are ignored, with a warning."""
+    listed = set(zip(found["input"], found["path"]))
+    for name, paths in SPREADS.items():
+        for path, spread in paths.items():
+            if spread is not None and (name, path) not in listed:
+                logging.warning("Spread for %s.%s ignored: not part of this workflow.", name, path)
 
 
 def sample_table(n_realizations, master_seed):
@@ -135,10 +161,8 @@ def run_one(row):
     rng = np.random.default_rng(int(row["seed"]))
     start = time.perf_counter()
     try:
-        # [HOOK] the runner replaces tagged inputs by perturbed copies
-        structural_input = perturb_tagged_inputs(structural_input, SPREADS["structural_input"], rng)
-        fault_input = perturb_tagged_inputs(fault_input, SPREADS["fault_input"], rng)
-        result = workflow(grid, structural_input, fault_input)
+        # [HOOK] the runner hands the components perturbed copies of the tagged inputs
+        result = workflow(grid, structural_input, fault_input, hook=TaggedInputHook(SPREADS, rng))
         lith = np.asarray(result.structural_frame.lith_block)
         return {"realization": row["realization"], "status": "ok", "error": "",
                 "seconds": time.perf_counter() - start, "lith": lith}
@@ -230,12 +254,11 @@ def plot_results(accumulator, nominal_lith, names, convergence, grid):
 # %% Main
 def main():
     grid, structural_input, fault_input = load_inputs()
-    inputs = {"structural_input": structural_input, "fault_input": fault_input}
+    nominal, found = find_tagged_inputs(grid, structural_input, fault_input)
+    print("[SETUP] Tagged inputs that reach a component in this workflow (nominal run):")
+    print(found.to_string(index=False))
+    check_spreads(found)
 
-    print("[SETUP] Tagged inputs found in the workflow:")
-    print(describe_tagged_inputs(inputs).to_string(index=False))
-
-    nominal = workflow(grid, structural_input, fault_input)
     names = unit_names(nominal)
     table = sample_table(N_REALIZATIONS, MASTER_SEED)
 

@@ -97,7 +97,7 @@ def test_fault_input_data_is_perturbed_the_same_way():
 
 def test_unknown_fields_are_rejected():
     data = InputData_StructuralElements("m", {"g": ("a", "b")}, _points(20))
-    with pytest.raises(ValueError, match="No tagged field"):
+    with pytest.raises(ValueError, match="No tagged value"):
         perturb_tagged_inputs(data, {"name": 1.0}, np.random.default_rng(0))
     # a missing optional input stays missing
     assert perturb_tagged_inputs(data, {"orientations": 14.0}, np.random.default_rng(0)).orientations is None
