@@ -34,32 +34,39 @@ because the runner does the composition and the looping.
 ### 2.2 How the uncertainty analysis is assembled from them
 
 ```
- ┌──────────────────────┐   sample table    ┌─ LOOP (over the table rows) ──────────────────────────────┐
- │ Sample Parameters    │  (one row = one   │                                                           │
- │ distributions, N,    │──── realization) ─►  loop ports = columns ──► [ composed workflow (W1) ]       │
- │ design (MC/LHS/Sobol)│                   │   e.g. smoothing, permeability,       │                   │
- │ master seed          │                   │   data seed                           ▼                   │
- └──────────────────────┘                   │                         result of this realization        │
-                                            │                                       │                   │
-                                            │   accumulator (passed from one ──► [ Update Ensemble ]     │
-                                            │   iteration to the next)                                  │
-                                            └───────────────────────────────────────┬───────────────────┘
-                                                                                    ▼
-                                                                 Structural Model Ensemble /
-                                                                 Simulation Ensemble (statistics)
+ ┌───────────────────────────┐            ┌─ LOOP (one iteration per realization) ─────────────────────┐
+ │ Uncertainty setup         │            │                                                            │
+ │ lists the TAGGED inputs   │  sample    │  loop ports: realization seed (+ later sampled values)     │
+ │ found in the workflow;    │── table ──►│        │                                                   │
+ │ spread per input or fixed;│            │        ▼                                                   │
+ │ N, design, master seed    │            │  [ composed workflow (W1), unchanged ]                     │
+ └───────────────────────────┘            │    tagged inputs are perturbed according to their tag      │
+                                          │    (generic, per tag kind) before the components see them  │
+                                          │        │                                                   │
+                                          │        ▼                                                   │
+                                          │  accumulator (passed from one ──► [ Update Ensemble ]       │
+                                          │  iteration to the next)                                    │
+                                          └────────────────────────────────┬───────────────────────────┘
+                                                                           ▼
+                                                        Structural Model Ensemble / Simulation Ensemble
 ```
 
-- **Sample Parameters** is an ordinary component. It takes a list of uncertain parameters
-  (name, distribution, bounds), N, the sampling design and a master seed, and returns a
-  **sample table** with one row per realization, one column per parameter, plus a seed per row.
-  This replaces `range(42)` in the UI sketch. It handles several parameters at once, Latin
-  hypercube and Sobol designs, and reproducibility.
-- **The loop** runs over the rows. Each column is one loop port, wired to the matching input
-  port of the composed workflow.
-- **Input-data uncertainty** becomes an ordinary component inside the composed workflow:
-  **Perturb Input Data** (σ on positions, optionally z only; von Mises-Fisher on orientation
-  poles). It takes its seed and spreads from loop ports. The literature calls this the main
-  structural uncertainty source.
+- **No extra component per uncertain input.** The user builds their normal workflow (load input
+  data → structural model → ...). Nothing is inserted into it for the uncertainty analysis, so the
+  Workbench is not cluttered with perturbation components.
+- **The uncertainty setup lists the tagged inputs automatically** (the user's original idea), e.g.
+  "surface points (Structural Input Data)" or "fault orientations (Fault Input Data)". For each one
+  the user sets a spread or keeps it fixed; the tag provides the kind, the distribution and a
+  suggested spread. The setup also takes N, the sampling design and a master seed, and produces a
+  **sample table**: one row per realization with a seed per row (later also sampled values of
+  tagged scalar parameters, one column each). This replaces `range(42)` in the UI sketch.
+- **Generic perturbation per tag kind.** The backend holds one small perturbation function per
+  tag kind, e.g. point positions: normal offsets of X, Y, Z; orientations: von Mises-Fisher tilt of
+  the pole vector. In each iteration, the tagged inputs are perturbed with the realization's seed
+  and the chosen spreads before the components receive them. Components know nothing about it
+  (black-box rule). Extending the analysis later (e.g. rock properties) means a new tag plus, if it
+  is a new kind, one new perturbation function, never a new component.
+- **The loop** runs over the rows of the sample table.
 - **Aggregation streams instead of collecting a list.** 1000 structural models at about 30 MB
   each don't fit in memory (the runner keeps every result). Each realization updates an
   **accumulator** (per-cell count array, run table, probe values) and is then dropped. The loop
@@ -68,40 +75,44 @@ because the runner does the composition and the looping.
   A "list" option stays useful for small loops.
 - The result is a self-contained **ensemble type** (report, "Result storage") with a run table,
   status per run, count array or statistics, and optionally a few full realizations.
+- New elements visible in the Workbench are therefore few: the uncertainty setup (sampler and
+  loop, depending on how the UI side builds them) and the evaluation (ensemble statistics).
 
-### 2.3 Where the parameter tags come in
+### 2.3 What the tags do
 
-In the UI sketch the user chooses which values vary by opening ports. Most uncertain values are
-not ports today but fields inside "Modify Parameters" (e.g. the range of group 2, the
-permeability of one unit). So we need **parameter ports**: single fields of an option object
-exposed as an input port of the composed workflow. The tags decide:
-- **which fields may become parameter ports** (A set offered by default, B scenarios on request,
-  technical C parameters never);
-- **the suggested distribution** when one is wired to the sampler (unit, hard bounds, kind, and
-  a default spread relative to the nominal value);
+The tags (stage 0) mark which inputs may be varied and how. They decide:
+- **which inputs the uncertainty setup lists** for a workflow. For a start only the input data is
+  tagged (point positions and orientations of the structural and fault input data);
+- **the kind and distribution of the perturbation** and a suggested spread (point positions:
+  normal, no default spread; orientations: von Mises-Fisher, 14° = 95 % of the perturbed poles);
 - **the group** (structure / mesh / physics) for attribution.
 
-This keeps your "automatic list" idea. When you open a composed workflow for an uncertainty
-analysis, the frontend can list all tagged fields inside it and offer them as ports with one click.
+The runner needs a hook for this: when a tagged input enters a component inside the loop body, it
+is replaced by its perturbed version (see requirement 7). Tagged scalar parameters inside option
+objects (e.g. a rock property per unit), if they are tagged later, would work the same way: the
+sampled value from the sample table replaces the configured one. No ports have to be opened by hand.
 
 ### 2.4 Attribution (structural vs. physics share) as loops
 
-- **Level 1 (one group at a time):** the same assembly, with only structural or only physics
-  parameters in the sample table.
+- **Level 1 (one group at a time):** the same assembly, with only the structural inputs or only
+  the physics inputs set to uncertain.
 - **Level 2, nested design:** an outer loop over about 100 structural samples and an inner loop
   over 2–10 physics samples. The structural model and mesh sit in the outer loop body, so they are
   computed once per structural sample. An aggregator **Compute Variance Shares** reports the
   bias-corrected structural share, the physics share and per-cell share maps.
-- **Level 3, grouped Sobol:** Sample Parameters produces a Saltelli/Sobol table (structural
+- **Level 3, grouped Sobol:** the uncertainty setup produces a Saltelli/Sobol table (structural
   realization as one discrete input), and the aggregator computes grouped indices with
   SALib 1.5.x.
 
+Levels 2 and 3 need tagged physics inputs, which are not part of the first, restrictive tag set.
+
 ### 2.5 Relation to the report's options
 
-This is option C (a wrapper over a sub-graph) built from generic parts. The tags give E-style
-parameter addressing. Option B ("Compute Structural Model Ensemble") becomes a fallback, needed
-only if W1–W3 take long. Option A, the Python driver, stays the first step. It mirrors the same
-building blocks, so the prototype tests the Workbench design before the frontend exists.
+This is option C (a wrapper over a sub-graph) built from generic parts, with the tags giving
+E-style addressing of the uncertain inputs. Option B ("Compute Structural Model Ensemble") becomes
+a fallback, needed only if W1–W3 take long. Option A, the Python driver, stays the first step. It
+mirrors the same building blocks (sample table, loop, generic perturbation, accumulator), so the
+prototype tests the Workbench design before the frontend exists.
 
 ## 3. Requirements for the generic loop (to discuss with the UI side)
 
@@ -114,21 +125,23 @@ building blocks, so the prototype tests the Workbench design before the frontend
 4. **Parallel iterations** in separate processes (gmsh is process-global; thread limits).
 5. **Progress and cancel** for long loops (a nested chain with SfePy is about 15 h serially).
 6. **Nested loops** (loop inside a loop) for the nested attribution design.
-7. **Parameter ports:** expose single fields of option objects (e.g. `rbf.smoothing` of one
-   group) as workflow ports.
+7. **Hook for tagged inputs:** inside the loop body, the runner replaces each tagged input
+   (e.g. the surface points of Structural Input Data) by its perturbed version before the
+   component receives it, using the realization's seed and the spreads of the uncertainty setup.
+   The perturbation functions come from the WBGeo backend.
 8. **Large results** stay on disk and load lazily; only compact ensembles go back to the frontend.
-9. **Saved pipelines** store inputs by position; composed workflows and parameter ports need
+9. **Saved pipelines** store inputs by position; composed workflows and tagged inputs need
    stable references (node instance + argument/field path).
 
 ## 4. Revised roadmap
 
 | Stage | Content | Depends on |
 |---|---|---|
-| 0 | **Tags**: `Field(json_schema_extra={"uncertainty": ...})` on the parameter models, plus a registry for plain arguments; tests that tags exist and types still round-trip. No change in behaviour. | – |
-| 1 | **Python prototype, structural only, built like the Workbench design:** `UncertaintySpec` schema, `sample_parameters()` (scipy.stats.qmc), a composed workflow as a plain function, `run_loop(table, body, accumulator, n_jobs)` with seeds, failure policy and process pool; `StructuralEnsembleAccumulator` (count array → probability, entropy, cardinality, most likely unit + medoid, spaghetti sections, convergence plot). Example on model 2, fast tests on a 5×4×3 grid. | 0 |
-| 2 | **Perturb Input Data** component (Normal, vMF); decision on pinned vs. data-following default parameters; scenario variables (B tags); topology signatures. | 1 |
-| 3 | **Chain:** implicit mesh + SfePy with probes and common-grid statistics; `SimulationEnsembleAccumulator`; nested loops and **Compute Variance Shares**; grouped Sobol via SALib 1.5.x. | 1, 2 |
-| 4 | **Workbench:** the generic features W1–W3, accumulator ports and parameter ports; the WBGeo components (Sample Parameters, Perturb Input Data, the accumulators, ensemble types and inspectors) as ordinary components. Fallback if W1–W3 take long: "Compute Structural Model Ensemble". | 1–3, UI side |
+| 0 | **Tags**: `Field(json_schema_extra={"uncertainty": ...})` on the inputs that may be varied; tests that tags exist and nothing else changes. **Done (2026-12-11), deliberately restrictive:** only the input data is tagged (surface point positions and orientations of the structural and the fault input data), in `core/uncertainty_components/uncertainty_tags.py`. Interpolation and simulation parameters stay untagged for now (custom simulation input files can describe entirely different problems); a registry for plain component arguments is postponed until it is needed. | – |
+| 1 | **Python prototype, structural only, built like the Workbench design:** `UncertaintySpec` schema (spread per tagged input), `sample_table()` (scipy.stats.qmc), the generic perturbation functions per tag kind (normal offsets for point positions, von Mises-Fisher for orientations) as plain backend functions, not components; a composed workflow as a plain function; `run_loop(table, body, accumulator, n_jobs)` with seeds, failure policy and process pool; `StructuralEnsembleAccumulator` (count array → probability, entropy, cardinality, most likely unit + medoid, spaghetti sections, convergence plot). Example on model 2, fast tests on a 5×4×3 grid. | 0 |
+| 2 | **Input data in depth:** per-formation or per-point spreads (optional columns), z-only option for borehole picks; decision on pinned vs. data-following default interpolation parameters; topology signatures; handling of realizations that break the stratigraphic order. | 1 |
+| 3 | **Chain:** implicit mesh + SfePy with probes and common-grid statistics; `SimulationEnsembleAccumulator`; first tagged physics inputs (to be decided), nested loops and **Compute Variance Shares**; grouped Sobol via SALib 1.5.x. | 1, 2 |
+| 4 | **Workbench:** the generic features W1–W3, accumulator ports and the hook for tagged inputs; the WBGeo parts (uncertainty setup, the accumulators, ensemble types and inspectors) as ordinary components; the perturbation functions stay backend functions. Fallback if W1–W3 take long: "Compute Structural Model Ensemble". | 1–3, UI side |
 | 5 | Unstructured Gmsh re-meshing and GOLEM on a representative subset; SLURM job arrays for HPC; optional OpenTURNS, surrogates, copulas; conditioning on boreholes/thickness; NumPy 2 migration (SALib 1.6, xarray, Zarr). | 3, 4 |
 
 The Python prototype (stage 1) and the generic features (W1–W3) can be built in parallel. The
@@ -140,8 +153,9 @@ prototype provides the concrete requirements and test cases for the loop.
 - Is "loop with ports that are passed through" meant as accumulator ports between iterations
   (`acc = update(acc, result)`), or as inputs passed into the loop body unchanged? We need both.
 - Can a loop iterate over the rows of a table, with columns as loop ports?
-- Can single fields of option objects ("Modify Parameters") become ports of a composed workflow?
-  Could the frontend list the tagged fields (via `json_schema_extra`) and offer them as ports?
+- Can the runner perturb tagged inputs inside a loop body (a hook that calls a WBGeo backend
+  function before the component receives the input)? Could the frontend list the tagged inputs of
+  a composed workflow (via `json_schema_extra`) for the uncertainty setup?
 - How do composed workflows and loops behave in the runner: memory (results of finished
   iterations dropped?), parallel execution, progress, cancelling, failed iterations?
 - How are composed workflows saved (references to node instances when inputs are stored by
@@ -156,7 +170,7 @@ prototype provides the concrete requirements and test cases for the loop.
 - Should default interpolation parameters follow perturbed data, or stay pinned to the nominal
   values?
 - Should realizations that change topology be rejected, or kept and clustered?
-- Are B scenarios (method, fault activity) part of phase 1?
+- Which inputs to tag next, after the input data (e.g. rock properties of our own builders)?
 - Default N and default spreads; literature ranges per rock property.
 - Octree ensembles in phase 1, or blocked with a pre-check?
 - Store all realizations (uint8 lithology stack) or only the counts plus selected members?

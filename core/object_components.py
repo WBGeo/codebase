@@ -26,6 +26,7 @@ from pydantic import BaseModel, field_serializer, field_validator, BeforeValidat
 from core.structural_modeling_components.structural_objects.structural_objects import StructuralFrame, FaultFrame
 from core.utility.pydantic_bridge import PandasDataFrame, MeshIOCellBlock
 from core import workbench_palette as palette
+from core.uncertainty_components.uncertainty_tags import UncertaintyGroup, UncertaintyKind, uncertainty_tag
 
 @wbgeo_type(name="Structural Input Data",
             color=palette.STRUCTURAL_INPUT,
@@ -43,8 +44,15 @@ class InputData_StructuralElements:
     """
     name: str
     mapping_object: Dict[str, Tuple[str, ...]]
-    surface_points: PandasDataFrame
-    orientations: Optional[PandasDataFrame] = None
+    # Uncertainty tags (metadata only, see core/uncertainty_components/uncertainty_tags.py).
+    # No default spread for positions: it depends on the data source (map, borehole, seismic)
+    # and the units. Orientations: 14 degrees (95 % of perturbed poles), i.e. the von Mises-Fisher
+    # concentration kappa = 100 used by Pakyuz-Charrier et al. (2018).
+    surface_points: typing.Annotated[PandasDataFrame, Field(json_schema_extra=uncertainty_tag(
+        kind=UncertaintyKind.POINT_POSITIONS, group=UncertaintyGroup.STRUCTURE, unit="model units"))]
+    orientations: typing.Annotated[Optional[PandasDataFrame], Field(json_schema_extra=uncertainty_tag(
+        kind=UncertaintyKind.ORIENTATIONS, group=UncertaintyGroup.STRUCTURE, unit="degrees",
+        spread=14.0))] = None
 
     @field_validator('mapping_object', mode='before')
     @classmethod
@@ -100,8 +108,13 @@ class InputData_FaultElements:
             fault_orientations (pd.DataFrame): DataFrame containing orientations.
     """
     name: str
-    fault_surface_points: PandasDataFrame
-    fault_orientations: PandasDataFrame  # Might be optional in future when not only UCK is used here
+    # Uncertainty tags as for the structural input data (see InputData_StructuralElements).
+    fault_surface_points: typing.Annotated[PandasDataFrame, Field(json_schema_extra=uncertainty_tag(
+        kind=UncertaintyKind.POINT_POSITIONS, group=UncertaintyGroup.STRUCTURE, unit="model units"))]
+    # Might be optional in future when not only UCK is used here
+    fault_orientations: typing.Annotated[PandasDataFrame, Field(json_schema_extra=uncertainty_tag(
+        kind=UncertaintyKind.ORIENTATIONS, group=UncertaintyGroup.STRUCTURE, unit="degrees",
+        spread=14.0))]
     fault_names: List[str]  # This allows us to use one input data file
 
     def __post_init__(self):
