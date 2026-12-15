@@ -224,13 +224,23 @@ quantities (probability, entropy, ...) are helper methods, not stored duplicates
   rerunning the medoid's seed, so that "Get Ensemble Member" can return a normal Structural
   Model to mesh and simulate.
 
-**Octree grids (to investigate, stage 2).** All realizations share the cell hierarchy of the
-`OctreeGrid` (base blocks and levels); only the leaves differ, since refinement follows each
-realization's surfaces. A coarse leaf covers an exact set of finest cells, so counts can be
-added up exactly on a shared octree that is refined wherever any realization was refined; its
-size grows with the zone where contacts move, not with the finest grid. Alternatives: the full
-finest regular grid (exact, large) or sampling at the cell centres of a fixed grid
-(approximate). Until then, octree models are blocked by a pre-check.
+**Octree grids (investigated 2026-12-15, `octree_investigation/README.md`).**
+- All realizations share the cell hierarchy of the `OctreeGrid`; only the leaves differ.
+- Numbered along a Morton curve per base block, every leaf is an interval of finest cells.
+  The **union octree** (the union of all realizations' interval starts) is the common
+  refinement; counts per unit are carried on it.
+- Model 2 test: exactly equal to brute-force counts on the finest grid, at levels 5 and 6.
+  1.3–2.6× smaller and 4–8× faster to update than finest-grid counts; the advantage grows
+  with the level.
+- **Compact storage** of one realization: levels + lithology in Morton order, zlib. 10–17 KB
+  at level 5, 39 KB at level 6.
+- Octree realizations are slow (14 s at level 5, 41 s at level 6 on model 2), so parallel
+  runs matter.
+- Recommendation: the union octree for octree ensembles and the compact encoding for their
+  members. Octree models then need no pre-check.
+- Side finding: on Windows, long loops with many GemPy calls fail with `WinError 206` after
+  about 430 GemPy calls (DLL search list overflow); so far guarded only in the test session
+  (`tests/conftest.py`).
 
 **Plots and inspectors of the Structural Model Ensemble:**
 - maps on sections and in 3D: probability per unit, entropy, cardinality, most likely unit
@@ -321,7 +331,7 @@ simulation yet. The framework must still accommodate simulations later without a
 | 0 | **Tags**: `Field(json_schema_extra={"uncertainty": ...})` on the inputs that may be varied; tests that tags exist and nothing else changes. **Done (2026-12-11), deliberately restrictive:** only the input data is tagged (surface point positions and orientations of the structural and the fault input data), in `core/uncertainty_components/uncertainty_tags.py`. Interpolation and simulation parameters stay untagged for now (custom simulation input files can describe entirely different problems); a registry for plain component arguments is postponed until it is needed. | – |
 | 1 | **Python prototype, structural only, built like the Workbench design:** `UncertaintySpec` schema (spread per tagged input), `sample_table()` (scipy.stats.qmc), the generic perturbation functions per tag kind (normal offsets for point positions, von Mises-Fisher for orientations) as plain backend functions, not components; a composed workflow as a plain function; `run_loop(table, body, accumulator, n_jobs)` with seeds, failure policy and process pool; `StructuralEnsembleAccumulator` (count array → probability, entropy, cardinality, most likely unit + medoid, spaghetti sections, convergence plot). Example on model 2, fast tests on a 5×4×3 grid. **Done (2026-12-11):** backend functions `core/uncertainty_components/perturbation.py` (perturbation per tag kind, `perturb_tagged_inputs` = the hook) and `ensemble_statistics.py` (`StructuralEnsembleAccumulator`: counts → probability, entropy, cardinality, most likely unit, medoid); the readable script `research/uncertainty_analysis/prototype/structural_ensemble_prototype.py` marks which part the Workbench takes over ([WORKFLOW], [SETUP], [LOOP], [HOOK], [ACCUMULATE], [EVALUATE]). Model 2 at 50×20×20, σ = 20 on structural and fault point positions, 14° on orientations: 200 realizations in 2 min (0.6 s each), 13 failed (6.5 %) because the perturbed fault (only 3 points) left too few surface points in a fault block; mean entropy converges at about 0.26 bits after about 100 realizations. | 0 |
 | 1b | **Run report for failed realizations (done 2026-12-15, user decision: failures are expected and not fixed, only reported):** `core/uncertainty_components/run_report.py` (`run_realization`, `RunReport`: run table, failure summary grouped by cause, tracebacks file, perturbation sizes ok vs. failed); `TaggedInputHook.applied` records the largest shift/tilt per input. Model 2 since 89ac590 (other order of the random draws): 21 of 200 failed (10.5 %), all in Compute Structural Model, all "too few surface points in a fault block for the thin plate spline kernel"; perturbation sizes of failed and ok runs are about equal, so the failures come from where points land relative to the fault, not from large shifts. | 1 |
-| 2 | **Input data in depth:** **done 2026-12-15:** horizontal/vertical spreads and the correlation independent / per formation (`PositionSpread` in `uncertainty_tags.py`, applied in `perturb_point_positions`). Model 2, σ = 20 on structural and fault points, 14° on orientations, 200 runs each: same spread in all directions, independent: 10.5 % failed, mean entropy 0.256 bits; vertical only, independent: 60.5 % failed (in the small fault block, the points of a group can end up at a single X: the model 2 data repeat every X at Y = 0, 500, 1000, so the points lie in one vertical plane and the thin plate spline cannot be fitted); vertical only, per formation: 0 % failed, 0.179 bits; all directions, per formation: 0 % failed, 0.232 bits. Still open: spreads per point (optional column); **Structural Model Ensemble type** (2.6: shared part, counts, compressed lithology blocks, scalars per realization, inspectors); **octree investigation** (2.6); more varied correlation options are noted in 2.3 for later (stage 5); decision on pinned vs. data-following default interpolation parameters; topology signatures; realizations that break the stratigraphic order (report or reject; failed runs are already reported, see 1b). | 1 |
+| 2 | **Input data in depth:** **done 2026-12-15:** horizontal/vertical spreads and the correlation independent / per formation (`PositionSpread` in `uncertainty_tags.py`, applied in `perturb_point_positions`). Model 2, σ = 20 on structural and fault points, 14° on orientations, 200 runs each: same spread in all directions, independent: 10.5 % failed, mean entropy 0.256 bits; vertical only, independent: 60.5 % failed (in the small fault block, the points of a group can end up at a single X: the model 2 data repeat every X at Y = 0, 500, 1000, so the points lie in one vertical plane and the thin plate spline cannot be fitted); vertical only, per formation: 0 % failed, 0.179 bits; all directions, per formation: 0 % failed, 0.232 bits. Still open: spreads per point (optional column); **Structural Model Ensemble type** (2.6: shared part, counts, compressed lithology blocks, scalars per realization, inspectors); **octree investigation done 2026-12-15** (union octree, exact; 2.6); more varied correlation options are noted in 2.3 for later (stage 5); decision on pinned vs. data-following default interpolation parameters; topology signatures; realizations that break the stratigraphic order (report or reject; failed runs are already reported, see 1b). | 1 |
 | 3 | **Chain (planned, not now; design in 2.7):** implicit mesh + SfePy with probes and common-grid statistics; Simulation Ensemble; tag kind "scalar parameter" for boundary conditions and rock properties of our own builders; placeholders in custom problem files; nested loops and **Compute Variance Shares**; grouped Sobol via SALib 1.5.x. | 1, 2 |
 | 4 | **Workbench:** the generic features W1–W3, accumulator ports and the hook for tagged inputs; the WBGeo parts (uncertainty setup, the accumulators, ensemble types and inspectors) as ordinary components; the perturbation functions stay backend functions. Fallback if W1–W3 take long: "Compute Structural Model Ensemble". | 1–3, UI side |
 | 5 | More varied correlation options for point positions (correlation length / variogram, shared + local part, common shift of all formations, other groups, fixed points; see 2.3); Unstructured Gmsh re-meshing and GOLEM on a representative subset; SLURM job arrays for HPC; optional OpenTURNS, surrogates, copulas; conditioning on boreholes/thickness; NumPy 2 migration (SALib 1.6, xarray, Zarr). | 3, 4 |
@@ -356,8 +366,7 @@ prototype provides the concrete requirements and test cases for the loop.
   preference), or resolved by the Workbench when the loop is connected?
 - Which inputs to tag next, after the input data? Simulation parameters are planned (2.7), not now.
 - Default N and default spreads; literature ranges per rock property.
-- Octree ensembles: blocked by a pre-check until the investigation in 2.6 (shared octree refined
-  wherever any realization was refined) is done.
+- Octree ensembles: investigated (2.6): union octree, exact; no pre-check needed once implemented.
 - ~~Store all realizations or only counts plus selected members?~~ Decided 2026-12-15: all
   realizations, compressed (2.6), with a size limit as a safety net.
 - Timing of the NumPy 2 migration.
