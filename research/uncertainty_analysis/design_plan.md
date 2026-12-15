@@ -271,9 +271,16 @@ quantities (probability, entropy, ...) are helper methods, not stored duplicates
   ensemble (JSON) and the report; `show_ensemble.py` loads it, prints the report and shows the nine
   plots one by one (`--unit`, `--axis`, `--index`). Model 2, 100 realizations with one shift per fault:
   100 of 100 ok, mean entropy 0.195 bits, about 15 MB as JSON with surfaces.
-- Open for stage 4: `@wbgeo_type` (name, colour, identifier) and the components (Update ...
-  Ensemble works on a copy, since components must not modify inputs; the inspectors above as
-  thin wrappers; exports).
+- Registered for the Workbench (2026-12-15, `uncertainty_workbench_components.py`; identifiers to
+  confirm with Alex before the PR): the type "Structural Model Ensemble"
+  (`wbgeo::structural_model_ensemble`, new palette colour `UNCERTAINTY`, the free yellow of the logo),
+  **Load Structural Model Ensemble** (Inputs, from a `.wbgeo_sme` file: gzip-compressed JSON, 8 MB for
+  the 100-realization run instead of 16 MB; `ensemble.save(path)` / `StructuralModelEnsemble.load(path)`;
+  the prototype writes it), and five inspectors: Detailed Ensemble Report, Plot Ensemble 2D (view
+  dropdown, unit as free text), Plot Ensemble Boundaries 2D (spaghetti), Plot Ensemble 3D (entropy or
+  probability; levels as text "0.1, 0.5, 0.9"), Plot Ensemble Convergence and Volumes.
+- Open for stage 4: the Update ... Ensemble component (works on a copy, since components must not
+  modify inputs), exports, and the manual page.
 
 **Structural Model Ensemble, type-specific part:**
 - grid, unit names and colours (so the ensemble is readable on its own);

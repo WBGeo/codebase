@@ -430,7 +430,7 @@ def plot_ensemble_3D(
         entropy_threshold: float = 0.5,
         probability_levels: Sequence[float] = (0.1, 0.5, 0.9),
         show_nominal_surfaces: bool = True,
-        off_screen: bool = False,
+        off_screen: Optional[bool] = None,
         show: bool = True,
 ) -> pv.Plotter:
     """
@@ -444,7 +444,7 @@ def plot_ensemble_3D(
         unit: Name (or id) of the unit, for the probability.
         show_nominal_surfaces: Add the nominal model's surfaces for orientation (if the
             nominal model was computed with surface meshes).
-        off_screen, show: As in ``plot_structural_model_3D``.
+        off_screen, show: As in ``plot_structural_model_3D``; off_screen None follows ``pyvista.OFF_SCREEN``.
     """
     view = EnsembleView(view)
     _require_realizations(ensemble)

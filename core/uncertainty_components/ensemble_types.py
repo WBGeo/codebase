@@ -22,16 +22,20 @@ arrays and lists; the compressed members are immutable bytes and can be shared).
 
 from __future__ import annotations
 
+import gzip
 import logging
 import zlib
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Union
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from py_api_wbgeo.nodesapi import wbgeo_type
 from pydantic_numpy import NpNDArrayInt32
 
+from core import workbench_palette as palette
 from core.object_components import StructuralModelResults
 from core.structural_modeling_components.structural_modeling_visualization.structural_modeling_visualization import (
     BASEMENT_COLOR,
@@ -56,6 +60,9 @@ from core.uncertainty_components.uncertainty_tags import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: File extension of a saved Structural Model Ensemble (gzip-compressed JSON).
+FILE_EXTENSION = ".wbgeo_sme"
 
 #: Default upper limit for the compressed realizations kept in an ensemble.
 DEFAULT_MAX_MEMBER_MB: float = 500.0
@@ -182,6 +189,8 @@ def _units(result: StructuralModelResults) -> tuple[List[str], List[str]]:
     return [names.get(i, f"unit {i}") for i in range(n)], [colors.get(i, BASEMENT_COLOR) for i in range(n)]
 
 
+@wbgeo_type(name="Structural Model Ensemble", color=palette.UNCERTAINTY,
+            identifier="wbgeo::structural_model_ensemble")
 class StructuralModelEnsemble(BaseModel):
     """
     Ensemble of structural models: the result of an uncertainty analysis of a workflow
@@ -528,6 +537,27 @@ class StructuralModelEnsemble(BaseModel):
         """Realization index of the medoid among the kept realizations (volume-weighted)."""
         k = stats.medoid_index(self.member_stack(), self.cell_volumes().reshape(-1))
         return self.member_realizations[k]
+
+    # --- file ----------------------------------------------------------------------------------
+
+    def save(self, path: Union[str, Path]) -> Path:
+        """
+        Save the ensemble as a file (JSON, gzip-compressed; extension ``.wbgeo_sme`` is added
+        if missing). Load it again with :meth:`load` or the Load Structural Model Ensemble component.
+        """
+        path = Path(path)
+        if not path.name.endswith(FILE_EXTENSION):
+            path = path.with_name(path.name + FILE_EXTENSION)
+        path.write_bytes(gzip.compress(self.model_dump_json().encode("utf-8"), compresslevel=6))
+        return path
+
+    @classmethod
+    def load(cls, path: Union[str, Path]) -> "StructuralModelEnsemble":
+        """Load an ensemble saved with :meth:`save` (plain JSON files are read as well)."""
+        data = Path(path).read_bytes()
+        if data[:2] == b"\x1f\x8b":
+            data = gzip.decompress(data)
+        return cls.model_validate_json(data)
 
     def summary_text(self) -> str:
         """Plain text summary for logs and inspectors."""

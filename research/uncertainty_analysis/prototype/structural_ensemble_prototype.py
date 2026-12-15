@@ -255,14 +255,13 @@ def main(n_realizations=N_REALIZATIONS):
     run_loop(table, ensemble, n_jobs=N_JOBS)
     elapsed = time.perf_counter() - start
 
-    # Run table (one row per realization), failure summary and tracebacks; the ensemble as JSON
+    # Run table (one row per realization), failure summary and tracebacks; the ensemble as a file
+    # that the Load Structural Model Ensemble component reads (gzip-compressed JSON)
     ensemble.run.report().save(OUTPUT)
-    json_path = os.path.join(OUTPUT, "structural_model_ensemble.json")
-    with open(json_path, "w", encoding="utf-8") as file:
-        file.write(ensemble.model_dump_json())
+    json_path = str(ensemble.save(os.path.join(OUTPUT, "structural_model_ensemble")))
     print(f"\n{elapsed:.0f} s in total ({ensemble.run.report().table()['seconds'].mean():.2f} s per realization)")
     print(ensemble.summary_text())
-    print(f"Cells with entropy > 0: {(ensemble.entropy() > 0).mean():.1%}; ensemble as JSON: "
+    print(f"Cells with entropy > 0: {(ensemble.entropy() > 0).mean():.1%}; ensemble file: "
           f"{os.path.getsize(json_path) / 1e6:.1f} MB")
 
     plot_results(ensemble)

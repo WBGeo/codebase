@@ -72,6 +72,10 @@ SIMULATION_RUN = "#e8663e"
 SIMULATION_EXPORT = "#ec8468"
 """Export Simulation Results."""
 
+# Uncertainty analysis: yellow, the free hue of the logo (between blue and orange)
+UNCERTAINTY = "#d4b030"
+"""Ensembles of an uncertainty analysis and their components (Load Structural Model Ensemble)."""
+
 # Shared
 PARAMETER = "#e6e6e6"
 """Parameter types: file paths, tuples, selections, option forms."""
