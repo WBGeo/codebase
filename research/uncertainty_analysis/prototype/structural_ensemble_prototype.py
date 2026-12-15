@@ -15,7 +15,11 @@ so that each part can later be mapped onto the Workbench. Every part is marked:
                mode), takes a spread per input (or "fixed"), N and a master seed, and makes
                the sample table. In the Workbench: the Set Up Uncertainty component.
   [LOOP]       runs the workflow once per row of the sample table. In the Workbench: the
-               loop (W2), done by the runner.
+               loop (W2), done by the runner. Failed realizations are expected: each run
+               goes through the backend function run_realization, which never raises and
+               records the failing step, error, cause, traceback, seed and perturbation
+               size; RunReport groups the failures. In the Workbench: the runner calls
+               the same functions and shows the report.
   [HOOK]       where an input enters a component, the runner calls hook(name, value)
                (backend class TaggedInputHook). It records the tagged values it sees and,
                inside the loop, returns a perturbed copy. In the Workbench: a hook in the
@@ -30,7 +34,8 @@ the data, so they follow the perturbed points in each realization.
 
 Run from the repository root:
     python research/uncertainty_analysis/prototype/structural_ensemble_prototype.py
-Figures and the run table are written to research/uncertainty_analysis/prototype/output/
+Figures, the run table, the failure summary and the tracebacks of failed realizations are
+written to research/uncertainty_analysis/prototype/output/
 (not committed). Runs serially by default; set N_JOBS for parallel runs.
 """
 
@@ -52,6 +57,7 @@ from core.structural_modeling_components import general, general_faults
 from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid
 from core.uncertainty_components.ensemble_statistics import StructuralEnsembleAccumulator
 from core.uncertainty_components.perturbation import TaggedInputHook
+from core.uncertainty_components.run_report import RunReport, run_realization
 
 N_REALIZATIONS = 200       # number of realizations (runs of the workflow)
 MASTER_SEED = 2026         # one seed makes the whole ensemble reproducible
@@ -154,41 +160,42 @@ def sample_table(n_realizations, master_seed):
 # %% [LOOP] + [HOOK] One iteration: perturb the tagged inputs, run the workflow
 def run_one(row):
     """
-    One realization. Returns its lithology block or the error, never raises: a failed
-    realization is recorded and the loop continues.
+    One realization; never raises. A failed realization is recorded (step, error, cause,
+    traceback, size of the perturbation) and the loop continues; failures are expected
+    and are left out of the statistics.
     """
     grid, structural_input, fault_input = load_inputs()
-    rng = np.random.default_rng(int(row["seed"]))
-    start = time.perf_counter()
-    try:
+    hook = None
+
+    def body(rng):
+        nonlocal hook
         # [HOOK] the runner hands the components perturbed copies of the tagged inputs
-        result = workflow(grid, structural_input, fault_input, hook=TaggedInputHook(SPREADS, rng))
-        lith = np.asarray(result.structural_frame.lith_block)
-        return {"realization": row["realization"], "status": "ok", "error": "",
-                "seconds": time.perf_counter() - start, "lith": lith}
-    except Exception as error:  # noqa: BLE001 - every failure is recorded, none is hidden
-        return {"realization": row["realization"], "status": "failed", "error": f"{type(error).__name__}: {error}",
-                "seconds": time.perf_counter() - start, "lith": None}
+        hook = TaggedInputHook(SPREADS, rng)
+        return workflow(grid, structural_input, fault_input, hook=hook)
+
+    record, result = run_realization(int(row["realization"]), int(row["seed"]), body,
+                                     changes=lambda: hook.applied if hook is not None else {})
+    lith = None if result is None else np.asarray(result.structural_frame.lith_block)
+    return record, lith
 
 
 def run_loop(table, accumulator, n_jobs=1):
-    """[LOOP] Run all realizations, update the accumulator, keep a run table and a convergence record."""
-    records, convergence = [], []
+    """[LOOP] Run all realizations, update the accumulator, keep a run report and a convergence record."""
+    report, convergence = RunReport(), []
     rows = table.to_dict("records")
     if n_jobs > 1:
         with ProcessPoolExecutor(max_workers=n_jobs) as pool:
             outcomes = pool.map(run_one, rows)
     else:
         outcomes = map(run_one, rows)
-    for outcome in outcomes:
-        lith = outcome.pop("lith")
+    for record, lith in outcomes:
         if lith is not None:
             accumulator.update(lith)  # [ACCUMULATE] the full result is dropped afterwards
             convergence.append((accumulator.n_realizations, accumulator.mean_entropy()))
-        records.append(outcome)
-        if len(records) % 20 == 0:
-            print(f"  {len(records)}/{len(rows)} realizations")
-    return pd.DataFrame(records), pd.DataFrame(convergence, columns=["n", "mean_entropy_bits"])
+        report.add(record)
+        if report.n_total % 20 == 0:
+            print(f"  {report.n_total}/{len(rows)} realizations ({report.n_failed} failed)")
+    return report, pd.DataFrame(convergence, columns=["n", "mean_entropy_bits"])
 
 
 # %% [EVALUATE] Plots on an x-z section through the middle of the model
@@ -265,16 +272,13 @@ def main():
     print(f"\n[LOOP] {N_REALIZATIONS} realizations, {N_JOBS} process(es)")
     accumulator = StructuralEnsembleAccumulator(names, grid_shape=tuple(RESOLUTION), keep_realizations=True)
     start = time.perf_counter()
-    runs, convergence = run_loop(table, accumulator, n_jobs=N_JOBS)
+    report, convergence = run_loop(table, accumulator, n_jobs=N_JOBS)
     elapsed = time.perf_counter() - start
 
-    os.makedirs(OUTPUT, exist_ok=True)
-    runs.merge(table, on="realization").to_csv(os.path.join(OUTPUT, "run_table.csv"), index=False)
-    failed = runs[runs["status"] != "ok"]
-    print(f"\n{len(runs) - len(failed)} of {len(runs)} realizations ok, {len(failed)} failed, "
-          f"{elapsed:.0f} s in total ({runs['seconds'].mean():.2f} s per realization)")
-    if len(failed):
-        print(failed["error"].value_counts().to_string())
+    # Run table (one row per realization), failure summary and tracebacks
+    report.save(OUTPUT)
+    print(f"\n{elapsed:.0f} s in total ({report.table()['seconds'].mean():.2f} s per realization)")
+    print(report.summary_text())
     print(f"Mean entropy: {accumulator.mean_entropy():.3f} bits; "
           f"cells with entropy > 0: {(accumulator.entropy() > 0).mean():.1%}")
 

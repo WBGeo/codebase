@@ -158,7 +158,28 @@ def _replace(obj, tokens: List[Tuple[str, str]], change: Callable):
     return obj.model_copy(update={name: new_child})
 
 
-def perturb_tagged_inputs(obj, spreads: Mapping[str, Optional[float]], rng: np.random.Generator):
+def perturbation_size(before: pd.DataFrame, after: pd.DataFrame, kind: UncertaintyKind) -> float:
+    """
+    The largest change one perturbation made, for the run report: the largest point
+    shift (in model units) for point positions, the largest tilt (in degrees) for
+    orientations. NaN if the tables cannot be compared row by row.
+    """
+    if before is None or after is None or len(before) == 0 or len(before) != len(after):
+        return float("nan")
+    if kind is UncertaintyKind.POINT_POSITIONS:
+        a = before[list(POSITION_COLUMNS)].to_numpy(dtype=float)
+        b = after[list(POSITION_COLUMNS)].to_numpy(dtype=float)
+        return float(np.linalg.norm(b - a, axis=1).max())
+    if kind is UncertaintyKind.ORIENTATIONS:
+        a = before[list(GRADIENT_COLUMNS)].to_numpy(dtype=float)
+        b = after[list(GRADIENT_COLUMNS)].to_numpy(dtype=float)
+        cos = (a * b).sum(axis=1) / (np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1))
+        return float(np.degrees(np.arccos(np.clip(cos, -1.0, 1.0))).max())
+    return float("nan")
+
+
+def perturb_tagged_inputs(obj, spreads: Mapping[str, Optional[float]], rng: np.random.Generator,
+                          sizes: Optional[Dict[str, float]] = None):
     """
     A copy of ``obj`` with its tagged values perturbed.
 
@@ -169,10 +190,19 @@ def perturb_tagged_inputs(obj, spreads: Mapping[str, Optional[float]], rng: np.r
             simply its name, e.g. ``"surface_points"``). Paths that are missing or set to
             None stay fixed; tagged fields that are empty in ``obj`` are skipped.
         rng: Random number generator.
+        sizes: If given, filled with the largest change per perturbed path (see
+            :func:`perturbation_size`), for the run report.
 
     Returns:
         A new object of the same type (validated again, e.g. duplicate points removed).
     """
+
+    def change(value, tag, spread, path):
+        new = perturb(value, tag, spread, rng)
+        if sizes is not None:
+            sizes[path] = perturbation_size(value, new, tag.kind)
+        return new
+
     found = {v.path: v for v in tagged_values(obj)}
     unknown = set(spreads) - set(found)
     if unknown:
@@ -183,7 +213,7 @@ def perturb_tagged_inputs(obj, spreads: Mapping[str, Optional[float]], rng: np.r
         if spread is None or not found[path].present:
             continue
         tag = found[path].tag
-        result = _replace(result, _parse_path(path), lambda value, t=tag, s=spread: perturb(value, t, s, rng))
+        result = _replace(result, _parse_path(path), lambda value, t=tag, s=spread, p=path: change(value, t, s, p))
     return result
 
 
@@ -210,6 +240,8 @@ class TaggedInputHook:
         self.spreads = dict(spreads or {})
         self.rng = rng
         self.found: Dict[str, List[TaggedValue]] = {}
+        #: Largest change per perturbed value, keyed "input name.path" (see perturbation_size).
+        self.applied: Dict[str, float] = {}
         self._copies: Dict[str, object] = {}
 
     def __call__(self, name: str, value):
@@ -220,7 +252,9 @@ class TaggedInputHook:
         if spreads:
             if self.rng is None:
                 raise ValueError("The hook needs a random number generator to perturb inputs.")
-            value = perturb_tagged_inputs(value, spreads, self.rng)
+            sizes: Dict[str, float] = {}
+            value = perturb_tagged_inputs(value, spreads, self.rng, sizes=sizes)
+            self.applied.update({f"{name}.{path}": size for path, size in sizes.items()})
         self._copies[name] = value
         return value
 
