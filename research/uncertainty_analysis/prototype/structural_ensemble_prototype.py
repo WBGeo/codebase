@@ -58,6 +58,7 @@ import pandas as pd
 from core.object_components import InputData_FaultElements, InputData_StructuralElements
 from core.structural_modeling_components import general, general_faults
 from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid
+from core.uncertainty_components import ensemble_surfaces
 from core.uncertainty_components import ensemble_visualization as viz
 from core.uncertainty_components.ensemble_types import EnsembleInput, EnsembleSetup, StructuralModelEnsemble
 from core.uncertainty_components.ensemble_visualization import EnsembleView
@@ -83,7 +84,10 @@ RESOLUTION = (50, 20, 20)  # coarser than the model 2 example (100, 40, 40) to k
 SPREADS = {
     "structural_input": {"surface_points": PositionSpread(horizontal=20.0, vertical=20.0),
                          "orientations": 14.0},
-    "fault_input": {"fault_surface_points": PositionSpread(horizontal=20.0, vertical=20.0),
+    # Faults move as a whole (one shift per fault): with every fault point moving on its own, the fault
+    # of model 2 closed into a bowl in 38 of 90 realizations instead of cutting through the model.
+    "fault_input": {"fault_surface_points": PositionSpread(horizontal=20.0, vertical=20.0,
+                                                          correlation=PositionCorrelation.PER_FORMATION),
                     "fault_orientations": None},
 }
 
@@ -128,7 +132,8 @@ def workflow(grid, structural_input, fault_input, hook=no_hook):
     fault_model = general_faults.compute_fault_domains(fault_frame)
     frame = general.build_structural_frame(input_data_elements=hook("structural_input", structural_input),
                                            grid=grid, fault_model_results=fault_model)
-    return general.compute_structural_model(frame, extract_meshes=False)
+    # surface meshes: the ensemble keeps each realization's surfaces for smooth boundary lines
+    return general.compute_structural_model(frame, extract_meshes=True)
 
 
 # %% [SETUP] List the tagged inputs, choose spreads, make the sample table
@@ -146,7 +151,8 @@ def find_tagged_inputs(grid, structural_input, fault_input):
         rows.append({"input": name, "path": value.path, "kind": value.tag.kind.value,
                      "distribution": value.tag.distribution.value, "suggested spread": value.tag.spread,
                      "chosen spread": chosen, "unit": value.tag.unit})
-        inputs.append(EnsembleInput(input=name, path=value.path, kind=value.tag.kind, spread=chosen))
+        inputs.append(EnsembleInput(input=name, path=value.path, kind=value.tag.kind, spread=chosen,
+                                    distribution=value.tag.distribution, unit=value.tag.unit))
     return nominal, pd.DataFrame(rows), inputs
 
 
@@ -184,9 +190,10 @@ def run_one(row):
     record, result = run_realization(int(row["realization"]), int(row["seed"]), body,
                                      changes=lambda: hook.applied if hook is not None else {})
     if result is None:
-        return record, None, None
-    # Only what the ensemble needs goes back (a whole structural model is ~30 MB).
-    return record, np.asarray(result.structural_frame.lith_block), result.structural_frame.cells
+        return record, None, None, None
+    # Only what the ensemble needs goes back (a whole structural model is ~30 MB): lithology and surfaces.
+    surfaces = ensemble_surfaces.surface_meshes(result, ensemble_surfaces.surface_list(result))
+    return record, np.asarray(result.structural_frame.lith_block), result.structural_frame.cells, surfaces
 
 
 def run_loop(table, ensemble, n_jobs=1):
@@ -197,11 +204,11 @@ def run_loop(table, ensemble, n_jobs=1):
             outcomes = pool.map(run_one, rows)
     else:
         outcomes = map(run_one, rows)
-    for done, (record, lith, cells) in enumerate(outcomes, start=1):
+    for done, (record, lith, cells, surfaces) in enumerate(outcomes, start=1):
         if lith is None:
             ensemble.add_failed(record)
         else:
-            ensemble.add_lithology(record, lith, cells)  # [ACCUMULATE] the full result is dropped afterwards
+            ensemble.add_lithology(record, lith, cells, surface_meshes=surfaces)  # [ACCUMULATE] the full result is dropped afterwards
         if done % 20 == 0:
             print(f"  {done}/{len(rows)} realizations ({ensemble.run.n_failed} failed)")
 

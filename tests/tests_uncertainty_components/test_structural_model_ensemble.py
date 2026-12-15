@@ -155,3 +155,57 @@ def test_cells_that_do_not_tile_the_grid_are_rejected():
     half = OctreeCells(level=np.array([1, 1], dtype=np.uint8), ijk=np.array([[0, 0, 0], [1, 1, 1]], dtype=np.int32))
     with pytest.raises(ValueError, match="tile"):
         octree_union.sorted_leaves(grid, half)
+
+
+# --- easy access for follow-up work --------------------------------------------------------
+
+MODEL_VOLUME = 2500 * 1000 * 1000
+
+
+@pytest.mark.parametrize("kind", ["regular", "octree"])
+def test_unit_volumes_per_realization_and_their_summary(kind, request):
+    ensemble, results = request.getfixturevalue(kind)
+    volumes = ensemble.unit_volumes()
+    assert list(volumes.columns) == ensemble.unit_names and list(volumes.index) == list(range(N))
+    assert volumes.sum(axis=1).to_numpy() == pytest.approx(MODEL_VOLUME)
+    summary = ensemble.volume_summary()
+    assert list(summary.index) == ensemble.unit_names
+    assert list(summary.columns) == ["mean", "std", "P10", "P50", "P90", "nominal"]
+    assert summary["mean"].sum() == pytest.approx(MODEL_VOLUME) and summary["nominal"].sum() == pytest.approx(MODEL_VOLUME)
+    assert (summary["P10"] <= summary["P50"]).all() and (summary["P50"] <= summary["P90"]).all()
+    assert summary.loc["rock2", "mean"] == pytest.approx(volumes["rock2"].mean())
+
+
+def test_volume_summary_without_nominal_model(regular):
+    ensemble, results = regular
+    lean = StructuralModelEnsemble.start(ensemble.run.setup, ensemble.nominal, keep_nominal=False)
+    lean.add_realization(RealizationRecord(0, 1, OK, 0.1), results[0])
+    assert lean.nominal_volumes() is None and lean.volume_summary()["nominal"].isna().all()
+
+
+@pytest.mark.parametrize("kind", ["regular", "octree"])
+def test_cell_table_has_one_row_per_cell_with_coordinates_and_statistics(kind, request):
+    ensemble, _ = request.getfixturevalue(kind)
+    table = ensemble.cell_table()
+    assert len(table) == ensemble.counts.shape[0]
+    assert table["volume"].sum() == pytest.approx(MODEL_VOLUME)
+    probabilities = table[[f"probability: {name}" for name in ensemble.unit_names]]
+    assert np.allclose(probabilities.sum(axis=1), 1.0)
+    assert np.allclose(table["entropy"], ensemble.entropy().reshape(-1))
+    assert set(table["most likely unit"]) <= set(ensemble.unit_names)
+    # every cell center lies inside the model
+    for axis, (lo, hi) in zip("XYZ", [(0, 2500), (0, 1000), (0, 1000)]):
+        assert table[axis].between(lo, hi).all()
+
+
+def test_units_can_be_named_and_realizations_looked_up_by_index(regular):
+    ensemble, _ = regular
+    i = ensemble.unit_names.index("rock2")
+    assert np.array_equal(ensemble.probability("rock2"), ensemble.probability(i))
+    with pytest.raises(ValueError, match="Units of this model"):
+        ensemble.probability("granite")
+    assert np.array_equal(ensemble.realization_lithology(2), ensemble.member(2))
+    with pytest.raises(ValueError, match="not kept"):
+        ensemble.realization_lithology(N)  # the failed run
+    assert len(ensemble.run.run_table()) == N + 1
+    assert ensemble.run.failure_summary()["count"].tolist() == [1]

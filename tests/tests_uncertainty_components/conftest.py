@@ -38,12 +38,13 @@ def _workflow(grid, structure, faults, hook):
         general_faults.build_fault_frame(input_data_fault_elements=faults, grid=grid))
     frame = general.build_structural_frame(input_data_elements=hook("structural_input", structure), grid=grid,
                                            fault_model_results=fault_model)
-    return general.compute_structural_model(frame, extract_meshes=False)
+    return general.compute_structural_model(frame, extract_meshes=True)
 
 
 def _setup():
     return EnsembleSetup(inputs=[EnsembleInput(input="structural_input", path="surface_points",
-                                               kind=UncertaintyKind.POINT_POSITIONS, spread=SPREAD),
+                                               kind=UncertaintyKind.POINT_POSITIONS, spread=SPREAD,
+                                               unit="model units"),
                                  EnsembleInput(input="structural_input", path="orientations",
                                                kind=UncertaintyKind.ORIENTATIONS)],
                          n_realizations=N, master_seed=7, workflow_steps=["Compute Fault Model",

@@ -78,7 +78,7 @@ def test_marching_cubes_accepts_float_levels(monkeypatch):
 
 
 def test_marching_cubes_per_element_passes_mask_and_offsets_vertices(monkeypatch):
-    block = np.zeros((3, 3, 3), dtype=float)
+    block = np.linspace(0.0, 10.0, 27).reshape(3, 3, 3)  # the level (7) lies inside the field's range
     element = 7.0
     spacing = (2.0, 2.0, 2.0)
     extent = (10.0, 20.0, 30.0, 40.0, 50.0, 60.0)
@@ -175,3 +175,11 @@ def test_padded_grid_surface_matches_the_unpadded_one():
     assert np.allclose(vertices[:, 2], level)
     # The padded surface reaches beyond the model box, as the GMSH path requires.
     assert vertices[:, 0].min() < grid.extent[0] and vertices[:, 0].max() > grid.extent[1]
+
+
+@pytest.mark.parametrize("level", [-1.0, 11.0])
+def test_marching_cubes_per_element_returns_empty_mesh_for_a_level_outside_the_field(level):
+    # e.g. the field of one fault block that a surface does not reach: no surface, no error
+    field = np.linspace(0.0, 10.0, 5 * 4 * 3).reshape(5, 4, 3)
+    vertices, faces = marching_cubes_per_element(field, level, (1.0, 1.0, 1.0), (0, 5, 0, 4, 0, 3), mask=None)
+    assert vertices.shape == (0, 3) and faces.shape == (0, 3)

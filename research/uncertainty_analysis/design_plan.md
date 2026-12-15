@@ -233,6 +233,30 @@ quantities (probability, entropy, ...) are helper methods, not stored duplicates
   - The unit for the probability is a free text field (name or id): the units differ per model,
     so a fixed dropdown cannot list them; an empty or unknown unit gives an error that lists
     the model's units.
+- Surfaces per realization (2026-12-15, `ensemble_surfaces.py`): the ensemble also keeps each kept
+  realization's unit boundaries (`GeoMeshType.MASKED`) and faults (`FaultMeshType.MASKED`), compressed
+  (float32 relative to the grid origin); the spaghetti plot and the nominal boundaries are drawn from
+  their sections (smooth, faults included), with the lithology block as fallback. Not kept:
+  `UNMASKED` (runs through eroded/faulted parts), `EXTENDED` / `EXTENDED_MASKED` (for meshing),
+  `COMBINED` (traced from the lithology block). Model 2 at 50 x 20 x 20: about 75 KB per realization.
+  Spaghetti plot (2026-12-15, user): no background by default, every line in the colour of its unit
+  or fault. It showed that with independent 20 m spreads on the fault points of model 2, the fault
+  closes into a bowl in 38 of 90 realizations (no longer a plane through the model); the lithology
+  follows it. With one shift per fault (the existing per-formation option: fault points carry the fault
+  name in their formation column) the fault stays a plane: 0 bowls, and 100 of 100 realizations ok
+  (the 10 % RBF failures came from fault blocks left with too few points). The prototype now uses it;
+  the report says "one shift per fault" for fault input. A plausibility check that rejects implausible
+  realizations stays an open question.
+  Found on the way: mesh extraction fails ("Surface level must be within volume data range") in about
+  5 % of perturbed model 2 realizations; see the open questions.
+- Easy access for follow-up work (2026-12-15, methods, computed on demand): `unit_volumes()` (volume per
+  unit and realization), `nominal_volumes()`, `volume_summary()` (mean, std, P10/P50/P90, nominal),
+  `cell_table()` (one row per cell: X, Y, Z, volume, entropy, number of units, most likely unit,
+  probability of every unit), `cell_centers()`, `realization_lithology(i)` (by realization index),
+  units by name in `probability("rock2")` / `unit_id()`, and `run.run_table()` / `run.failure_summary()`.
+  In the Workbench these become exports (e.g. CSV, VTK) in stage 4.
+- The setup records the distribution and unit of every input; the report says what the spread is
+  (standard deviation, or the 95 % angle of the von Mises-Fisher distribution).
 - Open for stage 4: `@wbgeo_type` (name, colour, identifier) and the components (Update ...
   Ensemble works on a copy, since components must not modify inputs; the inspectors above as
   thin wrappers; exports).

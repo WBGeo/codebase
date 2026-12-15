@@ -23,10 +23,12 @@ from enum import StrEnum
 from typing import Literal, Optional, Sequence, Tuple, Union
 
 import matplotlib.pyplot as plt
+from matplotlib import patheffects
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
 import pyvista as pv
+from matplotlib.collections import LineCollection
 from matplotlib.colors import BoundaryNorm, ListedColormap
 
 from core.structural_modeling_components.structural_modeling_visualization.structural_modeling_visualization import (
@@ -36,8 +38,10 @@ from core.structural_modeling_components.structural_modeling_visualization.struc
 )
 from core.structural_modeling_components.structural_objects.grids.grid_classes import OctreeGrid
 from core.structural_modeling_components.structural_objects.structural_objects import GeoMeshType
-from core.uncertainty_components.ensemble_types import VOLUME_PREFIX, StructuralModelEnsemble
-from core.uncertainty_components.uncertainty_tags import UncertaintyKind
+from core.uncertainty_components import ensemble_surfaces
+from core.uncertainty_components.ensemble_types import StructuralModelEnsemble
+from core.uncertainty_components.perturbation import kappa_from_angle_95
+from core.uncertainty_components.uncertainty_tags import Distribution, PositionCorrelation
 from core.utility.figures import figure_and_axes, finish_figure
 
 Axis = Literal["x", "y", "z"]
@@ -58,25 +62,8 @@ class EnsembleView(StrEnum):
 # --- helpers -------------------------------------------------------------------------------
 
 def unit_index(ensemble: StructuralModelEnsemble, unit: Optional[Union[str, int]]) -> int:
-    """
-    Lithology id of a unit given by name (case ignored) or id.
-
-    Raises:
-        ValueError: If the unit is missing or unknown; the message lists the units.
-    """
-    names = ensemble.unit_names
-    available = ", ".join(names)
-    if unit is None or (isinstance(unit, str) and not unit.strip()):
-        raise ValueError(f"Enter the unit whose probability should be shown. Units of this model: {available}.")
-    if isinstance(unit, (int, np.integer)) or (isinstance(unit, str) and unit.strip().isdigit()):
-        i = int(unit)
-        if 0 <= i < len(names):
-            return i
-    else:
-        lowered = [n.lower() for n in names]
-        if unit.strip().lower() in lowered:
-            return lowered.index(unit.strip().lower())
-    raise ValueError(f"Unknown unit '{unit}'. Units of this model: {available}.")
+    """Lithology id of a unit given by name or id (see ``StructuralModelEnsemble.unit_id``)."""
+    return ensemble.unit_id(unit)
 
 
 def _section_cells(ensemble: StructuralModelEnsemble, axis: Axis, index: Optional[int]
@@ -132,8 +119,11 @@ def _nominal_section(ensemble: StructuralModelEnsemble, dim: int, index: int) ->
 
 def _boundaries(ax: plt.Axes, xs, ys, lith_section: np.ndarray, n_units: int, **style) -> None:
     """Unit boundaries of a categorical section as contour lines (one level between each pair of ids)."""
+    path_effects = style.pop("path_effects", None)
     if np.unique(lith_section).size > 1:
-        ax.contour(xs, ys, lith_section, levels=np.arange(n_units - 1) + 0.5, **style)
+        lines = ax.contour(xs, ys, lith_section, levels=np.arange(n_units - 1) + 0.5, **style)
+        if path_effects:
+            lines.set_path_effects(path_effects)
 
 
 def _colorbar(image, ax: plt.Axes, **kwargs):
@@ -142,6 +132,59 @@ def _colorbar(image, ax: plt.Axes, **kwargs):
 
     cax = make_axes_locatable(ax).append_axes("right", size="3%", pad=0.1)
     return ax.figure.colorbar(image, cax=cax, **kwargs)
+
+
+def _nominal_style(dark_background: bool) -> dict:
+    """
+    Nominal boundaries over a coloured section: a dashed line with a thin halo of the
+    opposite colour, so it stays readable where the colours change (light line on the dark
+    colour maps of entropy and probability, dark line on the light unit colours).
+    """
+    line, halo = ("white", "#1a1a1a") if dark_background else ("#1a1a1a", "white")
+    return dict(colors=line, linewidths=1.4, linestyles=(0, (4, 2)),
+                path_effects=[patheffects.withStroke(linewidth=2.6, foreground=halo, alpha=0.6)])
+
+
+#: Marker for ``_draw_boundaries``: colour every line like its unit or fault.
+BY_UNIT = object()
+
+
+def _draw_boundaries(ax: plt.Axes, ensemble: StructuralModelEnsemble, which: Union[int, str], axis: Axis,
+                     index: int, cells: np.ndarray, extent, **style) -> bool:
+    """
+    Unit boundaries and faults of one model on a section: of the k-th kept realization
+    (``which`` = k) or of the nominal model (``which`` = "nominal").
+
+    Drawn from the model's surfaces where the ensemble kept them (smooth lines, faults
+    included), otherwise traced from the lithology block (lines along the cell edges).
+    ``colors=BY_UNIT`` gives every line the colour of its unit (or fault).
+    Returns False if there is nothing to draw (nominal model not kept).
+    """
+    by_unit = style.get("colors") is BY_UNIT
+    dim = _AXIS[axis]
+    if which == "nominal":
+        if ensemble.nominal is None:
+            return False
+        meshes = ensemble_surfaces.surface_meshes(ensemble.nominal, ensemble.surfaces) if ensemble.surfaces else None
+        if meshes is None or not ensemble_surfaces.has_any_mesh(meshes):
+            meshes, lith = None, _nominal_section(ensemble, dim, index)
+    else:
+        meshes = ensemble.member_surface_meshes(which)
+        lith = None if meshes is not None else _flat(ensemble.member(which))[cells]
+    if meshes is not None:
+        coordinate = float(_axis_centers(ensemble.grid)[dim][index])
+        pieces = [ensemble_surfaces.section_segments(mesh, dim, coordinate) for mesh in meshes]
+        if by_unit:
+            style["colors"] = [surface.color for surface, piece in zip(ensemble.surfaces, pieces)
+                               for _ in range(len(piece))]
+        segments = np.concatenate([p for p in pieces if len(p)] or [np.empty((0, 2, 2))])
+        ax.add_collection(LineCollection(segments, **style))
+    else:
+        if by_unit:  # the line between ids i and i + 1 is the boundary of unit i + 1
+            style["colors"] = ensemble.unit_colors[1:]
+        xs, ys = _section_coordinates(cells, extent)
+        _boundaries(ax, xs, ys, lith, len(ensemble.unit_names), **style)
+    return True
 
 
 def _finish_section(ax: plt.Axes, axis: Axis, extent, title: str) -> None:
@@ -220,10 +263,7 @@ def plot_ensemble_2D(
         title = "number of different units per cell"
 
     if show_nominal_boundaries:
-        nominal = _nominal_section(ensemble, _AXIS[axis], index)
-        if nominal is not None:
-            xs, ys = _section_coordinates(cells, extent)
-            _boundaries(ax, xs, ys, nominal, n_units, colors="white", linewidths=0.8, linestyles="--")
+        _draw_boundaries(ax, ensemble, "nominal", axis, index, cells, extent, **_nominal_style(view in (EnsembleView.ENTROPY, EnsembleView.PROBABILITY)))
     _finish_section(ax, axis, extent, f"{axis.upper()} slice @ index {index}, {n} realizations:\n{title}")
     finish_figure(fig, own, show)
     return fig, ax
@@ -235,45 +275,52 @@ def plot_unit_boundaries_2D(
         axis: Axis = "y",
         index: Optional[int] = None,
         max_realizations: Optional[int] = None,
+        show_most_likely_unit: bool = False,
         ax: Optional[plt.Axes] = None,
         show: bool = True,
 ) -> Tuple[plt.Figure, plt.Axes]:
     """
-    Spaghetti plot: the unit boundaries of every kept realization on a section (thin grey),
-    the nominal model (black) and the medoid realization (red), over the most likely unit.
+    Spaghetti plot: the unit boundaries and faults of every kept realization on a section,
+    each in the colour of its unit (or fault), with the nominal model (black, dashed) and
+    the medoid realization (red). Smooth lines where the ensemble kept the surfaces,
+    otherwise traced from the lithology block.
 
     Args:
         max_realizations: Draw at most this many realizations (the first ones; they are a
             random sample). Empty: all kept realizations.
+        show_most_likely_unit: Show the most likely unit faintly in the background.
     """
     _require_realizations(ensemble)
     if not ensemble.members:
         raise ValueError("The ensemble keeps no realizations (size limit reached at the start).")
     cells, index, extent = _section_cells(ensemble, axis, index)
-    xs, ys = _section_coordinates(cells, extent)
-    n_units = len(ensemble.unit_names)
     fig, ax, own = figure_and_axes(ax, figsize=(10, 6))
-    cmap, norm = _unit_cmap(ensemble)
-    ax.imshow(_flat(ensemble.most_likely_unit())[cells].T, origin="lower", extent=extent, cmap=cmap, norm=norm,
-              interpolation="nearest", alpha=0.35)
+    if show_most_likely_unit:
+        cmap, norm = _unit_cmap(ensemble)
+        ax.imshow(_flat(ensemble.most_likely_unit())[cells].T, origin="lower", extent=extent, cmap=cmap,
+                  norm=norm, interpolation="nearest", alpha=0.25)
 
     count = len(ensemble.members) if max_realizations is None else min(max_realizations, len(ensemble.members))
-    alpha = float(np.clip(5.0 / max(count, 1), 0.05, 0.6))
+    alpha = float(np.clip(15.0 / max(count, 1), 0.15, 0.7))
     for k in range(count):
-        _boundaries(ax, xs, ys, _flat(ensemble.member(k))[cells], n_units, colors="0.2", linewidths=0.4,
-                    alpha=alpha)
+        _draw_boundaries(ax, ensemble, k, axis, index, cells, extent, colors=BY_UNIT, linewidths=0.7, alpha=alpha)
     medoid = ensemble.member_realizations.index(ensemble.medoid_realization())
-    _boundaries(ax, xs, ys, _flat(ensemble.member(medoid))[cells], n_units, colors="tab:red", linewidths=1.5)
-    nominal = _nominal_section(ensemble, _AXIS[axis], index)
-    if nominal is not None:
-        _boundaries(ax, xs, ys, nominal, n_units, colors="black", linewidths=1.2, linestyles="--")
+    _draw_boundaries(ax, ensemble, medoid, axis, index, cells, extent, colors="tab:red", linewidths=1.6)
+    nominal = _draw_boundaries(ax, ensemble, "nominal", axis, index, cells, extent, colors="black",
+                               linewidths=1.3, linestyles=(0, (4, 2)))
 
-    handles = [plt.Line2D([0], [0], color="0.2", lw=0.8, label=f"realizations ({count})"),
-               plt.Line2D([0], [0], color="tab:red", lw=1.5, label="medoid realization")]
-    if nominal is not None:
-        handles.append(plt.Line2D([0], [0], color="black", lw=1.2, ls="--", label="nominal model"))
+    if ensemble.has_surfaces():
+        entries = [(f"{s.name} ({s.kind})", s.color) for s in ensemble.surfaces]
+    else:
+        entries = [(name, color) for name, color in zip(ensemble.unit_names[1:], ensemble.unit_colors[1:])]
+    handles = [plt.Line2D([0], [0], color="black", lw=0, label=rf"$\bf{{Realizations\ ({count})}}$")]
+    handles += [plt.Line2D([0], [0], color=color, lw=2, label=label) for label, color in entries]
+    handles.append(plt.Line2D([0], [0], color="tab:red", lw=1.6, label="medoid realization"))
+    if nominal:
+        handles.append(plt.Line2D([0], [0], color="black", lw=1.3, ls=(0, (4, 2)), label="nominal model"))
     ax.legend(handles=handles, loc="center left", bbox_to_anchor=(1.02, 0.5), fontsize=8)
-    _finish_section(ax, axis, extent, f"{axis.upper()} slice @ index {index}: unit boundaries")
+    _finish_section(ax, axis, extent, f"{axis.upper()} slice @ index {index}: unit boundaries" +
+                     ("" if ensemble.has_surfaces() else " (traced from the lithology block)"))
     finish_figure(fig, own, show)
     return fig, ax
 
@@ -292,14 +339,14 @@ def plot_convergence_and_volumes(ensemble: StructuralModelEnsemble, show: bool =
     left.set_ylabel("mean entropy (bits)")
     left.set_title("Convergence")
 
-    scalars = ensemble.run.scalars_table()
     names = ensemble.unit_names
-    volumes = [scalars[VOLUME_PREFIX + name].to_numpy() for name in names]
+    table = ensemble.unit_volumes()
+    volumes = [table[name].to_numpy() for name in names]
     boxes = right.boxplot(volumes, patch_artist=True, showfliers=True)
     for patch, color in zip(boxes["boxes"], ensemble.unit_colors):
         patch.set_facecolor(color)
         patch.set_alpha(0.7)
-    nominal = nominal_volumes(ensemble)
+    nominal = ensemble.nominal_volumes()
     if nominal is not None:
         right.scatter(np.arange(1, len(names) + 1), nominal, marker="D", color="black", zorder=3,
                       label="nominal model")
@@ -309,19 +356,6 @@ def plot_convergence_and_volumes(ensemble: StructuralModelEnsemble, show: bool =
     right.set_title(f"Volume per unit ({ensemble.n_realizations} realizations)")
     finish_figure(fig, True, show)
     return fig
-
-
-def nominal_volumes(ensemble: StructuralModelEnsemble) -> Optional[np.ndarray]:
-    """Volume of each unit in the nominal model, or None if it was not kept."""
-    if ensemble.nominal is None:
-        return None
-    frame = ensemble.nominal.structural_frame
-    lith = _flat(frame.lith_block).astype(np.int64)
-    if isinstance(frame.grid, OctreeGrid):
-        weights = np.prod(frame.grid.cell_size(frame.cells.level), axis=1)
-    else:
-        weights = np.full(lith.shape, float(np.prod(frame.grid.spacing)))
-    return np.bincount(lith, weights=weights, minlength=len(ensemble.unit_names))
 
 
 # --- 3D ------------------------------------------------------------------------------------
@@ -450,26 +484,25 @@ def plot_ensemble_3D(
 
 # --- report --------------------------------------------------------------------------------
 
-def _spread_text(spread, kind) -> str:
+def _spread_text(item) -> str:
+    """What was done to one input, in words: distribution, what the spread means, correlation."""
+    spread = item.spread
     if spread is None:
         return "fixed"
+    if item.distribution is Distribution.VON_MISES_FISHER:
+        return (f"von Mises-Fisher distribution: 95 % of the perturbed orientations lie within {spread:g}° "
+                f"of the original (concentration kappa = {kappa_from_angle_95(spread):.0f})")
+    unit = f" {item.unit}" if item.unit else ""
     if isinstance(spread, (int, float)):
-        return f"{spread:g}°" if kind is UncertaintyKind.ORIENTATIONS else f"{spread:g}"
-    return (f"horizontal {spread.horizontal:g}, vertical {spread.vertical:g}, "
-            f"{str(spread.correlation).replace('_', ' ')}")
-
-
-def volume_table(ensemble: StructuralModelEnsemble) -> pd.DataFrame:
-    """Volume of each unit over the realizations: mean, standard deviation, P10, P50, P90, nominal."""
-    scalars = ensemble.run.scalars_table()
-    rows = []
-    nominal = nominal_volumes(ensemble)
-    for i, name in enumerate(ensemble.unit_names):
-        v = scalars[VOLUME_PREFIX + name].to_numpy() if len(scalars) else np.array([np.nan])
-        rows.append({"unit": name, "mean": v.mean(), "std": v.std(), "P10": np.percentile(v, 10),
-                     "P50": np.percentile(v, 50), "P90": np.percentile(v, 90),
-                     "nominal": np.nan if nominal is None else nominal[i]})
-    return pd.DataFrame(rows)
+        return (f"normal distribution, standard deviation {spread:g}{unit} in X, Y and Z, "
+                "every point on its own")
+    if spread.correlation is PositionCorrelation.PER_FORMATION:
+        # fault input data keeps the fault name in its formation column: one shift per fault
+        correlation = "one shift per fault" if "fault" in item.path else "one shift per formation"
+    else:
+        correlation = "every point on its own"
+    return (f"normal distribution, standard deviation {spread.horizontal:g}{unit} horizontally (X, Y) and "
+            f"{spread.vertical:g}{unit} vertically (Z), {correlation}")
 
 
 def convergence_change(ensemble: StructuralModelEnsemble, last_share: float = 0.2) -> Optional[float]:
@@ -499,7 +532,7 @@ def detailed_report(ensemble: StructuralModelEnsemble) -> str:
     if setup.workflow_steps:
         lines.append(f"Workflow: {' -> '.join(setup.workflow_steps)}")
     for item in setup.inputs:
-        lines.append(f"- {item.input}.{item.path} ({item.kind.value}): {_spread_text(item.spread, item.kind)}")
+        lines.append(f"- {item.input}.{item.path} ({item.kind.value}): {_spread_text(item)}")
     lines.append("")
     lines.append("RUNS")
     lines.append(ensemble.run.report().summary_text())
@@ -523,9 +556,11 @@ def detailed_report(ensemble: StructuralModelEnsemble) -> str:
                      if ensemble.members else "No realizations kept: no medoid.")
         lines.append("")
         lines.append("VOLUME PER UNIT")
-        lines.append(volume_table(ensemble).to_string(index=False, float_format=lambda v: f"{v:.4g}"))
+        lines.append(ensemble.volume_summary().reset_index().to_string(index=False, float_format=lambda v: f"{v:.4g}"))
         lines.append("")
-    size = sum(len(m) for m in ensemble.members) / 1e6
-    lines.append(f"STORAGE: {len(ensemble.members)} realizations kept ({size:.1f} MB compressed, limit "
-                 f"{ensemble.max_member_mb:g} MB); nominal model {'kept' if ensemble.nominal else 'not kept'}.")
+    surfaces = ("with their surfaces" if ensemble.has_surfaces()
+                else "without surfaces (boundaries traced from the lithology block)")
+    lines.append(f"STORAGE: {len(ensemble.members)} realizations kept {surfaces} ({ensemble.kept_mb():.1f} MB "
+                 f"compressed, limit {ensemble.max_member_mb:g} MB); nominal model "
+                 f"{'kept' if ensemble.nominal else 'not kept'}.")
     return "\n".join(lines)

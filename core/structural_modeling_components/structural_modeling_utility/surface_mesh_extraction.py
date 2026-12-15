@@ -102,7 +102,12 @@ def marching_cubes_per_element(
     """
     # If the scalar field does not cross the iso-value anywhere in the (masked)
     # domain — e.g. a formation absent from one fault block — return empty arrays
-    # so the caller can combine or skip them gracefully.
+    # so the caller can combine or skip them gracefully. scikit-image raises a
+    # ValueError (not a RuntimeError) when the isovalue lies outside the field's
+    # range, e.g. in the field of one fault block that a surface does not reach.
+    values = np.asarray(block)
+    if values.size == 0 or not (np.nanmin(values) <= element <= np.nanmax(values)):
+        return np.empty((0, 3)), np.empty((0, 3), dtype=int)
     try:
         verts, edges, _, _ = measure.marching_cubes(block, element, spacing=spacing, mask=mask)
     except RuntimeError:

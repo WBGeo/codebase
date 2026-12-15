@@ -70,7 +70,7 @@ def test_section_index_outside_the_grid_is_rejected(regular):
 
 
 def test_probability_without_a_unit_asks_for_one(octree):
-    with pytest.raises(ValueError, match="Enter the unit"):
+    with pytest.raises(ValueError, match="Enter a unit"):
         viz.plot_ensemble_2D(octree[0], EnsembleView.PROBABILITY, show=False)
 
 
@@ -79,9 +79,13 @@ def test_spaghetti_plot_draws_realizations_medoid_and_nominal(kind, request):
     ensemble, _ = request.getfixturevalue(kind)
     _, ax = viz.plot_unit_boundaries_2D(ensemble, axis="y", show=False)
     labels = [t.get_text() for t in ax.get_legend().get_texts()]
-    assert labels == ["realizations (3)", "medoid realization", "nominal model"]
+    assert "Realizations\\ (3)" in labels[0]
+    assert labels[1:] == [f"{s.name} ({s.kind})" for s in ensemble.surfaces] + ["medoid realization", "nominal model"]
+    assert not ax.get_images()  # no background by default
+    _, ax = viz.plot_unit_boundaries_2D(ensemble, show_most_likely_unit=True, show=False)
+    assert ax.get_images()
     _, ax = viz.plot_unit_boundaries_2D(ensemble, axis="z", max_realizations=1, show=False)
-    assert ax.get_legend().get_texts()[0].get_text() == "realizations (1)"
+    assert "Realizations\\ (1)" in ax.get_legend().get_texts()[0].get_text()
 
 
 @pytest.mark.parametrize("kind", GRIDS)
@@ -91,12 +95,6 @@ def test_convergence_and_volume_plot(kind, request):
     left, right = fig.axes
     assert left.get_lines()[0].get_xdata().tolist() == [1, 2, 3]
     assert [t.get_text() for t in right.get_xticklabels()] == ensemble.unit_names
-
-
-@pytest.mark.parametrize("kind", GRIDS)
-def test_nominal_volumes_fill_the_model(kind, request):
-    ensemble, _ = request.getfixturevalue(kind)
-    assert viz.nominal_volumes(ensemble).sum() == pytest.approx(2500 * 1000 * 1000)
 
 
 # --- 3D ------------------------------------------------------------------------------------
@@ -146,12 +144,32 @@ def test_detailed_report_covers_setup_runs_uncertainty_volumes_and_storage(kind,
     ensemble, _ = request.getfixturevalue(kind)
     text = viz.detailed_report(ensemble)
     for expected in ("SETUP: 3 realizations requested, master seed 7",
-                     "structural_input.surface_points (point_positions): horizontal 0, vertical 20, per formation",
+                     "structural_input.surface_points (point_positions): normal distribution, standard deviation 0 model units "
+                     "horizontally (X, Y) and 20 model units vertically (Z), one shift per formation",
                      "structural_input.orientations (orientations): fixed",
                      "3 of 4 realizations ok, 1 failed",
                      "Mean entropy:", "fewer than 10 realizations", "Medoid realization",
                      "VOLUME PER UNIT", "rock4", "STORAGE: 3 realizations kept"):
         assert expected in text, expected
-    table = viz.volume_table(ensemble)
-    assert table["mean"].sum() == pytest.approx(2500 * 1000 * 1000)
-    assert (table["P10"] <= table["P90"]).all()
+
+
+def test_the_report_says_which_distribution_and_what_the_spread_means():
+    from core.uncertainty_components.ensemble_types import EnsembleInput
+    from core.uncertainty_components.uncertainty_tags import (Distribution, PositionCorrelation, PositionSpread,
+                                                              UncertaintyKind)
+    tilt = EnsembleInput(input="s", path="orientations", kind=UncertaintyKind.ORIENTATIONS, spread=14.0,
+                         unit="degrees")
+    assert tilt.distribution is Distribution.VON_MISES_FISHER  # the default for orientations
+    assert viz._spread_text(tilt) == ("von Mises-Fisher distribution: 95 % of the perturbed orientations lie "
+                                      "within 14° of the original (concentration kappa = 101)")
+    fault = EnsembleInput(input="f", path="fault_surface_points", kind=UncertaintyKind.POINT_POSITIONS,
+                          spread=PositionSpread(horizontal=20, vertical=20,
+                                                correlation=PositionCorrelation.PER_FORMATION), unit="m")
+    assert viz._spread_text(fault) == ("normal distribution, standard deviation 20 m horizontally (X, Y) and "
+                                       "20 m vertically (Z), one shift per fault")
+    points = EnsembleInput(input="s", path="surface_points", kind=UncertaintyKind.POINT_POSITIONS, spread=5.0)
+    assert viz._spread_text(points) == "normal distribution, standard deviation 5 in X, Y and Z, every point on its own"
+    assert viz._spread_text(EnsembleInput(input="s", path="orientations", kind=UncertaintyKind.ORIENTATIONS)) == "fixed"
+    with pytest.raises(ValueError, match="takes the distribution"):
+        EnsembleInput(input="s", path="orientations", kind=UncertaintyKind.ORIENTATIONS,
+                      distribution=Distribution.NORMAL)
