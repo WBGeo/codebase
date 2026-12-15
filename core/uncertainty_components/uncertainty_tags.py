@@ -76,6 +76,49 @@ class SpreadType(StrEnum):
     ANGLE_DEGREES = "angle_degrees"  # angle (degrees) within which 95 % of the perturbed orientations lie
 
 
+class PositionCorrelation(StrEnum):
+    """How the random shifts of the points of one table are related."""
+
+    # Every point gets its own random shift (Pakyuz-Charrier et al. 2018; GemPy 1.0).
+    INDEPENDENT = "independent"
+    # All points of one formation (for fault input data: of one fault) get the same random
+    # shift, so the surface keeps its shape and only moves (Stamm et al. 2019, Solid Earth 10, 2015).
+    PER_FORMATION = "per_formation"
+
+
+class PositionSpread(BaseModel):
+    """
+    Spread of point positions, set by the user for one tagged table.
+
+    Attributes:
+        horizontal: Standard deviation of the shift in X and in Y (each), in model units.
+            0 keeps X and Y fixed.
+        vertical: Standard deviation of the shift in Z, in model units. 0 keeps Z fixed.
+            Varying only Z (horizontal = 0) is the usual choice for layered units picked
+            in boreholes or seismic data.
+        correlation: Whether every point moves on its own, or all points of a formation
+            move together.
+
+    A plain number as the spread of a point table means the same in all directions,
+    every point on its own: ``PositionSpread(horizontal=s, vertical=s)``.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    horizontal: float = Field(0.0, ge=0.0)
+    vertical: float = Field(0.0, ge=0.0)
+    correlation: PositionCorrelation = PositionCorrelation.INDEPENDENT
+
+    @classmethod
+    def from_value(cls, value: "float | PositionSpread") -> "PositionSpread":
+        """A PositionSpread from a PositionSpread or a plain number (same in all directions)."""
+        if isinstance(value, PositionSpread):
+            return value
+        if value < 0:
+            raise ValueError(f"The position spread must not be negative, got {value}.")
+        return cls(horizontal=float(value), vertical=float(value))
+
+
 #: The spread type each kind uses.
 SPREAD_TYPE_OF_KIND: Dict[UncertaintyKind, SpreadType] = {
     UncertaintyKind.POINT_POSITIONS: SpreadType.ABSOLUTE,

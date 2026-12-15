@@ -4,7 +4,9 @@ Generic perturbation of tagged inputs.
 One function per tag kind (see ``uncertainty_tags.UncertaintyKind``) draws a random
 version of an input:
 
-- point positions: normal offsets of X, Y and Z (standard deviation = spread);
+- point positions: normal offsets, with one spread horizontally (X and Y) and one
+  vertically (Z), either for every point on its own or as one common shift for all
+  points of a formation (``PositionSpread``; a plain number = same in all directions);
 - orientations: von Mises-Fisher tilt of the pole vector (G_x, G_y, G_z); the spread
   is the angle within which 95 % of the perturbed poles lie.
 
@@ -19,13 +21,15 @@ never modified.
 from __future__ import annotations
 
 import dataclasses
-from typing import Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
 from scipy.stats import vonmises_fisher
 
 from core.uncertainty_components.uncertainty_tags import (
+    PositionCorrelation,
+    PositionSpread,
     UncertaintyKind,
     TaggedValue,
     UncertaintyTag,
@@ -46,23 +50,46 @@ def kappa_from_angle_95(angle_degrees: float) -> float:
     return float(np.log(20.0) / (1.0 - np.cos(np.radians(angle_degrees))))
 
 
-def perturb_point_positions(points: pd.DataFrame, sigma: float, rng: np.random.Generator) -> pd.DataFrame:
+#: A spread: a number, or for point positions a PositionSpread.
+Spread = Union[float, PositionSpread]
+
+#: Name of the column that groups points for shifts per formation.
+FORMATION_COLUMN = "formation"
+
+
+def perturb_point_positions(points: pd.DataFrame, spread: "float | PositionSpread",
+                            rng: np.random.Generator) -> pd.DataFrame:
     """
-    Move every point by a normal random offset in X, Y and Z.
+    Move the points by normal random offsets.
 
     Args:
-        points: Table with columns X, Y, Z (other columns are kept unchanged).
-        sigma: Standard deviation of the offset per coordinate, in model units.
+        points: Table with columns X, Y, Z (and ``formation`` for shifts per formation);
+            other columns are kept unchanged.
+        spread: A ``PositionSpread`` (standard deviation horizontally in X and Y,
+            vertically in Z, and the correlation), or a plain number: the same standard
+            deviation in X, Y and Z, every point on its own.
         rng: Random number generator.
 
     Returns:
         A perturbed copy of the table.
     """
-    if sigma < 0:
-        raise ValueError(f"The position spread must not be negative, got {sigma}.")
+    spread = PositionSpread.from_value(spread)
     result = points.copy()
+    if result.empty:
+        return result
+    sigma = np.array([spread.horizontal, spread.horizontal, spread.vertical])
     xyz = result[list(POSITION_COLUMNS)].to_numpy(dtype=float)
-    result[list(POSITION_COLUMNS)] = xyz + rng.normal(0.0, sigma, size=xyz.shape)
+    if spread.correlation is PositionCorrelation.PER_FORMATION:
+        if FORMATION_COLUMN not in result.columns:
+            raise ValueError(f"Shifting the points per formation needs a '{FORMATION_COLUMN}' column.")
+        # One shift per formation, in the order the formations first appear.
+        codes, _ = pd.factorize(result[FORMATION_COLUMN], sort=False)
+        if (codes < 0).any():
+            raise ValueError("Shifting the points per formation needs a formation for every point.")
+        offsets = (rng.standard_normal((codes.max() + 1, 3)) * sigma)[codes]
+    else:
+        offsets = rng.standard_normal(xyz.shape) * sigma
+    result[list(POSITION_COLUMNS)] = xyz + offsets
     return result
 
 
@@ -118,16 +145,19 @@ def perturb_orientations(orientations: pd.DataFrame, angle_95_degrees: float,
 
 
 #: The perturbation function of each tag kind: (value, spread, rng) -> perturbed copy.
-PERTURBATIONS: Dict[UncertaintyKind, Callable[[pd.DataFrame, float, np.random.Generator], pd.DataFrame]] = {
+#: Point positions take a float or a PositionSpread, orientations a float (angle in degrees).
+PERTURBATIONS: Dict[UncertaintyKind, Callable[..., pd.DataFrame]] = {
     UncertaintyKind.POINT_POSITIONS: perturb_point_positions,
     UncertaintyKind.ORIENTATIONS: perturb_orientations,
 }
 
 
-def perturb(value, tag: UncertaintyTag, spread: float, rng: np.random.Generator):
+def perturb(value, tag: UncertaintyTag, spread: Spread, rng: np.random.Generator):
     """Perturb one input according to its tag (None stays None)."""
     if value is None:
         return None
+    if isinstance(spread, PositionSpread) and tag.kind is not UncertaintyKind.POINT_POSITIONS:
+        raise ValueError(f"A {tag.kind.value} input takes a single spread, not horizontal/vertical spreads.")
     return PERTURBATIONS[tag.kind](value, spread, rng)
 
 
@@ -178,7 +208,7 @@ def perturbation_size(before: pd.DataFrame, after: pd.DataFrame, kind: Uncertain
     return float("nan")
 
 
-def perturb_tagged_inputs(obj, spreads: Mapping[str, Optional[float]], rng: np.random.Generator,
+def perturb_tagged_inputs(obj, spreads: Mapping[str, Optional[Spread]], rng: np.random.Generator,
                           sizes: Optional[Dict[str, float]] = None):
     """
     A copy of ``obj`` with its tagged values perturbed.
@@ -188,7 +218,8 @@ def perturb_tagged_inputs(obj, spreads: Mapping[str, Optional[float]], rng: np.r
             e.g. Structural Input Data.
         spreads: Spread per path, as :func:`tagged_values` gives it (for a top-level field
             simply its name, e.g. ``"surface_points"``). Paths that are missing or set to
-            None stay fixed; tagged fields that are empty in ``obj`` are skipped.
+            None stay fixed; tagged fields that are empty in ``obj`` are skipped. Point
+            positions take a :class:`PositionSpread` or a number, orientations a number.
         rng: Random number generator.
         sizes: If given, filled with the largest change per perturbed path (see
             :func:`perturbation_size`), for the run report.
@@ -231,11 +262,12 @@ class TaggedInputHook:
 
     Args:
         spreads: Spread per input name and path, e.g. ``{"structural_input":
-            {"surface_points": 20.0}}``. None or {} = record only (nominal run).
+            {"surface_points": PositionSpread(vertical=20.0)}}``. None or {} = record only
+            (nominal run).
         rng: Random number generator; needed when spreads are given.
     """
 
-    def __init__(self, spreads: Optional[Mapping[str, Mapping[str, Optional[float]]]] = None,
+    def __init__(self, spreads: Optional[Mapping[str, Mapping[str, Optional[Spread]]]] = None,
                  rng: Optional[np.random.Generator] = None) -> None:
         self.spreads = dict(spreads or {})
         self.rng = rng

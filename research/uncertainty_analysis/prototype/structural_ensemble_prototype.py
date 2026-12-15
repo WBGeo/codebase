@@ -58,18 +58,28 @@ from core.structural_modeling_components.structural_objects.grids.grid_classes i
 from core.uncertainty_components.ensemble_statistics import StructuralEnsembleAccumulator
 from core.uncertainty_components.perturbation import TaggedInputHook
 from core.uncertainty_components.run_report import RunReport, run_realization
+from core.uncertainty_components.uncertainty_tags import PositionCorrelation, PositionSpread
 
 N_REALIZATIONS = 200       # number of realizations (runs of the workflow)
 MASTER_SEED = 2026         # one seed makes the whole ensemble reproducible
 N_JOBS = 1                 # parallel processes (1 = serial)
 RESOLUTION = (50, 20, 20)  # coarser than the model 2 example (100, 40, 40) to keep it fast
 
-# Spread per input and tagged path; None = keep fixed. Units: see the tags (positions in
-# model units = standard deviation per coordinate; orientations in degrees = 95 % of the
-# poles). Only paths that the nominal run finds in the workflow are used.
+# Spread per input and tagged path; None = keep fixed. Only paths that the nominal run finds
+# in the workflow are used.
+# - Point positions: PositionSpread with a standard deviation horizontally (X and Y each) and
+#   vertically (Z), in model units, and the correlation: INDEPENDENT (every point on its own)
+#   or PER_FORMATION (all points of a formation, or of a fault, move together). A plain number
+#   = the same in all directions, independent.
+# - Orientations: angle in degrees within which 95 % of the perturbed poles lie.
+# Examples: PositionSpread(vertical=20) = only Z, typical for borehole picks;
+# PositionSpread(vertical=20, correlation=PositionCorrelation.PER_FORMATION) = every surface
+# moves up or down as a whole and keeps its shape.
 SPREADS = {
-    "structural_input": {"surface_points": 20.0, "orientations": 14.0},
-    "fault_input": {"fault_surface_points": 20.0, "fault_orientations": None},
+    "structural_input": {"surface_points": PositionSpread(horizontal=20.0, vertical=20.0),
+                         "orientations": 14.0},
+    "fault_input": {"fault_surface_points": PositionSpread(horizontal=20.0, vertical=20.0),
+                    "fault_orientations": None},
 }
 
 HERE = os.path.dirname(os.path.abspath(__file__))

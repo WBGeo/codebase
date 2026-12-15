@@ -87,6 +87,47 @@ The tags (stage 0) mark which inputs may be varied and how. They decide:
   normal, no default spread; orientations: von Mises-Fisher, 14° = 95 % of the perturbed poles);
 - **the group** (structure / mesh / physics) for attribution.
 
+**What the user sets per tagged input (decided 2026-12-15):**
+- **Point positions** (`PositionSpread`):
+  - a standard deviation **horizontally** (X and Y each) and one **vertically** (Z), in model
+    units. Vertical only (horizontal = 0) is the usual choice for layered units from boreholes
+    and seismic (GemPy 1.0; Stamm et al. 2019; Roxar RMS). Separate X and Y spreads are not
+    offered (no source needs them);
+  - the **correlation**: *independent* (every point gets its own shift; MCUE, GemPy 1.0) or
+    *per formation* (all points of a formation move by the same shift, so the surface keeps
+    its shape; for fault input data: per fault; Stamm et al. 2019).
+  - More varied correlation options are left for later (see below).
+  - A plain number still means the same spread in all directions, independent.
+- **Orientations:** one angle (95 % of the perturbed poles), independent.
+
+**Later: more varied correlation options (noted 2026-12-15, not scheduled).** The two
+current options are the two ends of one model, so the following can be added without
+changing them. Research: `research_notes/.../input_data_axes_and_correlation.md`.
+- **Correlation length:**
+  - points of one group (formation) move by a spatially correlated shift. Nearby points move
+    similarly, distant points nearly independently;
+  - the covariance between two points at distance d is σ² · ρ(d / L), with a variogram
+    shape ρ (spherical, exponential or Gaussian) and a correlation length L;
+  - L → 0 gives *independent*, L → ∞ gives *per formation*;
+  - industry practice: Roxar RMS residuals, Gaussian random field, spherical variogram,
+    500 m range in Bárbara et al. 2019;
+  - sampling is cheap: one Cholesky factor of the n × n covariance per formation (tens to a
+    few thousand points), no field on the grid;
+  - in the setup: an extra correlation option "spatial" with L (and optionally the
+    variogram shape). Horizontal and vertical shifts could get their own L.
+- **Shared part + local part:** a shift per formation plus an independent or spatially
+  correlated residual, e.g. as a split of the variance. This is the RMS "trend + residual"
+  pattern.
+- **Common shift of all formations:** stands for the depth conversion error. One shift for
+  the whole table, optionally growing with depth (Stamm et al. 2019: σ 40 → 100 m from the
+  top layer to the deepest).
+- **Other groups than the formation:** e.g. per borehole or per data source, via an optional
+  column in the input table.
+- **Fixed ("hard") points:** points that must not move, or a shift held at zero at certain
+  points (wells in RMS). Needs an optional column and conditioning of the random field.
+- **Correlated orientation perturbations:** a shared tilt per formation. No source for this
+  was found.
+
 **Only tagged inputs that actually occur in the workflow are listed.** The setup must not
 show the tags of every type, only those of values that really reach a component in the
 connected workflow:
@@ -167,10 +208,10 @@ prototype tests the Workbench design before the frontend exists.
 | 0 | **Tags**: `Field(json_schema_extra={"uncertainty": ...})` on the inputs that may be varied; tests that tags exist and nothing else changes. **Done (2026-12-11), deliberately restrictive:** only the input data is tagged (surface point positions and orientations of the structural and the fault input data), in `core/uncertainty_components/uncertainty_tags.py`. Interpolation and simulation parameters stay untagged for now (custom simulation input files can describe entirely different problems); a registry for plain component arguments is postponed until it is needed. | – |
 | 1 | **Python prototype, structural only, built like the Workbench design:** `UncertaintySpec` schema (spread per tagged input), `sample_table()` (scipy.stats.qmc), the generic perturbation functions per tag kind (normal offsets for point positions, von Mises-Fisher for orientations) as plain backend functions, not components; a composed workflow as a plain function; `run_loop(table, body, accumulator, n_jobs)` with seeds, failure policy and process pool; `StructuralEnsembleAccumulator` (count array → probability, entropy, cardinality, most likely unit + medoid, spaghetti sections, convergence plot). Example on model 2, fast tests on a 5×4×3 grid. **Done (2026-12-11):** backend functions `core/uncertainty_components/perturbation.py` (perturbation per tag kind, `perturb_tagged_inputs` = the hook) and `ensemble_statistics.py` (`StructuralEnsembleAccumulator`: counts → probability, entropy, cardinality, most likely unit, medoid); the readable script `research/uncertainty_analysis/prototype/structural_ensemble_prototype.py` marks which part the Workbench takes over ([WORKFLOW], [SETUP], [LOOP], [HOOK], [ACCUMULATE], [EVALUATE]). Model 2 at 50×20×20, σ = 20 on structural and fault point positions, 14° on orientations: 200 realizations in 2 min (0.6 s each), 13 failed (6.5 %) because the perturbed fault (only 3 points) left too few surface points in a fault block; mean entropy converges at about 0.26 bits after about 100 realizations. | 0 |
 | 1b | **Run report for failed realizations (done 2026-12-15, user decision: failures are expected and not fixed, only reported):** `core/uncertainty_components/run_report.py` (`run_realization`, `RunReport`: run table, failure summary grouped by cause, tracebacks file, perturbation sizes ok vs. failed); `TaggedInputHook.applied` records the largest shift/tilt per input. Model 2 since 89ac590 (other order of the random draws): 21 of 200 failed (10.5 %), all in Compute Structural Model, all "too few surface points in a fault block for the thin plate spline kernel"; perturbation sizes of failed and ok runs are about equal, so the failures come from where points land relative to the fault, not from large shifts. | 1 |
-| 2 | **Input data in depth:** per-formation or per-point spreads (optional columns), z-only option for borehole picks; decision on pinned vs. data-following default interpolation parameters; topology signatures; realizations that break the stratigraphic order (report or reject; failed runs are already reported, see 1b). | 1 |
+| 2 | **Input data in depth:** **done 2026-12-15:** horizontal/vertical spreads and the correlation independent / per formation (`PositionSpread` in `uncertainty_tags.py`, applied in `perturb_point_positions`). Model 2, σ = 20 on structural and fault points, 14° on orientations, 200 runs each: same spread in all directions, independent: 10.5 % failed, mean entropy 0.256 bits; vertical only, independent: 60.5 % failed (in the small fault block, the points of a group can end up at a single X: the model 2 data repeat every X at Y = 0, 500, 1000, so the points lie in one vertical plane and the thin plate spline cannot be fitted); vertical only, per formation: 0 % failed, 0.179 bits; all directions, per formation: 0 % failed, 0.232 bits. Still open: spreads per point (optional column); more varied correlation options are noted in 2.3 for later (stage 5); decision on pinned vs. data-following default interpolation parameters; topology signatures; realizations that break the stratigraphic order (report or reject; failed runs are already reported, see 1b). | 1 |
 | 3 | **Chain:** implicit mesh + SfePy with probes and common-grid statistics; `SimulationEnsembleAccumulator`; first tagged physics inputs (to be decided), nested loops and **Compute Variance Shares**; grouped Sobol via SALib 1.5.x. | 1, 2 |
 | 4 | **Workbench:** the generic features W1–W3, accumulator ports and the hook for tagged inputs; the WBGeo parts (uncertainty setup, the accumulators, ensemble types and inspectors) as ordinary components; the perturbation functions stay backend functions. Fallback if W1–W3 take long: "Compute Structural Model Ensemble". | 1–3, UI side |
-| 5 | Unstructured Gmsh re-meshing and GOLEM on a representative subset; SLURM job arrays for HPC; optional OpenTURNS, surrogates, copulas; conditioning on boreholes/thickness; NumPy 2 migration (SALib 1.6, xarray, Zarr). | 3, 4 |
+| 5 | More varied correlation options for point positions (correlation length / variogram, shared + local part, common shift of all formations, other groups, fixed points; see 2.3); Unstructured Gmsh re-meshing and GOLEM on a representative subset; SLURM job arrays for HPC; optional OpenTURNS, surrogates, copulas; conditioning on boreholes/thickness; NumPy 2 migration (SALib 1.6, xarray, Zarr). | 3, 4 |
 
 The Python prototype (stage 1) and the generic features (W1–W3) can be built in parallel. The
 prototype provides the concrete requirements and test cases for the loop.
