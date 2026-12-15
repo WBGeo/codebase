@@ -57,6 +57,10 @@ class StructuredMeshTestCase(unittest.TestCase):
             tolerance=1
         )
 
+        np.testing.assert_allclose(mesh_generated.hierarchy_extent,
+                                   self.structural_model_result.structural_frame.grid.extent)
+        np.testing.assert_allclose(mesh_generated.hierarchy_world_to_frame, np.eye(4))
+
         nodes = mesh_generated.nodes
         elements = mesh_generated.elements
 

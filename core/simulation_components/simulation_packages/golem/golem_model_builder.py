@@ -295,15 +295,11 @@ class GolemCustomBuilder:
         return output_path
 
 
-# Nonlinear convergence of the hydrothermal builder. MOOSE's own test is
-# relative to each step's initial residual (nl_rel_tol 1e-8) and has
-# practically no absolute floor. A step that starts near steady state then
-# asks for a residual below the solver's noise floor (~1e-9 with the inexact
-# Eisenstat-Walker solves on explicit meshes), Newton stagnates and MOOSE
-# halves dt indefinitely. The absolute tolerance sits above that floor and far
-# below any initial residual of a real step; dtmin bounds the cutbacks of a
-# genuine failure to about ten halvings.
-NL_ABS_TOL = 1e-8
+# Keep MOOSE's DefaultNonlinearConvergence tolerances consistent with the
+# PETSc SNES settings in both generated GOLEM builders.
+NL_ABS_TOL = 1e-4
+NL_REL_TOL = 1e-8
+NL_MAX_ITS = 100
 DTMIN_FRACTION = 1000.0
 
 
@@ -830,6 +826,8 @@ class GolemHydrothermalProblemBuilder:
   dtmin = {self.dt / DTMIN_FRACTION!r}
   num_steps = {self.num_steps!r}
   nl_abs_tol = {NL_ABS_TOL!r}
+  nl_rel_tol = {NL_REL_TOL!r}
+  nl_max_its = {NL_MAX_ITS!r}
 []
 
 [Outputs]
@@ -992,11 +990,11 @@ class GolemSimpleReservoirBuilder:
     # Low-level solver controls from the working simple-reservoir input.
     coupled_petsc_options_iname: str = (
         "-ksp_type -ksp_rtol -ksp_max_it -snes_type "
-        "-snes_linesearch_type -snes_atol -snes_rtol "
+        "-snes_linesearch_type -snes_atol "
         "-snes_stol -snes_max_it"
     )
     coupled_petsc_options_value: str = (
-        "fgmres 1e-12 100 newtonls basic 1e-10 1e-4 0 1000"
+        "fgmres 1.0e-12 50 newtonls basic 1.0e-04 0 100"
     )
     pressure_petsc_options_iname: str = (
         "-ksp_type -pc_type -pc_hypre_type"
@@ -1932,6 +1930,7 @@ reservoir_refinement = Refinement(
     [HT]
       splitting = 'H T'
       splitting_type = additive
+      petsc_options = '-snes_ksp_ew'
       petsc_options_iname = '{self.coupled_petsc_options_iname}'
       petsc_options_value = '{self.coupled_petsc_options_value}'
     []
@@ -1955,6 +1954,9 @@ reservoir_refinement = Refinement(
   end_time = {self.end_time!r}
   automatic_scaling = {str(self.automatic_scaling).lower()}
   compute_scaling_once = {str(self.compute_scaling_once).lower()}
+  nl_abs_tol = {NL_ABS_TOL!r}
+  nl_rel_tol = {NL_REL_TOL!r}
+  nl_max_its = {NL_MAX_ITS!r}
   [TimeStepper]
     type = TimeSequenceStepper
     time_sequence = '{time_sequence}'

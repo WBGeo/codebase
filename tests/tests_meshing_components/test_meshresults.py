@@ -31,6 +31,22 @@ class TestMeshResults(unittest.TestCase):
         self.assertEqual(mesh.nodes.shape, (4, 3))
         self.assertEqual(len(mesh.elements), 1)
 
+    def test_hierarchy_metadata_is_optional(self):
+        mesh = MeshResults(nodes=self.nodes, elements=self.elements)
+        self.assertIsNone(mesh.hierarchy_extent)
+        self.assertIsNone(mesh.hierarchy_world_to_frame)
+
+    def test_hierarchy_metadata_can_be_assigned(self):
+        mesh = MeshResults(nodes=self.nodes, elements=self.elements)
+        extent = np.array([0., 1., 0., 1., 0., 1.])
+        matrix = np.eye(4)
+        # Exercise the same Pydantic assignment used by the mesh generators.
+        mesh.hierarchy_extent = extent
+        mesh.hierarchy_world_to_frame = matrix
+        np.testing.assert_array_equal(mesh.hierarchy_extent, extent)
+        np.testing.assert_array_equal(mesh.hierarchy_world_to_frame, matrix)
+        np.testing.assert_array_equal(mesh.to_meshio().points, self.nodes)
+
     # to_meshio conversion
     def test_to_meshio(self):
         mesh = MeshResults(

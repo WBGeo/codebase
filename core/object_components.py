@@ -172,6 +172,7 @@ class MeshType(StrEnum):
     UNSTRUCTURED = "unstructured"
     OCTREE_INFORMED = "octree_informed"
 
+
 MeshTypeType = typing.Annotated[
     MeshType,
     AnnotatedScriptType(
@@ -239,7 +240,8 @@ class MeshResults(BaseModel):
     # transient / derived
     _mesh: Optional[pyvista.MultiBlock] = PrivateAttr(default=None)
     _vtm_in = PrivateAttr(default=None)
-
+    hierarchy_extent: Optional[np.ndarray] = None
+    hierarchy_world_to_frame: Optional[np.ndarray] = None
     # =====================================================
     # 🔹 PyVista mesh interface
     # =====================================================
