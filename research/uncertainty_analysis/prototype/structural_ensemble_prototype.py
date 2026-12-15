@@ -24,8 +24,9 @@ so that each part can later be mapped onto the Workbench. Every part is marked:
                (backend class TaggedInputHook). It records the tagged values it sees and,
                inside the loop, returns a perturbed copy. In the Workbench: a hook in the
                runner that calls this backend class.
-  [ACCUMULATE] each result updates the ensemble statistics and is then dropped, so the
-               memory does not grow with N. In the Workbench: accumulator ports (W3).
+  [ACCUMULATE] each result is added to the Structural Model Ensemble (backend type, design
+               plan 2.6) and is then dropped, so the memory does not grow with the size of
+               the results. In the Workbench: the ensemble is the value on the carry port (W3).
   [EVALUATE]   plots of the ensemble. In the Workbench: inspectors of the ensemble result.
 
 Nothing in core/ knows about the loop: the components are called exactly as in the
@@ -33,7 +34,9 @@ normal model 2 example. Note that the default interpolation parameters are deriv
 the data, so they follow the perturbed points in each realization.
 
 Run from the repository root:
-    python research/uncertainty_analysis/prototype/structural_ensemble_prototype.py
+    python research/uncertainty_analysis/prototype/structural_ensemble_prototype.py [--realizations 100]
+Then look at the result plot by plot (interactive windows, from the saved ensemble):
+    python research/uncertainty_analysis/prototype/show_ensemble.py
 Figures, the run table, the failure summary and the tracebacks of failed realizations are
 written to research/uncertainty_analysis/prototype/output/
 (not committed). Runs serially by default; set N_JOBS for parallel runs.
@@ -55,9 +58,11 @@ import pandas as pd
 from core.object_components import InputData_FaultElements, InputData_StructuralElements
 from core.structural_modeling_components import general, general_faults
 from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid
-from core.uncertainty_components.ensemble_statistics import StructuralEnsembleAccumulator
+from core.uncertainty_components import ensemble_visualization as viz
+from core.uncertainty_components.ensemble_types import EnsembleInput, EnsembleSetup, StructuralModelEnsemble
+from core.uncertainty_components.ensemble_visualization import EnsembleView
 from core.uncertainty_components.perturbation import TaggedInputHook
-from core.uncertainty_components.run_report import RunReport, run_realization
+from core.uncertainty_components.run_report import run_realization
 from core.uncertainty_components.uncertainty_tags import PositionCorrelation, PositionSpread
 
 N_REALIZATIONS = 200       # number of realizations (runs of the workflow)
@@ -126,30 +131,23 @@ def workflow(grid, structural_input, fault_input, hook=no_hook):
     return general.compute_structural_model(frame, extract_meshes=False)
 
 
-def unit_names(result):
-    """Name of each lithology id (0 = basement), from the structural elements."""
-    names = {0: "basement"}
-    for group in result.structural_frame.structural_groups:
-        for element in group.structural_elements:
-            if element.id is not None:
-                names[element.id] = element.name
-    return [names[i] for i in range(max(names) + 1)]
-
-
 # %% [SETUP] List the tagged inputs, choose spreads, make the sample table
 def find_tagged_inputs(grid, structural_input, fault_input):
     """
     Nominal run with the hook in record mode: which tagged values reach a component?
-    Returns the nominal result and the list the uncertainty setup shows.
+    Returns the nominal result, the list the uncertainty setup shows, and the same list
+    for the ensemble's setup record.
     """
     recorder = TaggedInputHook()
     nominal = workflow(grid, structural_input, fault_input, hook=recorder)
-    rows = []
+    rows, inputs = [], []
     for name, value in recorder.found_table():
+        chosen = SPREADS.get(name, {}).get(value.path)
         rows.append({"input": name, "path": value.path, "kind": value.tag.kind.value,
                      "distribution": value.tag.distribution.value, "suggested spread": value.tag.spread,
-                     "chosen spread": SPREADS.get(name, {}).get(value.path), "unit": value.tag.unit})
-    return nominal, pd.DataFrame(rows)
+                     "chosen spread": chosen, "unit": value.tag.unit})
+        inputs.append(EnsembleInput(input=name, path=value.path, kind=value.tag.kind, spread=chosen))
+    return nominal, pd.DataFrame(rows), inputs
 
 
 def check_spreads(found):
@@ -185,116 +183,89 @@ def run_one(row):
 
     record, result = run_realization(int(row["realization"]), int(row["seed"]), body,
                                      changes=lambda: hook.applied if hook is not None else {})
-    lith = None if result is None else np.asarray(result.structural_frame.lith_block)
-    return record, lith
+    if result is None:
+        return record, None, None
+    # Only what the ensemble needs goes back (a whole structural model is ~30 MB).
+    return record, np.asarray(result.structural_frame.lith_block), result.structural_frame.cells
 
 
-def run_loop(table, accumulator, n_jobs=1):
-    """[LOOP] Run all realizations, update the accumulator, keep a run report and a convergence record."""
-    report, convergence = RunReport(), []
+def run_loop(table, ensemble, n_jobs=1):
+    """[LOOP] Run all realizations and add each one to the ensemble (failed runs are only recorded)."""
     rows = table.to_dict("records")
     if n_jobs > 1:
         with ProcessPoolExecutor(max_workers=n_jobs) as pool:
             outcomes = pool.map(run_one, rows)
     else:
         outcomes = map(run_one, rows)
-    for record, lith in outcomes:
-        if lith is not None:
-            accumulator.update(lith)  # [ACCUMULATE] the full result is dropped afterwards
-            convergence.append((accumulator.n_realizations, accumulator.mean_entropy()))
-        report.add(record)
-        if report.n_total % 20 == 0:
-            print(f"  {report.n_total}/{len(rows)} realizations ({report.n_failed} failed)")
-    return report, pd.DataFrame(convergence, columns=["n", "mean_entropy_bits"])
+    for done, (record, lith, cells) in enumerate(outcomes, start=1):
+        if lith is None:
+            ensemble.add_failed(record)
+        else:
+            ensemble.add_lithology(record, lith, cells)  # [ACCUMULATE] the full result is dropped afterwards
+        if done % 20 == 0:
+            print(f"  {done}/{len(rows)} realizations ({ensemble.run.n_failed} failed)")
 
 
-# %% [EVALUATE] Plots on an x-z section through the middle of the model
-def section(block, iy):
-    """x-z section (nz, nx) for imshow with z upwards."""
-    return np.asarray(block)[:, iy, :].T
-
-
-def plot_results(accumulator, nominal_lith, names, convergence, grid):
+# %% [EVALUATE] The future inspectors (core/uncertainty_components/ensemble_visualization.py)
+def plot_results(ensemble):
+    """Every plot comes from the ensemble object alone; figures go to OUTPUT."""
     os.makedirs(OUTPUT, exist_ok=True)
-    nx, ny, nz = accumulator.grid_shape
-    iy = ny // 2
-    x0, x1, _, _, z0, z1 = grid.extent
-    extent = (x0, x1, z0, z1)
-    cmap = plt.get_cmap("tab10", len(names))
-
-    fig, axes = plt.subplots(2, 2, figsize=(13, 7), constrained_layout=True)
-    im = axes[0, 0].imshow(section(nominal_lith, iy), origin="lower", extent=extent, cmap=cmap,
-                           vmin=-0.5, vmax=len(names) - 0.5, aspect="auto")
-    axes[0, 0].set_title("Nominal model (unperturbed input data)")
-    cbar = fig.colorbar(im, ax=axes[0, 0], ticks=range(len(names)))
-    cbar.ax.set_yticklabels(names)
-
-    im = axes[0, 1].imshow(section(accumulator.entropy(), iy), origin="lower", extent=extent,
-                           cmap="viridis", aspect="auto")
-    axes[0, 1].set_title(f"Information entropy (bits), {accumulator.n_realizations} realizations")
-    fig.colorbar(im, ax=axes[0, 1])
-
-    unit = names.index("rock2") if "rock2" in names else 1
-    im = axes[1, 0].imshow(section(accumulator.probability(unit), iy), origin="lower", extent=extent,
-                           cmap="magma", vmin=0, vmax=1, aspect="auto")
-    axes[1, 0].set_title(f"Probability of {names[unit]}")
-    fig.colorbar(im, ax=axes[1, 0])
-
-    # Spaghetti plot: the unit boundaries of every kept realization on the section
-    ax = axes[1, 1]
-    xs = np.linspace(x0, x1, nx)
-    zs = np.linspace(z0, z1, nz)
-    for block in accumulator.realizations():
-        ax.contour(xs, zs, section(block, iy), levels=np.arange(len(names)) + 0.5,
-                   colors="k", linewidths=0.3, alpha=0.15)
-    medoid = accumulator.realizations()[accumulator.medoid_index()]
-    ax.contour(xs, zs, section(medoid, iy), levels=np.arange(len(names)) + 0.5, colors="tab:red",
-               linewidths=1.2)
-    ax.set_title("Unit boundaries of all realizations (red: medoid realization)")
-    ax.set_xlim(x0, x1)
-    ax.set_ylim(z0, z1)
-    for a in axes.flat:
-        a.set_xlabel("x")
-        a.set_ylabel("z")
-    fig.suptitle(f"Model 2, x-z section at y index {iy}")
-    fig.savefig(os.path.join(OUTPUT, "ensemble_sections.png"), dpi=150)
-
-    fig, ax = plt.subplots(figsize=(6, 3.5), constrained_layout=True)
-    ax.plot(convergence["n"], convergence["mean_entropy_bits"])
-    ax.set_xlabel("number of realizations")
-    ax.set_ylabel("mean entropy (bits)")
-    ax.set_title("Convergence: mean entropy over the model")
-    fig.savefig(os.path.join(OUTPUT, "convergence.png"), dpi=150)
+    fig, axes = plt.subplots(2, 2, figsize=(16, 8))
+    for ax, view in zip(axes.flat, [EnsembleView.NOMINAL, EnsembleView.ENTROPY, EnsembleView.PROBABILITY,
+                                    EnsembleView.MOST_LIKELY_UNIT]):
+        viz.plot_ensemble_2D(ensemble, view, unit="rock2", axis="y", ax=ax, show=False)
+    fig.tight_layout()
+    fig.savefig(os.path.join(OUTPUT, "ensemble_sections.png"), dpi=130)
+    fig, _ = viz.plot_unit_boundaries_2D(ensemble, axis="y", show=False)
+    fig.savefig(os.path.join(OUTPUT, "unit_boundaries.png"), dpi=130)
+    viz.plot_convergence_and_volumes(ensemble, show=False).savefig(os.path.join(OUTPUT, "convergence_volumes.png"),
+                                                                   dpi=130)
+    for view in (EnsembleView.ENTROPY, EnsembleView.PROBABILITY):
+        plotter = viz.plot_ensemble_3D(ensemble, view, unit="rock2", off_screen=True, show=False)
+        plotter.screenshot(os.path.join(OUTPUT, f"ensemble_3D_{view.name.lower()}.png"))
+        plotter.close()
     plt.close("all")
+    with open(os.path.join(OUTPUT, "detailed_report.txt"), "w", encoding="utf-8") as file:
+        file.write(viz.detailed_report(ensemble))
 
 
 # %% Main
-def main():
+def main(n_realizations=N_REALIZATIONS):
     grid, structural_input, fault_input = load_inputs()
-    nominal, found = find_tagged_inputs(grid, structural_input, fault_input)
+    nominal, found, inputs = find_tagged_inputs(grid, structural_input, fault_input)
     print("[SETUP] Tagged inputs that reach a component in this workflow (nominal run):")
     print(found.to_string(index=False))
     check_spreads(found)
 
-    names = unit_names(nominal)
-    table = sample_table(N_REALIZATIONS, MASTER_SEED)
+    table = sample_table(n_realizations, MASTER_SEED)
+    setup = EnsembleSetup(inputs=inputs, n_realizations=n_realizations, master_seed=MASTER_SEED,
+                          workflow_steps=["Build Fault Frame", "Compute Fault Model", "Build Structural Frame",
+                                          "Compute Structural Model"])
+    ensemble = StructuralModelEnsemble.start(setup, nominal)
 
-    print(f"\n[LOOP] {N_REALIZATIONS} realizations, {N_JOBS} process(es)")
-    accumulator = StructuralEnsembleAccumulator(names, grid_shape=tuple(RESOLUTION), keep_realizations=True)
+    print(f"\n[LOOP] {n_realizations} realizations, {N_JOBS} process(es)")
     start = time.perf_counter()
-    report, convergence = run_loop(table, accumulator, n_jobs=N_JOBS)
+    run_loop(table, ensemble, n_jobs=N_JOBS)
     elapsed = time.perf_counter() - start
 
-    # Run table (one row per realization), failure summary and tracebacks
-    report.save(OUTPUT)
-    print(f"\n{elapsed:.0f} s in total ({report.table()['seconds'].mean():.2f} s per realization)")
-    print(report.summary_text())
-    print(f"Mean entropy: {accumulator.mean_entropy():.3f} bits; "
-          f"cells with entropy > 0: {(accumulator.entropy() > 0).mean():.1%}")
+    # Run table (one row per realization), failure summary and tracebacks; the ensemble as JSON
+    ensemble.run.report().save(OUTPUT)
+    json_path = os.path.join(OUTPUT, "structural_model_ensemble.json")
+    with open(json_path, "w", encoding="utf-8") as file:
+        file.write(ensemble.model_dump_json())
+    print(f"\n{elapsed:.0f} s in total ({ensemble.run.report().table()['seconds'].mean():.2f} s per realization)")
+    print(ensemble.summary_text())
+    print(f"Cells with entropy > 0: {(ensemble.entropy() > 0).mean():.1%}; ensemble as JSON: "
+          f"{os.path.getsize(json_path) / 1e6:.1f} MB")
 
-    plot_results(accumulator, nominal.structural_frame.lith_block, names, convergence, grid)
-    print(f"[EVALUATE] Figures and run table in {OUTPUT}")
+    plot_results(ensemble)
+    print(f"[EVALUATE] Figures, run table and ensemble in {OUTPUT}")
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Uncertainty analysis prototype on synthetic model 2.")
+    parser.add_argument("--realizations", type=int, default=N_REALIZATIONS,
+                        help=f"number of realizations (default {N_REALIZATIONS})")
+    main(parser.parse_args().realizations)

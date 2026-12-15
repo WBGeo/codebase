@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from core.object_components import InputData_FaultElements, InputData_StructuralElements
-from core.uncertainty_components.ensemble_statistics import StructuralEnsembleAccumulator
+from core.uncertainty_components import ensemble_statistics as stats
 from core.uncertainty_components.uncertainty_tags import PositionCorrelation, PositionSpread
 from core.uncertainty_components.perturbation import (
     kappa_from_angle_95,
@@ -172,45 +172,26 @@ def test_unknown_fields_are_rejected():
     assert perturb_tagged_inputs(data, {"orientations": 14.0}, np.random.default_rng(0)).orientations is None
 
 
-# --- ensemble statistics -------------------------------------------------------------------
+# --- ensemble statistics (functions on per-cell counts) -----------------------------------
 
 def test_probability_entropy_and_cardinality():
-    acc = StructuralEnsembleAccumulator(["basement", "a", "b"], grid_shape=(2, 1, 1))
-    acc.update(np.array([[[0]], [[1]]]))
-    acc.update(np.array([[[0]], [[2]]]))
-    assert acc.n_realizations == 2
-    assert acc.probability(1).ravel().tolist() == [0.0, 0.5]
-    assert acc.probability().shape == (2, 1, 1, 3)
-    assert acc.entropy().ravel().tolist() == pytest.approx([0.0, 1.0])  # two equally likely units: 1 bit
-    assert acc.entropy(normalized=True).ravel()[1] == pytest.approx(1.0 / np.log2(3))
-    assert acc.cardinality().ravel().tolist() == [1, 2]
-    assert acc.most_likely_unit().ravel()[0] == 0
-    assert acc.mean_entropy() == pytest.approx(0.5)
-    assert acc.mean_entropy(cell_volumes=[3.0, 1.0]) == pytest.approx(0.25)
-
-
-def test_asymmetric_grid_and_octree_shaped_blocks():
-    acc = StructuralEnsembleAccumulator(["basement", "a"], grid_shape=(5, 4, 3))
-    block = np.zeros((5, 4, 3), dtype=int)
-    block[4, 3, 2] = 1
-    acc.update(block)
-    assert acc.probability(1)[4, 3, 2] == 1.0 and acc.probability(1).sum() == 1.0
-    octree = StructuralEnsembleAccumulator(["basement", "a"], grid_shape=(7,))
-    octree.update(np.array([0, 1, 1, 0, 0, 0, 1]))
-    assert octree.entropy().shape == (7,)
-    with pytest.raises(ValueError, match="shape"):
-        acc.update(np.zeros((3, 4, 5), dtype=int))
-    with pytest.raises(ValueError, match="ids"):
-        octree.update(np.array([0, 1, 2, 0, 0, 0, 0]))
+    # two cells, units basement/a/b; cell 0 always basement, cell 1 half basement, half a
+    counts = np.array([[2, 0, 0], [1, 1, 0]])
+    assert stats.probability(counts, 2)[:, 1].tolist() == [0.0, 0.5]
+    assert stats.entropy(counts, 2).tolist() == pytest.approx([0.0, 1.0])  # two equally likely units: 1 bit
+    assert stats.entropy(counts, 2, normalized=True)[1] == pytest.approx(1.0 / np.log2(3))
+    assert stats.cardinality(counts).tolist() == [1, 2]
+    assert stats.most_likely_unit(counts)[0] == 0
+    h = stats.entropy(counts, 2)
+    assert stats.weighted_mean(h) == pytest.approx(0.5)
+    assert stats.weighted_mean(h, [3.0, 1.0]) == pytest.approx(0.25)
+    with pytest.raises(ValueError, match="no realizations"):
+        stats.entropy(counts, 0)
 
 
 def test_medoid_is_a_real_realization_in_the_middle_of_the_ensemble():
-    acc = StructuralEnsembleAccumulator(["basement", "a"], grid_shape=(10,), keep_realizations=True)
-    for k in (2, 5, 4, 6, 9):  # number of cells of unit "a" from the left
-        acc.update(np.r_[np.ones(k, int), np.zeros(10 - k, int)])
-    assert acc.medoid_index() == 1  # k = 5, the median boundary position
-    assert acc.realizations().shape == (5, 10)
-    with pytest.raises(ValueError, match="not kept"):
-        StructuralEnsembleAccumulator(["basement"], grid_shape=(1,)).realizations()
-    with pytest.raises(ValueError, match="no realizations"):
-        StructuralEnsembleAccumulator(["basement"], grid_shape=(1,)).entropy()
+    stack = np.array([np.r_[np.ones(k, int), np.zeros(10 - k, int)] for k in (2, 5, 4, 6, 9)])
+    assert stats.medoid_index(stack) == 1  # k = 5, the median boundary position
+    # with volumes: the right half of the cells weighs nothing, so k = 6 and 9 look like 5
+    weights = np.r_[np.ones(5), np.zeros(5)]
+    assert stats.medoid_index(stack, weights) in (1, 3, 4)

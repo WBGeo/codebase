@@ -32,6 +32,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
+from pydantic import ConfigDict
+from pydantic.dataclasses import dataclass as pydantic_dataclass
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +49,8 @@ CHANGE_PREFIX = "largest change: "
 _THIS_PACKAGE = "core.uncertainty_components"
 
 
-@dataclasses.dataclass
+# A Pydantic dataclass so that ensembles can store the records (JSON); NaN sizes stay NaN.
+@pydantic_dataclass(config=ConfigDict(ser_json_inf_nan="constants"))
 class RealizationRecord:
     """
     Outcome of one realization.
@@ -172,8 +175,8 @@ def run_realization(realization: int, seed: int, body: Callable[[np.random.Gener
 class RunReport:
     """All realization records of an ensemble, with failure summaries."""
 
-    def __init__(self) -> None:
-        self.records: List[RealizationRecord] = []
+    def __init__(self, records: Optional[List[RealizationRecord]] = None) -> None:
+        self.records: List[RealizationRecord] = list(records or [])
 
     def add(self, record: RealizationRecord) -> None:
         self.records.append(record)

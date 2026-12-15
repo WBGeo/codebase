@@ -1,5 +1,8 @@
 # Octree ensembles: investigation (stage 2, 2026-12-15)
 
+> The union octree and the compact encoding are now in `core/uncertainty_components/octree_union.py`
+> and used by `StructuralModelEnsemble`. The files here are kept as the record of the investigation.
+
 **Question:** how to add up an ensemble of structural models on an `OctreeGrid`? Every
 realization refines along its own surfaces, so per-cell arrays of different realizations
 don't line up.
