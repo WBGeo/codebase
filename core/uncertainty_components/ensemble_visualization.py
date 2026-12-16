@@ -39,9 +39,10 @@ from core.structural_modeling_components.structural_modeling_visualization.struc
 from core.structural_modeling_components.structural_objects.grids.grid_classes import OctreeGrid
 from core.structural_modeling_components.structural_objects.structural_objects import GeoMeshType
 from core.uncertainty_components import ensemble_surfaces
+from core.uncertainty_components.distribution_plots import correlation_text
 from core.uncertainty_components.ensemble_types import StructuralModelEnsemble
 from core.uncertainty_components.perturbation import kappa_from_angle_95
-from core.uncertainty_components.uncertainty_tags import Distribution, PositionCorrelation
+from core.uncertainty_components.uncertainty_tags import Distribution
 from core.utility.figures import figure_and_axes, finish_figure
 
 Axis = Literal["x", "y", "z"]
@@ -496,13 +497,8 @@ def _spread_text(item) -> str:
     if isinstance(spread, (int, float)):
         return (f"normal distribution, standard deviation {spread:g}{unit} in X, Y and Z, "
                 "every point on its own")
-    if spread.correlation is PositionCorrelation.PER_FORMATION:
-        # fault input data keeps the fault name in its formation column: one shift per fault
-        correlation = "one shift per fault" if "fault" in item.path else "one shift per formation"
-    else:
-        correlation = "every point on its own"
     return (f"normal distribution, standard deviation {spread.horizontal:g}{unit} horizontally (X, Y) and "
-            f"{spread.vertical:g}{unit} vertically (Z), {correlation}")
+            f"{spread.vertical:g}{unit} vertically (Z), {correlation_text(item)}")
 
 
 def convergence_change(ensemble: StructuralModelEnsemble, last_share: float = 0.2) -> Optional[float]:

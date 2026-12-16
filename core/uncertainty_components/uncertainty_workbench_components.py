@@ -14,6 +14,7 @@ from py_api_wbgeo.nodesapi import AnnotatedScriptType, InspectorHelper, wbgeo_co
 from core import workbench_palette as palette
 from core.object_components import SliceAxis, SliceAxisType
 from core.uncertainty_components import ensemble_visualization as viz
+from core.uncertainty_components.distribution_plots import plot_input_distributions
 from core.uncertainty_components.ensemble_types import FILE_EXTENSION, StructuralModelEnsemble
 from core.uncertainty_components.ensemble_visualization import EnsembleView
 
@@ -154,3 +155,16 @@ def inspect_structural_model_ensemble_3D(
 def inspect_structural_model_ensemble_convergence_volumes(structural_model_ensemble: StructuralModelEnsemble,
                                                           _inspector: InspectorHelper):
     viz.plot_convergence_and_volumes(structural_model_ensemble)
+
+
+@wbgeo_component(identifier='wbgeo::inspect_structural_model_ensemble_distributions',
+                 title='Plot Ensemble Input Distributions',
+                 description='The distributions with which the inputs were varied, one plot per varied input. '
+                             'Point positions: how far a point (or, with one shift per formation, a whole formation) '
+                             'is moved along a coordinate, with the ranges holding 68 % and 95 % of the shifts. '
+                             'Orientations: by how many degrees an orientation is tilted, with the angle within which '
+                             '95 % of the tilts lie. Inputs kept fixed are listed below the plots.')
+@wbgeo_inspector()
+def inspect_structural_model_ensemble_distributions(structural_model_ensemble: StructuralModelEnsemble,
+                                                    _inspector: InspectorHelper):
+    plot_input_distributions(structural_model_ensemble.run.setup)

@@ -1,6 +1,6 @@
 """
 Look at a saved Structural Model Ensemble plot by plot: prints the detailed report, then
-opens every plot of ensemble_visualization (the future inspectors) one after the other.
+opens every plot of the inspectors one after the other, starting with the input distributions.
 Close a window to get the next one.
 
 Run from the repository root, after the prototype has saved an ensemble:
@@ -15,6 +15,7 @@ import argparse
 import os
 
 from core.uncertainty_components import ensemble_visualization as viz
+from core.uncertainty_components.distribution_plots import plot_input_distributions
 from core.uncertainty_components.ensemble_types import StructuralModelEnsemble
 from core.uncertainty_components.ensemble_visualization import EnsembleView
 
@@ -33,6 +34,7 @@ def main() -> None:
     ensemble = StructuralModelEnsemble.load(args.path)
 
     print(viz.detailed_report(ensemble))
+    plot_input_distributions(ensemble.run.setup)
     section = dict(axis=args.axis, index=args.index)
     for view in EnsembleView:  # nominal, most likely unit, entropy, probability, number of units
         viz.plot_ensemble_2D(ensemble, view, unit=args.unit, **section)

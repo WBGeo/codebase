@@ -268,17 +268,25 @@ quantities (probability, entropy, ...) are helper methods, not stored duplicates
   shift per fault" or "von Mises-Fisher distribution: 95 % of the perturbed orientations lie within 14°
   of the original (concentration kappa = 101)".
 - Try it yourself: `structural_ensemble_prototype.py --realizations 100` runs model 2 and saves the
-  ensemble (JSON) and the report; `show_ensemble.py` loads it, prints the report and shows the nine
-  plots one by one (`--unit`, `--axis`, `--index`). Model 2, 100 realizations with one shift per fault:
+  ensemble (JSON) and the report; `show_ensemble.py` loads it, prints the report and shows the ten
+  plots one by one (the input distributions first) (`--unit`, `--axis`, `--index`). Model 2, 100 realizations with one shift per fault:
   100 of 100 ok, mean entropy 0.195 bits, about 15 MB as JSON with surfaces.
 - Registered for the Workbench (2026-12-15, `uncertainty_workbench_components.py`; identifiers to
   confirm with Alex before the PR): the type "Structural Model Ensemble"
   (`wbgeo::structural_model_ensemble`, new palette colour `UNCERTAINTY`, the free yellow of the logo),
   **Load Structural Model Ensemble** (Inputs, from a `.wbgeo_sme` file: gzip-compressed JSON, 8 MB for
   the 100-realization run instead of 16 MB; `ensemble.save(path)` / `StructuralModelEnsemble.load(path)`;
-  the prototype writes it), and five inspectors: Detailed Ensemble Report, Plot Ensemble 2D (view
+  the prototype writes it), and six inspectors: Detailed Ensemble Report, Plot Ensemble 2D (view
   dropdown, unit as free text), Plot Ensemble Boundaries 2D (spaghetti), Plot Ensemble 3D (entropy or
-  probability; levels as text "0.1, 0.5, 0.9"), Plot Ensemble Convergence and Volumes.
+  probability; levels as text "0.1, 0.5, 0.9"), Plot Ensemble Convergence and Volumes, and Plot Ensemble
+  Input Distributions (2026-12-16).
+- Input distributions (`distribution_plots.py`): one row per varied input, inputs kept fixed listed
+  below. Every `Distribution` has a plotting style in `DISTRIBUTION_STYLES` (a test fails if one is
+  missing): normal = density of the shift of one coordinate, 68 % / 95 % ranges shaded, horizontal and
+  vertical as two curves when they differ; von Mises-Fisher = density of the tilt angle against the
+  original orientation, 95 % angle marked (checked against the angles the perturbation draws). The
+  plots take an `EnsembleSetup`, so the future Uncertainty Setup type can reuse them; a stereonet for
+  orientations is a possible addition.
 - Open for stage 4: the Update ... Ensemble component (works on a copy, since components must not
   modify inputs), exports, and the manual page.
 
