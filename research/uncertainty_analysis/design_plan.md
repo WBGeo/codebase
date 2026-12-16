@@ -150,10 +150,75 @@ the loop is connected, like the pre-checks; faster for the user, but it needs ru
 Only what enters a component as an input can be varied; values a component derives
 internally (e.g. default interpolation parameters from the data) cannot, by the black-box rule.
 
-The runner needs a hook for this: when a tagged input enters a component inside the loop body, it
-is replaced by its perturbed version (see requirement 7). Tagged scalar parameters inside option
-objects (e.g. a rock property per unit), if they are tagged later, would work the same way: the
-sampled value from the sample table replaces the configured one. No ports have to be opened by hand.
+The runner needs a hook for this: a tagged value is replaced by its perturbed version before a
+component inside the loop body receives it (requirement 7; where exactly: 2.3b). No ports have
+to be opened by hand.
+
+### 2.3b Tagged values anywhere in the workflow (decided 2026-12-16)
+
+Today only the input data is tagged, and the prototype perturbs at the box boundary: the hook
+(`TaggedInputHook`) is keyed by the names of the composed workflow's inputs. That is too narrow.
+Tags will be added to values that live **inside** the workflow (e.g. the variogram range of
+Ordinary or Universal Kriging, later rock properties of a simulation builder), so the design
+must not depend on tagged values entering from outside. This also answers a question from the
+meeting with Alex: in the first sketch the input data components sit outside the box, although
+they carry the tags. With the rule below, it no longer matters whether they sit inside or outside.
+
+**Where tagged values enter a composed workflow (the "sources"):**
+1. a **port of the box**: a value coming from outside (the input data in the first sketch);
+2. a **setting of a component** inside the box: a form value or an unconnected argument (e.g.
+   the interpolation method and its parameters per group in Compute Structural Model, stored in
+   `StructuralFrameInputOptions_Frame`);
+3. the **output of a source component** inside the box, one without connected inputs (e.g. a
+   loader inside the box: the file path is a setting, the data is created inside).
+
+**Rule: perturb once per realization, at the source.** A tagged value is perturbed where it
+enters the data flow (1–3), never on the edges between components inside the box. Values on
+inner edges already derive from the perturbed sources. A hook on every edge would be wrong:
+results carry their inputs on (results are self-contained, e.g. the structural frame keeps
+the `interpolation_params` per group, of the same tagged class), so the same value would be
+perturbed again in every later component: different values in different steps, and a result
+that records a value other than the one used.
+
+**Identification:** a tagged value is identified by *(node instance, argument or output port,
+field path)*, e.g. *(Compute Structural Model, options, [Strat_Series1].ok.range)*, not by the
+name of a box input. The setup lists it under the component's title; the same key stores the
+choice in a saved pipeline (requirement 9) and names the column of the sample table.
+
+**Discovery stays the nominal run** (2.3), with the hook in record mode at all sources. Two
+refinements:
+- **Options with alternatives:** an options object can hold the parameters of several methods
+  (`StructuralFrameInputOptions_Frame` has `ok`, `rbf`, `uk`, ... next to `method`). Discovery
+  must follow only the active one, otherwise the range of an unused method would be listed. Such
+  option models declare their active part (e.g. a method that returns it, which `tagged_values`
+  follows); to be designed when the first parameter of this kind is tagged.
+- **Automatic values:** a parameter left at "automatic" (e.g. a default range derived from the
+  data inside the component) has no value at the source. Either the form resolves the default
+  into a concrete value before the run (the smart form already fills defaults from the frame's
+  context), or the tag allows a relative spread (e.g. ± 20 % of whatever the component uses).
+  Linked to the open question "pinned vs. data-following defaults" (5).
+
+**A new tag kind for numbers: "scalar parameter".** Point positions and orientations are tables
+moved or tilted with the realization's seed. A scalar parameter is **replaced by a draw**:
+- the setup draws the values and stores them as **columns of the sample table** (one column per
+  tagged scalar), so the loop hands them over as loop ports, every realization records its
+  values, and sensitivity analysis (SALib, the related student work) can use the sample matrix
+  directly;
+- distributions with limits taken from the field's constraints (`ge`/`gt` in `Field`):
+  lognormal, truncated normal, uniform; a range must stay positive;
+- each new distribution needs a plotting style in `DISTRIBUTION_STYLES` (a test enforces it):
+  for a number, the density over the parameter value with the nominal value marked;
+- per-group parameters: one draw per group, or one shared draw for all groups (the same choice
+  as "per formation" for points).
+
+**Consequences for the UI:** the setup lists tagged values by component, inside the box or at
+its ports; the editor can mark what is varied where it enters (a symbol on the port, the edge or
+the form field). The runner must call the hook at settings and at the outputs of source
+components, not only at the box ports (requirement 7).
+
+**Prototype status:** not built yet. `TaggedInputHook` is keyed by box input names and is called
+only for box inputs. To generalize it: key by (step, argument) and call it for settings and
+source outputs as well; add the scalar kind when the first scalar is tagged.
 
 ### 2.4 Attribution (structural vs. physics share) as loops
 
@@ -389,12 +454,15 @@ simulation yet. The framework must still accommodate simulations later without a
 4. **Parallel iterations** in separate processes (gmsh is process-global; thread limits).
 5. **Progress and cancel** for long loops (a nested chain with SfePy is about 15 h serially).
 6. **Nested loops** (loop inside a loop) for the nested attribution design.
-7. **Hook for tagged inputs:** inside the loop body, the runner replaces each tagged input
-   (e.g. the surface points of Structural Input Data) by its perturbed version before the
-   component receives it, using the realization's seed and the spreads of the uncertainty setup.
-   The perturbation functions come from the WBGeo backend. The same hook in record mode
-   (nominal run) tells the setup which tagged inputs this workflow actually has; an input
-   that feeds several components gets the same perturbed copy in all of them.
+7. **Hook for tagged values:** inside the loop body, the runner replaces each tagged value by
+   its perturbed version (or, for a scalar parameter, by the value from the sample table) before
+   the component receives it, using the realization's seed and the spreads of the uncertainty
+   setup. It does so **at the sources** (2.3b): the ports of the box, the settings of the
+   components inside it, and the outputs of source components (e.g. a loader inside the box);
+   never on the edges between components inside the box. The perturbation functions come from
+   the WBGeo backend. The same hook in record mode (nominal run) tells the setup which tagged
+   values this workflow actually has; a value that feeds several components gets the same
+   perturbed copy in all of them.
 8. **Large results** stay on disk and load lazily; only compact ensembles go back to the frontend.
 9. **Saved pipelines** store inputs by position; composed workflows and tagged inputs need
    stable references (node instance + argument/field path).
@@ -436,6 +504,11 @@ prototype provides the concrete requirements and test cases for the loop.
 - Can loops be nested?
 - Can the smart forms show a table of distributions (one row per parameter)? Enums are
   "Unhandled" today.
+- Can the runner call the hook not only at the ports of a composed workflow, but also at the
+  settings (form values) of components inside it and at the outputs of components without
+  inputs (2.3b)? Can a node instance get a stable id for this?
+- How should the editor show that a value is varied: a symbol on the port, the edge or the form
+  field? Inside or outside the box should both work (2.3b).
 
 **For us:**
 - Which output quantities matter for the case studies (temperature at a depth or well,
@@ -447,7 +520,10 @@ prototype provides the concrete requirements and test cases for the loop.
   that closes into a bowl): which criteria, and report or reject?
 - Which tagged inputs to list: from a nominal run with the hook in record mode (our
   preference), or resolved by the Workbench when the loop is connected?
-- Which inputs to tag next, after the input data? Simulation parameters are planned (2.7), not now.
+- Which inputs to tag next, after the input data? Tags will also go on values inside the
+  workflow (2.3b; e.g. the variogram range of OK/UK); simulation parameters are planned (2.7),
+  not now. For options with several methods: how does an options model declare its active part?
+- Scalar parameters per group: one draw per group or one shared draw?
 - Default N and default spreads; literature ranges per rock property.
 - Octree ensembles: investigated (2.6): union octree, exact; no pre-check needed once implemented.
 - ~~Store all realizations or only counts plus selected members?~~ Decided 2026-12-15: all
