@@ -240,8 +240,8 @@ class MeshResults(BaseModel):
     # transient / derived
     _mesh: Optional[pyvista.MultiBlock] = PrivateAttr(default=None)
     _vtm_in = PrivateAttr(default=None)
-    hierarchy_extent: Optional[np.ndarray] = None
-    hierarchy_world_to_frame: Optional[np.ndarray] = None
+    hierarchy_extent: Optional[NpNDArrayFp64] = None
+    hierarchy_world_to_frame: Optional[NpNDArrayFp64] = None
     # =====================================================
     # 🔹 PyVista mesh interface
     # =====================================================
