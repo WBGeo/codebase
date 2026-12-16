@@ -104,7 +104,7 @@ The essentials:
   - result object name: the `name=` of the **returned type**;
   - return port label: `return_name=`.
   - input port labels: argument names
-  - (see the parameter table of [components.md](docs/developerts/components.md))
+  - (see the parameter table of [components.md](docs/developers/components.md))
 
 ## Component rules
 
@@ -183,6 +183,14 @@ The essentials:
   octree models with a pre-check (as the meshers do with `pre_check_regular_grid`).
 - `fault_activity[fault]` is the index of the youngest affected group; a fault is
   active for a group if `group_index >= that index`.
+- How faults enter the interpolation of a group: `StructuralFrame.fault_offset_mode`
+  (input `fault_offset` of Compute Structural Model). `separate_domains` (default):
+  every fault block is interpolated on its own. `constant_offset` /
+  `damped_linear_offset`: one interpolation across the faults with an offset term
+  per active fault (`interpolator_functions/fault_drift.py`). The result has the
+  same structure either way (one scalar field per fault block), so downstream code
+  needs no case distinction. A new interpolation method must support the offset
+  terms or reject the option with a clear error.
 - Structural integration tests generate their input analytically inline and
   compare against an analytical expected lithology.
 - SfePy cell data uses `mat_id` (0-based, mesh block index); GOLEM results use
