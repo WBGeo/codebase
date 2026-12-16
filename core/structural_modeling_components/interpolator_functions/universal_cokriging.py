@@ -16,8 +16,9 @@ Notes
 
 from __future__ import annotations
 
+import contextlib
 import uuid
-from typing import Any, Dict, List, Optional, Sequence, Tuple, TypeAlias
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
@@ -26,6 +27,11 @@ import gempy as gp
 
 from core.structural_modeling_components.interpolator_functions.fitted_field import Extent6
 from core.structural_modeling_components.structural_modeling_utility.surface_mesh_gradients import normalize_vectors
+
+from core.structural_modeling_components.interpolator_functions.fault_drift import (
+    FaultDriftTerms,
+    solve_with_fault_drift,
+)
 
 # -----------------------------------------------------------------------------
 # Type aliases (readability only)
@@ -115,12 +121,14 @@ def interpolate_group_universal_cokriging(
     scalar_field = np.asarray(raw_scalar_field, dtype=float).reshape(tuple(grid.resolution)).T
 
     # ---- rescale scalar field so that element isosurfaces map exactly to 1..n ----
-    # Piecewise affine (each interval between two surfaces separately). The global affine
-    # alternative, `affine_rescale_scalar_field`, is not used.
-    rescaled_scalar_field, rescaled_scalar_values_by_element = rescale_scalar_field_safe(
-        scalar_field=scalar_field,
-        scalar_values_by_element=scalar_values_by_element,
-    )
+    # Piecewise affine (each interval between two surfaces separately).
+    try:
+        rescaled_scalar_field, rescaled_scalar_values_by_element = rescale_scalar_field_safe(
+            scalar_field=scalar_field,
+            scalar_values_by_element=scalar_values_by_element,
+        )
+    except ValueError as err:
+        raise ValueError(f"Group '{group.name}': {err}") from err
 
     return rescaled_scalar_field, rescaled_scalar_values_by_element
 
@@ -159,12 +167,147 @@ class GemPyFittedField:
         return rescaled
 
 
+class GemPyDriftFittedField(GemPyFittedField):
+    """
+    A single-series GemPy field fitted across faults, with fault offset terms (fault drift).
+
+    GemPy's own co-kriging system (kernel and universal drift, exactly as GemPy builds it) is
+    extended by the fault columns and solved here; GemPy evaluates the kernel part with these
+    weights, and the fault terms are added before rescaling. Every evaluation runs with the
+    extended solve in place, so it does not depend on GemPy's weight cache.
+
+    The slope prior of a damped offset is given in units of the spacing between two surfaces;
+    GemPy's raw field has its own units, so the prior is scaled by the raw spacing of the surfaces
+    in a fit without fault terms.
+
+    Attributes:
+        scalar_values: Element name -> isovalue (1..n).
+        fault_drift: The fault offset terms (in GemPy's raw units).
+        fault_terms_additive: False: the field is rescaled after adding the fault terms.
+    """
+
+    fault_terms_additive = False
+
+    def __init__(self, geo_model: Any, element_names: List[str], fault_drift: FaultDriftTerms,
+                 surface_points_df: pd.DataFrame, raw_surface_spacing: float = 1.0) -> None:
+        import dataclasses
+        self._geo_model = geo_model
+        self.fault_drift = dataclasses.replace(fault_drift, slope_prior=fault_drift.slope_prior * raw_surface_spacing)
+        self._solution = None
+        points = surface_points_df[["X", "Y", "Z"]].to_numpy(dtype=np.float64)
+        raw = self._raw(points, None)                               # solves the extended system
+        formations = surface_points_df["formation"].to_numpy()
+        raw_values = {name: float(np.mean(raw[formations == name])) for name in element_names}
+        super().__init__(geo_model, raw_values, rescale=True)
+
+    @property
+    def fault_coefficients(self) -> FloatArray:
+        return self._solution.c_fault
+
+    def _raw(self, points: FloatArray, fixed_sides: Optional[Sequence[float]]) -> FloatArray:
+        with self._extended_solve():
+            raw = _gempy_scalar_field_at(self._geo_model, points)
+        return raw + self.fault_drift.columns(points, fixed_sides) @ self._solution.c_fault
+
+    def evaluate(self, xyz: FloatArray, fixed_sides: Optional[Sequence[float]] = None) -> FloatArray:
+        """Field values at points of shape ``(M, 3)``, rescaled; ``fixed_sides`` as in ``FaultDriftTerms``."""
+        points = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
+        rescaled, _ = rescale_scalar_field_safe(self._raw(points, fixed_sides), self._raw_scalar_values)
+        return rescaled
+
+    @contextlib.contextmanager
+    def _extended_solve(self) -> Iterator[None]:
+        """Replace GemPy's weight solve by the solve with fault columns while GemPy computes."""
+        import gempy_engine.API.interp_single._interp_scalar_field as isf
+        original = isf._solve_interpolation
+
+        def solve(interp_input, kernel_options):
+            if self._solution is None:
+                self._solution = _solve_gempy_system_with_fault_drift(
+                    self._geo_model, interp_input, kernel_options, self.fault_drift)
+            sol = self._solution
+            return np.r_[sol.scale * sol.w, sol.c_free]
+
+        isf._solve_interpolation = solve
+        try:
+            yield
+        finally:
+            isf._solve_interpolation = original
+
+
+def _solve_gempy_system_with_fault_drift(geo_model: Any, interp_input: Any, kernel_options: Any,
+                                         fault_drift: FaultDriftTerms):
+    """
+    GemPy's co-kriging matrix and right-hand side, extended by the fault columns and solved.
+
+    GemPy's system has the gradient rows (x, y, z blocks of the orientations), the surface point
+    rows (each point against its surface's reference point) and the universal drift. The fault
+    columns get the same functionals as GemPy's rows (see below), so the field with the fault terms
+    added honours the surface points and orientations (checked in
+    tests/tests_structural_modeling_components/test_fault_drift.py).
+    """
+    from gempy_engine.modules.kernel_constructor import kernel_constructor_interface as kc
+    from gempy_engine.modules.kernel_constructor._kernels_assembler import create_cov_kernel
+    from gempy_engine.modules.kernel_constructor._vectors_preparation import cov_vectors_preparation
+
+    kernel_data = cov_vectors_preparation(interp_input, kernel_options)
+    A = np.asarray(create_cov_kernel(kernel_data, kernel_options), dtype=np.float64)
+    b = np.asarray(kc.yield_b_vector(interp_input.ori_internal, A.shape[0]), dtype=np.float64).reshape(-1)
+    transform = geo_model.input_transform
+    scale = np.asarray(transform.scale, dtype=np.float64)
+
+    n_ori = int(interp_input.ori_internal.n_orientations)
+    n_rest = int(interp_input.sp_internal.n_points)
+    n_kernel = 3 * n_ori + n_rest
+    dips = transform.apply_inverse(np.asarray(interp_input.ori_internal.dip_positions_tiled)[:n_ori])
+    ref = transform.apply_inverse(np.asarray(interp_input.sp_internal.ref_surface_points))
+    rest = transform.apply_inverse(np.asarray(interp_input.sp_internal.rest_surface_points))
+
+    m = fault_drift.n_columns
+    fault_rows = np.zeros((n_kernel, m))
+    # GemPy's rows apply these functionals to the field: gradient rows (1 / gi_res) * d/dx_transformed,
+    # surface point rows value(ref) - value(rest). (Its universal drift, evaluated as gi_res * x, gives
+    # exactly its drift columns 1 and gi_res * (ref - rest).) The fault columns get the same functionals.
+    gi_res = float(getattr(kernel_options, "gi_res", 2.0))
+    for axis in range(3):
+        derivative = _fault_column_derivative(fault_drift, dips, axis) / scale[axis]   # d col / d x_transformed
+        fault_rows[axis * n_ori:(axis + 1) * n_ori] = derivative / gi_res
+    fault_rows[3 * n_ori:] = fault_drift.columns(ref) - fault_drift.columns(rest)
+
+    return solve_with_fault_drift(
+        kernel_matrix=A[:n_kernel, :n_kernel],
+        free_columns=A[:n_kernel, n_kernel:],
+        values=b[:n_kernel],
+        fault_columns=fault_rows,
+        fault_damping=fault_drift.damping(),
+    )
+
+
+def _fault_column_derivative(fault_drift: FaultDriftTerms, points: FloatArray, axis: int) -> FloatArray:
+    """
+    Derivative of the fault columns along one axis at points, the side of each fault held constant:
+    0 for the constant terms, ``F / span_axis`` for the slope term along that axis.
+    """
+    from core.structural_modeling_components.structural_objects.structural_objects import FaultOffsetMode
+    sides = fault_drift.sides(points)
+    n = sides.shape[0]
+    if fault_drift.mode == FaultOffsetMode.CONSTANT:
+        return np.zeros((n, fault_drift.n_columns))
+    span = (np.asarray(fault_drift.extent[1::2], dtype=np.float64)
+            - np.asarray(fault_drift.extent[0::2], dtype=np.float64))
+    out = np.zeros((n, fault_drift.n_columns))
+    for j in range(sides.shape[1]):
+        out[:, 4 * j + 1 + axis] = sides[:, j] / max(span[axis], 1e-12)
+    return out
+
+
 def fit_group_universal_cokriging(
     *,
     group: Any,  # expected: StructuralGroup-like (group.name, group.structural_elements with .name)
     extent: Extent6,
     group_surface_points_df: pd.DataFrame,
     group_orientations_points_df: pd.DataFrame,
+    fault_drift: Optional[FaultDriftTerms] = None,
 ) -> GemPyFittedField:
     """
     Fit the GemPy (Universal Co-Kriging) scalar field of a single structural group without evaluating it.
@@ -188,10 +331,24 @@ def fit_group_universal_cokriging(
     Returns
     -------
     GemPyFittedField
-        The fitted field and the rescaled element scalar values (1..n).
+        The fitted field and the rescaled element scalar values (1..n). With ``fault_drift``
+        (interpolation across faults) a :class:`GemPyDriftFittedField`.
     """
+    names = [e.name for e in group.structural_elements]
+    if fault_drift is not None:
+        spacing = 1.0
+        if len(names) > 1:
+            # units of GemPy's raw field: spacing of the surfaces in a fit without fault terms
+            plain = _fit_gempy_series(group.name, names, extent, group_surface_points_df,
+                                      group_orientations_points_df, rescale=True)
+            raw = np.sort(np.asarray(list(plain._raw_scalar_values.values()), dtype=np.float64))
+            spacing = float(np.median(np.diff(raw))) if np.all(np.diff(raw) > 0) else 1.0
+        geo_model = _build_gempy_model(group.name, names, extent, (2, 2, 2),
+                                       group_surface_points_df, group_orientations_points_df)
+        geo_model.interpolation_options.cache_model_name = f"wbgeo_fit_{uuid.uuid4().hex}"
+        return GemPyDriftFittedField(geo_model, names, fault_drift, group_surface_points_df, spacing)
     return _fit_gempy_series(
-        group.name, [e.name for e in group.structural_elements], extent,
+        group.name, names, extent,
         group_surface_points_df, group_orientations_points_df, rescale=True,
     )
 
@@ -255,7 +412,10 @@ def _fit_gempy_series(
     _gempy_scalar_field_at(geo_model, surface_points_df[["X", "Y", "Z"]].to_numpy(dtype=np.float64))
     raw_at_sp = geo_model.solutions.octrees_output[0].outputs_centers[0].scalar_field_at_sp
     raw_scalar_values = _scalar_values_by_element(series_name, element_names, raw_at_sp)
-    return GemPyFittedField(geo_model, raw_scalar_values, rescale=rescale)
+    try:
+        return GemPyFittedField(geo_model, raw_scalar_values, rescale=rescale)
+    except ValueError as err:
+        raise ValueError(f"Group '{series_name}': {err}") from err
 
 
 def _gempy_scalar_field_at(geo_model: Any, points: FloatArray) -> FloatArray:
@@ -360,58 +520,23 @@ def _scalar_values_by_element(series_name: str, group_elem_names: List[str], raw
     return {name: float(val) for name, val in zip(group_elem_names, raw_scalar_vals)}
 
 
-def affine_rescale_scalar_field(
-    scalar_field: np.ndarray,
-    scalar_values_by_element: Dict[str, float],
-) -> Tuple[np.ndarray, Dict[str, float]]:
-    """
-    Affine rescaling of a scalar field so that element isosurfaces map exactly to 1..n
-    WITHOUT clipping the field.
-
-    Parameters
-    ----------
-    scalar_field
-        Scalar field array (any shape).
-    scalar_values_by_element
-        Mapping element_name -> scalar value extracted at the corresponding surface points.
-
-    Returns
-    -------
-    scalar_field_rescaled
-        Rescaled scalar field.
-    scalar_values_rescaled
-        Element scalar values after applying the same affine transform.
-    """
-    # Sort elements by scalar value
-    items_sorted = sorted(
-        scalar_values_by_element.items(),
-        key=lambda x: x[1],
-    )
-
-    old_vals = np.array([v for _, v in items_sorted], dtype=float)
-    n = len(old_vals)
-    new_vals = np.arange(1, n + 1, dtype=float)
-
-    if n < 2:
-        raise ValueError("Need at least two elements for affine rescaling")
-
-    # Use first and last element as anchors
-    s1, s2 = old_vals[0], old_vals[-1]
-    t1, t2 = new_vals[0], new_vals[-1]
-
-    a = (t2 - t1) / (s2 - s1)
-    b = t1 - a * s1
-
-    # Apply globally
-    scalar_field_rescaled = a * scalar_field + b
-
-    # New scalar values per element
-    scalar_values_rescaled: Dict[str, float] = {
-        name: float(a * val + b)
-        for name, val in scalar_values_by_element.items()
-    }
-
-    return scalar_field_rescaled, scalar_values_rescaled
+def _longest_ordered_run(values: np.ndarray) -> List[int]:
+    """Indices of the longest strictly decreasing subsequence of `values` (the earliest one on ties)."""
+    n = len(values)
+    best_len = [1] * n
+    prev = [-1] * n
+    for i in range(n):
+        for j in range(i):
+            if values[j] > values[i] and best_len[j] + 1 > best_len[i]:
+                best_len[i], prev[i] = best_len[j] + 1, j
+    if n == 0:
+        return []
+    i = max(range(n), key=lambda k: (best_len[k], -k))
+    run = []
+    while i != -1:
+        run.append(i)
+        i = prev[i]
+    return run[::-1]
 
 
 def rescale_scalar_field_safe(
@@ -430,19 +555,46 @@ def rescale_scalar_field_safe(
     scalar_field
         Scalar field array (any shape).
     scalar_values_by_element
-        Mapping element_name -> scalar value extracted at the corresponding surface points.
+        Mapping element_name -> scalar value extracted at the corresponding surface points, in the
+        stratigraphic order of the group (youngest -> oldest).
 
     Returns
     -------
     S_new
-        Rescaled scalar field.
+        Rescaled scalar field (sign flipped first if GemPy's field increases towards the older formations).
     scalar_values_rescaled
-        Target scalar values by element (exactly 1..n in sorted order).
+        Target scalar values by element: oldest = 1 ... youngest = n.
+
+    Raises
+    ------
+    ValueError
+        If GemPy's values do not follow the stratigraphic order in either direction; names the
+        formations out of order.
     """
-    items = sorted(
-        scalar_values_by_element.items(),
-        key=lambda x: x[1],
-    )
+    # The labels follow the stratigraphic order of the group (the dict is in group order, youngest -> oldest),
+    # not the order of GemPy's values: sorting by value would silently relabel the formations when GemPy's
+    # field puts one out of order, and the youngest-first lithology fill would then drop formations.
+    names = list(scalar_values_by_element)
+    raw = np.array([scalar_values_by_element[name] for name in names], dtype=float)
+    # Keep the longest run of units that is in stratigraphic order, in either direction of the field
+    # (a single outlier must neither flip the field nor be blamed on its neighbours). Ties keep GemPy's
+    # direction (younger = higher, as with the other methods).
+    keep_down = _longest_ordered_run(raw)
+    keep_up = _longest_ordered_run(-raw)
+    if len(keep_up) > len(keep_down):
+        raw = -raw
+        scalar_field = -scalar_field
+        keep_down = keep_up
+    out_of_order = [names[i] for i in range(len(names)) if i not in keep_down]
+    if out_of_order:
+        values = ", ".join(f"{name} {value:.4f}" for name, value in zip(names, raw))
+        raise ValueError(
+            f"Universal Co-Kriging: the fitted field puts {', '.join(repr(n) for n in out_of_order)} out of "
+            f"the stratigraphic order of the group (field values at the surface points, youngest to oldest: "
+            f"{values}; they should decrease). The surfaces would cross, and a formation would vanish "
+            "from the model. Check the data of these formations (too few points, or points that contradict "
+            "the order), or use another interpolation method.")
+    items = list(zip(names, raw))[::-1]   # oldest first -> labels 1..n
 
     old_vals = np.array([v for _, v in items], dtype=float)
     n = len(old_vals)

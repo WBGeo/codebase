@@ -299,13 +299,27 @@ def test_rescale_scalar_field_safe_n1_is_shift_to_one():
 
 
 def test_rescale_scalar_field_safe_maps_surfaces_to_exact_integers():
-    # Two surfaces at 10 and 30 should map to 1 and 2; midpoint 20 should map to 1.5
+    # Youngest first: a (30) above b (10) -> a = 2, b = 1; midpoint 20 maps to 1.5
     S = np.array([10.0, 20.0, 30.0])
-    vals = {"a": 10.0, "b": 30.0}
+    vals = {"a": 30.0, "b": 10.0}
     S_new, vals_new = rescale_scalar_field_safe(S, vals)
 
-    assert vals_new == {"a": 1.0, "b": 2.0}
+    assert vals_new == {"a": 2.0, "b": 1.0}
     assert np.allclose(S_new, np.array([1.0, 1.5, 2.0]))
+
+
+def test_rescale_labels_follow_the_stratigraphic_order_not_the_values():
+    """GemPy's field increasing downward is flipped; the youngest unit still gets the highest label."""
+    S = np.array([1.0, 2.0, 3.0, 4.0])
+    S_new, vals_new = rescale_scalar_field_safe(S, {"young": 1.0, "middle": 2.0, "old": 4.0})
+    assert vals_new == {"old": 1.0, "middle": 2.0, "young": 3.0}
+    assert np.allclose(S_new, [3.0, 2.0, 1.5, 1.0])
+
+
+def test_rescale_names_the_unit_that_breaks_the_order():
+    """One outlier (the oldest unit above the others) raises a clear error that names only that unit."""
+    with pytest.raises(ValueError, match="puts 'old' out of the stratigraphic order"):
+        rescale_scalar_field_safe(np.zeros(1), {"young": 0.1093, "a": 0.1068, "b": 0.1013, "old": 0.1096})
 
 
 def test_gradient_length_does_not_weight_orientations(monkeypatch):
@@ -354,3 +368,48 @@ def test_uck_input_problem_names_missing_formations():
     problem = uck_input_problem(_formations(["top", "top"]), ["top", "middle", "base"])
     assert "'middle', 'base'" in problem and "these formations" in problem
     assert "this formation" in uck_input_problem(_formations(["top"]), ["top", "base"])
+
+
+# --- Real GemPy runs: labels follow the stratigraphic order --------------------------------------------
+
+def _layer_cake(orientation_sign: float):
+    """Three flat formations (youngest on top); orientations up (+1) or down (-1)."""
+    rng = np.random.default_rng(0)
+    depths = {"young": 450.0, "middle": 300.0, "old": 150.0}
+    surface_points = pd.concat(
+        [pd.DataFrame({"X": rng.uniform(100, 900, 5), "Y": rng.uniform(100, 700, 5), "Z": z, "formation": name})
+         for name, z in depths.items()], ignore_index=True)
+    orientations = pd.DataFrame({"X": [500.0], "Y": [400.0], "Z": [300.0], "G_x": [0.0], "G_y": [0.0],
+                                 "G_z": [orientation_sign], "formation": ["young"]})
+    return surface_points, orientations
+
+
+@pytest.mark.parametrize("orientation_sign", [1.0, -1.0], ids=["orientations_up", "orientations_down"])
+def test_gempy_field_pointing_down_still_gives_the_youngest_formation_the_highest_label(orientation_sign):
+    """With orientations pointing down, GemPy's field increases downward. Labels used to follow the sorted
+    values (the youngest formation got 1, the oldest n); they must follow the stratigraphic order."""
+    surface_points, orientations = _layer_cake(orientation_sign)
+    group = FakeGroup("G", ["young", "middle", "old"])
+    grid = FakeGrid(extent=(0, 1000, 0, 800, 0, 600), resolution=(5, 4, 3))
+
+    field, values = interpolate_group_universal_cokriging(
+        group=group, grid=grid, group_surface_points_df=surface_points, group_orientations_points_df=orientations)
+
+    assert values == {"old": 1.0, "middle": 2.0, "young": 3.0}
+    assert field.shape == (3, 4, 5)                      # ZYX
+    assert np.all(field[-1] > field[0])                  # top above bottom, as in the other methods
+
+
+def test_octree_fit_labels_follow_the_stratigraphic_order():
+    """The octree path (fit_group_universal_cokriging) labels and orients the field the same way."""
+    from core.structural_modeling_components.interpolator_functions.universal_cokriging import (
+        fit_group_universal_cokriging,
+    )
+    surface_points, orientations = _layer_cake(-1.0)
+    fitted = fit_group_universal_cokriging(
+        group=FakeGroup("G", ["young", "middle", "old"]), extent=(0, 1000, 0, 800, 0, 600),
+        group_surface_points_df=surface_points, group_orientations_points_df=orientations)
+
+    assert fitted.scalar_values == {"old": 1.0, "middle": 2.0, "young": 3.0}
+    top, bottom = fitted.evaluate(np.array([[500.0, 400.0, 550.0], [500.0, 400.0, 50.0]]))
+    assert top > 3.0 > 1.0 > bottom
