@@ -737,3 +737,54 @@ def test_detailed_report_in_kilometres_keeps_the_digits(capsys):
     lines = StructuralFrame._fault_offset_report_lines(group)
     assert any("F1: about 0.111 (0.092 to 0.131 along the fault)" in line for line in lines)
     assert any("F2: not measured" in line for line in lines)
+
+
+# --- together with fault damage zones -------------------------------------------------------------
+
+def _plane_distance(grid) -> np.ndarray:
+    return np.abs((grid.grid_coordinates - CENTRE) @ NORMAL).reshape(tuple(grid.resolution))
+
+
+@pytest.mark.parametrize("cuts_basement", [True, False], ids=["cuts_basement", "ends_at_basement"])
+@pytest.mark.parametrize("mode", DRIFT_MODES, ids=lambda m: m.value)
+def test_damage_zone_with_a_fault_offset(grid, mode, cuts_basement):
+    """A damage zone works the same on a model interpolated across its fault as with strict domains."""
+    elements, faults = make_inputs({"s1": 8, "s2": 8, "s3": 8})
+    results = {}
+    for m in (FaultOffsetMode.SEPARATE_DOMAINS, mode):
+        frame = general.build_structural_frame(input_data_elements=elements, grid=grid,
+                                               fault_model_results=fault_model(grid, faults))
+        frame["Old"].set_interpolation_method(InterpolationMethod.UNIVERSAL_KRIGING)
+        frame.set_fault_damage_zone("F1", 40.0)
+        frame.set_fault_cuts_basement("F1", cuts_basement)
+        frame.fault_offset_mode = m
+        results[m] = general.compute_structural_model(frame, extract_meshes=True).structural_frame
+    strict, drift = results[FaultOffsetMode.SEPARATE_DOMAINS], results[mode]
+    zone = drift.get_damage_zone("F1")
+    in_zone = drift.lith_block == zone.id
+    assert in_zone.any()
+    assert np.all(_plane_distance(grid)[in_zone] <= 40.0 + 1e-6)
+    # the same zone as with strict domains, and the formations outside it right
+    strict_zone = strict.lith_block == strict.get_damage_zone("F1").id
+    assert np.mean(in_zone != strict_zone) < 0.01
+    outside = _plane_distance(grid) > 40.0
+    assert np.mean((drift.lith_block == expected_units(grid))[outside]) > 0.97
+    verts, faces = zone.get_mesh("masked")
+    assert len(faces) > 0
+
+
+def test_poor_hanging_wall_with_a_damage_zone(grid):
+    """The data-poor case strict domains refuse, now with a damage zone."""
+    elements, faults = make_inputs({"s2": 2})
+    frame = general.build_structural_frame(input_data_elements=elements, grid=grid,
+                                           fault_model_results=fault_model(grid, faults))
+    frame["Old"].set_interpolation_method(InterpolationMethod.RADIAL_BASIS_FUNCTION)
+    frame.set_fault_damage_zone("F1", 40.0)
+    frame.fault_offset_mode = FaultOffsetMode.DAMPED_LINEAR
+    out = general.compute_structural_model(frame, extract_meshes=True).structural_frame
+    zone_id = out.get_damage_zone("F1").id
+    expected = expected_units(grid)
+    outside = _plane_distance(grid) > 40.0 + max(grid.spacing)
+    assert np.mean((out.lith_block == expected)[outside]) > 0.9
+    assert np.array_equal(out.lith_block == zone_id, _plane_distance(grid) <= 40.0) or \
+        np.mean((out.lith_block == zone_id) != (_plane_distance(grid) <= 40.0)) < 0.01
