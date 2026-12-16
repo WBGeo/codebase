@@ -21,6 +21,7 @@ structured mesh generators take as spacing lists (e.g. MOOSE's
 """
 
 from typing import List, Tuple
+from .octree_leaf_mesh import leaf_elements, cartesian_hex_elements, quality_leaf_elements
 
 import meshio
 import numpy as np
@@ -200,3 +201,270 @@ def _rectilinear_hexahedra(edges: Tuple[FloatArray, FloatArray, FloatArray]) -> 
         node(i, j, k + 1), node(i + 1, j, k + 1), node(i + 1, j + 1, k + 1), node(i, j + 1, k + 1),
     ]).astype(np.int64)
     return nodes, hexahedra
+
+
+def _create_octree_leaf_mesh(
+        geomodel_result: StructuralModelResults,
+        element_mode: str,
+        conforming: bool = True,
+        transition_prisms: bool = True,
+        prism_axis: str = "y",
+        max_cells: int = 2_000_000,
+) -> MeshResults:
+    pre_check_octree_grid(geomodel_result)
+    frame = geomodel_result.structural_frame
+    grid = frame.grid
+    nodes, groups = leaf_elements(
+        grid, frame.cells, element_mode,
+        conforming=conforming, transition_prisms=transition_prisms,
+        prism_axis=prism_axis, max_cells=max_cells,
+    )
+    return _leaf_mesh_result(frame, nodes, groups)
+
+
+def _leaf_mesh_result(frame, nodes, groups) -> MeshResults:
+    """Assign the original leaf lithology and standard boundary point sets."""
+    grid = frame.grid
+    lith = np.asarray(frame.lith_block, dtype=np.int64)
+    if lith.shape != (len(frame.cells.level),):
+        raise ValueError("Lithology must align with octree leaves")
+    blocks, block_ids = [], []
+    for kind, connectivity, parents in groups:
+        labels = lith[parents]
+        for label in np.unique(labels):
+            members = connectivity[labels == label]
+            blocks.append(meshio.CellBlock(kind, members))
+            block_ids.append(np.full(len(members), label, dtype=np.int64))
+    point_sets = build_point_sets(classify_boundary_nodes(nodes, np.asarray(grid.extent)), len(nodes))
+    return MeshResults(nodes=nodes, elements=blocks, cell_data={"block_id": block_ids},
+                       point_sets=point_sets, mesh_type=MeshType.OCTREE_INFORMED)
+
+
+@wbgeo_component(
+    description='Mesh the actual octree leaves with five-node pyramids',
+    title='Create Octree Pyramids',
+    color=palette.MESH,
+    border_color=palette.BORDER,
+    group='Meshing',
+    positionInGroup=961,
+    identifier='wbgeo::meshing_create_octree_pyramids',
+    return_name='Mesh',
+    input_checks=[pre_check_octree_grid],
+)
+def create_octree_pyramids(
+        geomodel_result: StructuralModelResults,
+        conforming: bool = True,
+) -> MeshResults:
+    """Create six five-node pyramids per regular octree leaf.
+
+    Args:
+        geomodel_result: A computed structural model on an OctreeGrid.
+        conforming: Resolve hanging nodes with local face quadrangulation.
+            False gives exactly six pyramids per original leaf and warns
+            if the result is nonconforming.
+
+    Returns:
+        MeshResults with lithology block IDs and boundary point sets.
+
+    Raises:
+        ValueError: Invalid octree model or leaf geometry.
+    """
+    return _create_octree_leaf_mesh(geomodel_result, "pyramid", conforming)
+
+
+@wbgeo_component(
+    description='Keep regular octree hexahedra and mesh 2:1 balanced transitions with an angle-quality floor',
+    title='Create Octree Mixed Mesh',
+    color=palette.MESH,
+    border_color=palette.BORDER,
+    group='Meshing',
+    positionInGroup=962,
+    identifier='wbgeo::meshing_create_octree_mixed',
+    return_name='Mesh',
+    input_checks=[pre_check_octree_grid],
+)
+def create_octree_mixed(
+        geomodel_result: StructuralModelResults,
+        transition_prisms: bool = False,
+        conforming: bool = True,
+        min_angle_degrees: float = 25.0,
+        max_cells: int = 2_000_000,
+) -> MeshResults:
+    """Create a quality-controlled octree hybrid mesh with conforming faces.
+
+    Retain regular cubes, balance touching leaf sizes to 2:1 on a temporary
+    copy, and use tetrahedra and pyramids at transition leaves. Refine any
+    transition cells falling below the requested angle margin. All elements
+    keep the original structural leaf lithology.
+
+    Args:
+        geomodel_result: A computed structural model on an OctreeGrid.
+        transition_prisms: False (recommended) uses only hex/pyramid/tetra
+            elements and no thin prism layers. True includes local prisms
+            and still enforces the angle floor.
+        conforming: True gives the quality-controlled conforming mesh.
+            False retains the explicitly nonconforming legacy template
+            (requires transition_prisms=True, for visualization only).
+        min_angle_degrees: Minimum face/dihedral angle margin from 0 or 180
+            degrees in the conforming mesh. Default 25 degrees.
+        max_cells: Maximum generated element count and working leaf count.
+
+    Returns:
+        MeshResults with original lithology block IDs and boundary point sets.
+
+    Raises:
+        ValueError: Invalid octree, invalid options, or angle floor/size
+            limit cannot be met.
+    """
+    if not conforming:
+        return _create_octree_leaf_mesh(
+            geomodel_result, "mixed", conforming=False,
+            transition_prisms=transition_prisms, max_cells=max_cells,
+        )
+    pre_check_octree_grid(geomodel_result)
+    frame=geomodel_result.structural_frame
+    nodes,groups=quality_leaf_elements(
+        frame.grid,frame.cells,"mixed",min_angle_degrees=min_angle_degrees,
+        max_cells=max_cells,transition_prisms=transition_prisms,
+    )
+    return _leaf_mesh_result(frame,nodes,groups)
+
+
+@wbgeo_component(
+    description='Create a conforming unstructured tetrahedral mesh with a minimum angle margin',
+    title='Create Octree Tetrahedra',
+    color=palette.MESH,
+    border_color=palette.BORDER,
+    group='Meshing',
+    positionInGroup=963,
+    identifier='wbgeo::meshing_create_octree_tetrahedra',
+    return_name='Mesh',
+    input_checks=[pre_check_octree_grid],
+)
+def create_octree_tetrahedra(
+        geomodel_result: StructuralModelResults,
+        conforming: bool = True,
+        min_angle_degrees: float = 25.0,
+        max_cells: int = 2_000_000,
+) -> MeshResults:
+    """Create a quality-controlled unstructured tetrahedral octree mesh.
+
+    Use a 2:1 face/edge/corner-balanced temporary octree, six well-shaped
+    tetrahedra for regular leaves, and centre-fan templates at transitions.
+    Refine failing leaves if necessary, without changing the structural grid.
+
+    Args:
+        geomodel_result: A computed structural model on an OctreeGrid.
+        conforming: True resolves hanging nodes and enforces the angle
+            floor. False uses legacy six-tetra templates and warns if
+            nonconforming (no angle guarantee in this legacy mode).
+        min_angle_degrees: Minimum face/dihedral angle margin from 0 or
+            180 degrees in the conforming mesh. Default 25 degrees.
+        max_cells: Maximum generated element count and working leaf count.
+
+    Returns:
+        MeshResults with original lithology block IDs and boundary point sets.
+
+    Raises:
+        ValueError: Invalid octree, invalid options, or angle floor/size
+            limit cannot be met.
+    """
+    if not conforming:
+        return _create_octree_leaf_mesh(
+            geomodel_result,"tetra",conforming=False,max_cells=max_cells,
+        )
+    pre_check_octree_grid(geomodel_result)
+    frame=geomodel_result.structural_frame
+    nodes,groups=quality_leaf_elements(
+        frame.grid,frame.cells,"tetra",min_angle_degrees=min_angle_degrees,
+        max_cells=max_cells,
+    )
+    return _leaf_mesh_result(frame,nodes,groups)
+
+
+@wbgeo_component(
+    description='Create a pure triangular-prism mesh with conforming projected triangular transitions',
+    title='Create Octree Prisms',
+    color=palette.MESH,
+    border_color=palette.BORDER,
+    group='Meshing',
+    positionInGroup=964,
+    identifier='wbgeo::meshing_create_octree_prisms',
+    return_name='Mesh',
+    input_checks=[pre_check_octree_grid],
+)
+def create_octree_prisms(
+        geomodel_result: StructuralModelResults,
+        conforming: bool = True,
+        prism_axis: str = "y",
+        max_cells: int = 2_000_000,
+) -> MeshResults:
+    """Create only triangular prisms (meshio wedges) on the octree geometry.
+
+    Args:
+        geomodel_result: A computed structural model on an OctreeGrid.
+        conforming: True triangulates a common-refinement cross section and
+            extrudes matching triangles through the original axial cuts,
+            giving only wedges and no hanging nodes. Regular projected
+            tiles give two wedges per axial slab; additional subdivisions
+            are required at transitions. False uses exactly two wedges per
+            original leaf and warns if nonconforming.
+        prism_axis: Prism extrusion direction, 'x', 'y' or 'z'. With 'y',
+            triangular ends are visible in the X-Z section.
+        max_cells: Limit on generated conforming prisms to bound memory use.
+
+    Returns:
+        MeshResults with lithology block IDs and boundary point sets.
+    """
+    return _create_octree_leaf_mesh(
+        geomodel_result, "prism", conforming=conforming, prism_axis=prism_axis,
+        max_cells=max_cells,
+    )
+
+
+@wbgeo_component(
+    description='Connect octree hanging-node cuts into a conforming rectangular all-hexahedral grid',
+    title='Create Octree Conforming Hexahedra',
+    color=palette.MESH,
+    border_color=palette.BORDER,
+    group='Meshing',
+    positionInGroup=965,
+    identifier='wbgeo::meshing_create_octree_conforming_hexahedra',
+    return_name='Mesh',
+    input_checks=[pre_check_octree_grid],
+)
+def create_octree_conforming_hexahedra(
+        geomodel_result: StructuralModelResults,
+        extrusion_axis: str = "y",
+        max_cells: int = 2_000_000,
+) -> MeshResults:
+    """Create axis-aligned rectangular, face-to-face octree hexahedra.
+
+    Propagate all original leaf-boundary coordinates across the rectangular
+    domain in each axis, eliminating hanging nodes. The resulting mesh may
+    approach the finest Cartesian grid, but every hex is rectangular and
+    belongs to exactly one original octree leaf. No extrusion or distorted
+    transition quadrilaterals are used.
+
+    Args:
+        geomodel_result: A computed structural model on an OctreeGrid.
+        extrusion_axis: Deprecated compatibility argument ('x', 'y' or 'z').
+            The new three-dimensional Cartesian construction is independent
+            of this argument.
+        max_cells: Maximum number of generated hexahedra to bound memory use.
+
+    Returns:
+        MeshResults containing only rectangular hexahedra with original
+        lithology block IDs and boundary point sets.
+
+    Raises:
+        ValueError: Invalid octree or cell limit exceeded.
+    """
+    if extrusion_axis not in ("x","y","z"):
+        raise ValueError("extrusion_axis must be 'x', 'y' or 'z'")
+    pre_check_octree_grid(geomodel_result)
+    frame=geomodel_result.structural_frame
+    nodes,groups=cartesian_hex_elements(
+        frame.grid,frame.cells,max_cells=max_cells,
+    )
+    return _leaf_mesh_result(frame,nodes,groups)

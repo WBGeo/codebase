@@ -507,22 +507,22 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(500, 500, 500), normal=
 #%% 5.1 Octree structural model
 
 # Create an octree grid with the same extent
-# grid_octree = OctreeGrid(
-#     extent=(0, 1000, 0, 1000, 0, 1000),
-#     base_resolution=(2, 2, 2),  # base blocks of 500 m
-#     max_level=5,
-# )
+grid_octree = OctreeGrid(
+     extent=(0, 1000, 0, 1000, 0, 1000),
+     base_resolution=(2, 2, 2),  # base blocks of 500 m
+     max_level=5,
+ )
 
 # Build and compute the structural model on it (surfaces by dual contouring)
-# frame_octree = general.build_structural_frame(input_data_elements=data_elements, grid=grid_octree)
-# structural_model_result_octree = general.compute_structural_model(
-#     frame_octree,
-#     extract_meshes=True,
-#     verbose=True,
-# )
+frame_octree = general.build_structural_frame(input_data_elements=data_elements, grid=grid_octree)
+structural_model_result_octree = general.compute_structural_model(
+     frame_octree,
+     extract_meshes=True,
+     verbose=True,
+ )
 
 # Octree cells of the structural model per level
-# structural_model_result_octree.structural_frame.detailed_report()
+structural_model_result_octree.structural_frame.detailed_report()
 
 # Plot the results; show_grid=True draws the outlines of the octree cells the section cuts
 # plot_structural_model_2D(structural_model_result_octree.structural_frame, show_grid=True)
@@ -535,14 +535,15 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(500, 500, 500), normal=
 #   n_cells_x/y/z: cells per axis, 0 = half the finest octree resolution (here 32 x 32 x 32)
 #   alpha:         0 = uniform grid, 1 = follow the octree refinement only
 #   max_growth:    largest size ratio of neighbouring cells along an axis
-# mesh_octree_informed = create_octree_informed_structured_mesh(
-#     geomodel_result=structural_model_result_octree,
-#     n_cells_x=0,
-#     n_cells_y=0,
-#     n_cells_z=0,
-#     alpha=0.7,
-#     max_growth=1.3,
-# )
+mesh_octree_informed = create_octree_informed_structured_mesh(
+     geomodel_result=structural_model_result_octree,
+     n_cells_x=0,
+     n_cells_y=0,
+     n_cells_z=0,
+     alpha=0.7,
+     max_growth=1.3,
+ )
+
 
 # Explicit unstructured mesh, the same call as for the RegularGrid model in section 2
 # mesh_explicit_unstructured_octree = create_unstructured_mesh_data(
