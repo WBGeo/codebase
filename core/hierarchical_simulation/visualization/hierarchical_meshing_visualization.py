@@ -757,9 +757,6 @@ def plot_hierarchical_meshes_3d(
         "Interactive visualization of the bigger and smaller hierarchical "
         "meshes with individual block visibility controls."
     ),
-    color="#A52A2A",
-    border_color="#000000",
-    group="Hierarchical Simulation",
 )
 @wbgeo_inspector()
 def inspect_hierarchical_meshes_3d(
