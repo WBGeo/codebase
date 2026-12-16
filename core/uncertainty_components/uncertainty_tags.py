@@ -86,6 +86,20 @@ class PositionCorrelation(StrEnum):
     PER_FORMATION = "per_formation"
 
 
+class SourceKind(StrEnum):
+    """
+    Where a tagged value enters a composed workflow (design plan 2.3b). Tagged values are
+    perturbed there, once per realization, and never on the connections inside the workflow.
+    """
+
+    # A port of the composed workflow: the value comes from outside.
+    PORT = "port"
+    # A setting of a component inside the workflow: a form value or an unconnected argument.
+    SETTING = "setting"
+    # The output of a component without connected inputs inside the workflow, e.g. a loader.
+    OUTPUT = "output"
+
+
 class PositionSpread(BaseModel):
     """
     Spread of point positions, set by the user for one tagged table.

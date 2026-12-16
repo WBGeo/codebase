@@ -144,9 +144,9 @@ def test_detailed_report_covers_setup_runs_uncertainty_volumes_and_storage(kind,
     ensemble, _ = request.getfixturevalue(kind)
     text = viz.detailed_report(ensemble)
     for expected in ("SETUP: 3 realizations requested, master seed 7",
-                     "structural_input.surface_points (point_positions): normal distribution, standard deviation 0 model units "
+                     "structural_input.surface_points (point_positions; port of the workflow): normal distribution, standard deviation 0 model units "
                      "horizontally (X, Y) and 20 model units vertically (Z), one shift per formation",
-                     "structural_input.orientations (orientations): fixed",
+                     "structural_input.orientations (orientations; port of the workflow): fixed",
                      "3 of 4 realizations ok, 1 failed",
                      "Mean entropy:", "fewer than 10 realizations", "Medoid realization",
                      "VOLUME PER UNIT", "rock4", "STORAGE: 3 realizations kept"):

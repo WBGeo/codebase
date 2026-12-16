@@ -8,22 +8,26 @@ information entropy and spaghetti plots.
 The script mirrors the planned Workbench design (research/uncertainty_analysis/design_plan.md)
 so that each part can later be mapped onto the Workbench. Every part is marked:
 
-  [WORKFLOW]   the user's ordinary workflow, unchanged. In the Workbench: a composed
-               workflow (W1), i.e. the normal components collapsed into one box.
-  [SETUP]      the uncertainty setup: lists the tagged inputs that actually reach a
-               component in this workflow (found by a nominal run with the hook in record
-               mode), takes a spread per input (or "fixed"), N and a master seed, and makes
-               the sample table. In the Workbench: the Set Up Uncertainty component.
+  [WORKFLOW]   the user's ordinary workflow, unchanged, including loading the input data.
+               In the Workbench: a composed workflow (W1), i.e. the normal components
+               collapsed into one box.
+  [SETUP]      the uncertainty setup: lists the tagged values that actually enter this
+               workflow (found by a nominal run with the hook in record mode), takes a
+               spread per value (or "fixed"), N and a master seed, and makes the sample
+               table. In the Workbench: the Set Up Uncertainty component.
   [LOOP]       runs the workflow once per row of the sample table. In the Workbench: the
                loop (W2), done by the runner. Failed realizations are expected: each run
                goes through the backend function run_realization, which never raises and
                records the failing step, error, cause, traceback, seed and perturbation
                size; RunReport groups the failures. In the Workbench: the runner calls
                the same functions and shows the report.
-  [HOOK]       where an input enters a component, the runner calls hook(name, value)
-               (backend class TaggedInputHook). It records the tagged values it sees and,
-               inside the loop, returns a perturbed copy. In the Workbench: a hook in the
-               runner that calls this backend class.
+  [HOOK]       where a value enters the workflow, the runner passes it through the hook
+               (backend class TaggedInputHook, design plan 2.3b): at a port of the workflow
+               (hook.port), at a setting of a component (hook.setting), or at the output of
+               a component without inputs such as a loader (hook.output); never on the
+               connections between components. It records the tagged values it sees and,
+               inside the loop, returns a perturbed copy, once per realization. In the
+               Workbench: a hook in the runner that calls this backend class.
   [ACCUMULATE] each result is added to the Structural Model Ensemble (backend type, design
                plan 2.6) and is then dropped, so the memory does not grow with the size of
                the results. In the Workbench: the ensemble is the value on the carry port (W3).
@@ -57,6 +61,7 @@ import pandas as pd
 
 from core.object_components import InputData_FaultElements, InputData_StructuralElements
 from core.structural_modeling_components import general, general_faults
+from core.structural_modeling_components.interpolator_functions.interpolator_parameters import InterpolationMethod
 from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid
 from core.uncertainty_components import ensemble_surfaces
 from core.uncertainty_components import ensemble_visualization as viz
@@ -71,8 +76,9 @@ MASTER_SEED = 2026         # one seed makes the whole ensemble reproducible
 N_JOBS = 1                 # parallel processes (1 = serial)
 RESOLUTION = (50, 20, 20)  # coarser than the model 2 example (100, 40, 40) to keep it fast
 
-# Spread per input and tagged path; None = keep fixed. Only paths that the nominal run finds
-# in the workflow are used.
+# Spread per place where a tagged value enters the workflow (here: the outputs of the two
+# loaders) and tagged path; None = keep fixed. Only paths that the nominal run finds in the
+# workflow are used.
 # - Point positions: PositionSpread with a standard deviation horizontally (X and Y each) and
 #   vertically (Z), in model units, and the correlation: INDEPENDENT (every point on its own)
 #   or PER_FORMATION (all points of a formation, or of a fault, move together). A plain number
@@ -82,11 +88,11 @@ RESOLUTION = (50, 20, 20)  # coarser than the model 2 example (100, 40, 40) to k
 # PositionSpread(vertical=20, correlation=PositionCorrelation.PER_FORMATION) = every surface
 # moves up or down as a whole and keeps its shape.
 SPREADS = {
-    "structural_input": {"surface_points": PositionSpread(horizontal=20.0, vertical=20.0),
+    "Structural Input Data": {"surface_points": PositionSpread(horizontal=20.0, vertical=20.0),
                          "orientations": 14.0},
     # Faults move as a whole (one shift per fault): with every fault point moving on its own, the fault
     # of model 2 closed into a bowl in 38 of 90 realizations instead of cutting through the model.
-    "fault_input": {"fault_surface_points": PositionSpread(horizontal=20.0, vertical=20.0,
+    "Fault Input Data": {"fault_surface_points": PositionSpread(horizontal=20.0, vertical=20.0,
                                                           correlation=PositionCorrelation.PER_FORMATION),
                     "fault_orientations": None},
 }
@@ -99,60 +105,84 @@ logging.basicConfig(level=logging.WARNING)
 
 
 # %% [WORKFLOW] The ordinary model 2 workflow, as in examples/synthetic_examples/model2
-def load_inputs():
-    """Grid and the two input data objects of model 2 (both read from the same tables)."""
-    points = pd.read_csv(os.path.join(DATA, "model2_surface_points_df.csv"))
-    orientations = pd.read_csv(os.path.join(DATA, "model2_orientations_df.csv"))
-    grid = RegularGrid(extent=(0, 2500, 0, 1000, 0, 1000), resolution=RESOLUTION)
-    fault_input = InputData_FaultElements(name="Faults_Model_2", fault_surface_points=points,
-                                          fault_orientations=orientations, fault_names=["fault"])
-    structural_input = InputData_StructuralElements(
+def load_structural_input():
+    """The loader "Structural Input Data": the model 2 tables."""
+    return InputData_StructuralElements(
         name="Model_2",
         mapping_object={"Strat_Series2": ("rock4", "rock3"), "Strat_Series1": ("rock2", "rock1")},
-        surface_points=points, orientations=orientations)
-    return grid, structural_input, fault_input
+        surface_points=pd.read_csv(os.path.join(DATA, "model2_surface_points_df.csv")),
+        orientations=pd.read_csv(os.path.join(DATA, "model2_orientations_df.csv")))
 
 
-def no_hook(name, value):
-    return value
+def load_fault_input():
+    """The loader "Fault Input Data": model 2 keeps the fault points in the same tables."""
+    return InputData_FaultElements(name="Faults_Model_2",
+                                   fault_surface_points=pd.read_csv(os.path.join(DATA, "model2_surface_points_df.csv")),
+                                   fault_orientations=pd.read_csv(os.path.join(DATA, "model2_orientations_df.csv")),
+                                   fault_names=["fault"])
 
 
-def workflow(grid, structural_input, fault_input, hook=no_hook):
+class NoHook:
+    """Without a hook the workflow is exactly the normal one."""
+
+    def port(self, name, value):
+        return value
+
+    def setting(self, component, argument, value):
+        return value
+
+    def output(self, component, value):
+        return value
+
+
+def workflow(hook=NoHook()):
     """
-    Fault model and structural model: the components of the normal workflow, unchanged.
+    Loading, fault model and structural model: the components of the normal workflow,
+    unchanged, all inside the composed workflow (the box).
 
-    ``hook(name, value)`` marks where an input enters a component; in the Workbench the
-    runner does this for every input of every component, here it is written out. Without
-    a hook the workflow is exactly the normal one. A model without faults would simply
-    not call the fault components, so the fault input never reaches the hook and its tags
-    are never listed.
+    The hook marks where a value enters the workflow (design plan 2.3b); in the Workbench
+    the runner does this, here it is written out:
+    - the outputs of the components without inputs (the grid and the two loaders);
+    - the settings of the components (here only the default interpolation method; once
+      interpolation parameters such as the variogram range are tagged, they enter here
+      the same way);
+    - never the connections between components: the frames and models built from the
+      perturbed data are not perturbed again.
+    A model without faults would simply not call the fault components, so the fault input
+    never reaches the hook and its tags are never listed.
     """
-    fault_frame = general_faults.build_fault_frame(input_data_fault_elements=hook("fault_input", fault_input),
-                                                   grid=grid)
+    grid = hook.output("Regular Grid", RegularGrid(extent=(0, 2500, 0, 1000, 0, 1000), resolution=RESOLUTION))
+    # fault data first: the random draws come in the same order as in the ensembles made before 2026-12-16
+    fault_input = hook.output("Fault Input Data", load_fault_input())
+    structural_input = hook.output("Structural Input Data", load_structural_input())
+    fault_frame = general_faults.build_fault_frame(input_data_fault_elements=fault_input, grid=grid)
     fault_model = general_faults.compute_fault_domains(fault_frame)
-    frame = general.build_structural_frame(input_data_elements=hook("structural_input", structural_input),
-                                           grid=grid, fault_model_results=fault_model)
+    method = hook.setting("Build Structural Frame", "default_interpolation", InterpolationMethod.RADIAL_BASIS_FUNCTION)
+    frame = general.build_structural_frame(input_data_elements=structural_input, grid=grid,
+                                           fault_model_results=fault_model, default_interpolation=method)
     # surface meshes: the ensemble keeps each realization's surfaces for smooth boundary lines
     return general.compute_structural_model(frame, extract_meshes=True)
 
 
 # %% [SETUP] List the tagged inputs, choose spreads, make the sample table
-def find_tagged_inputs(grid, structural_input, fault_input):
+def find_tagged_inputs():
     """
-    Nominal run with the hook in record mode: which tagged values reach a component?
+    Nominal run with the hook in record mode: which tagged values enter the workflow?
     Returns the nominal result, the list the uncertainty setup shows, and the same list
     for the ensemble's setup record.
     """
     recorder = TaggedInputHook()
-    nominal = workflow(grid, structural_input, fault_input, hook=recorder)
+    nominal = workflow(hook=recorder)
     rows, inputs = [], []
-    for name, value in recorder.found_table():
+    for source, value in recorder.found_sources():
+        name = source.key
         chosen = SPREADS.get(name, {}).get(value.path)
-        rows.append({"input": name, "path": value.path, "kind": value.tag.kind.value,
+        rows.append({"input": name, "enters as": source.kind.value, "path": value.path, "kind": value.tag.kind.value,
                      "distribution": value.tag.distribution.value, "suggested spread": value.tag.spread,
                      "chosen spread": chosen, "unit": value.tag.unit})
         inputs.append(EnsembleInput(input=name, path=value.path, kind=value.tag.kind, spread=chosen,
-                                    distribution=value.tag.distribution, unit=value.tag.unit))
+                                    distribution=value.tag.distribution, unit=value.tag.unit,
+                                    source=source.kind))
     return nominal, pd.DataFrame(rows), inputs
 
 
@@ -178,14 +208,13 @@ def run_one(row):
     traceback, size of the perturbation) and the loop continues; failures are expected
     and are left out of the statistics.
     """
-    grid, structural_input, fault_input = load_inputs()
     hook = None
 
     def body(rng):
         nonlocal hook
-        # [HOOK] the runner hands the components perturbed copies of the tagged inputs
+        # [HOOK] the runner hands the components perturbed copies of the tagged values
         hook = TaggedInputHook(SPREADS, rng)
-        return workflow(grid, structural_input, fault_input, hook=hook)
+        return workflow(hook=hook)
 
     record, result = run_realization(int(row["realization"]), int(row["seed"]), body,
                                      changes=lambda: hook.applied if hook is not None else {})
@@ -238,15 +267,15 @@ def plot_results(ensemble):
 
 # %% Main
 def main(n_realizations=N_REALIZATIONS):
-    grid, structural_input, fault_input = load_inputs()
-    nominal, found, inputs = find_tagged_inputs(grid, structural_input, fault_input)
+    nominal, found, inputs = find_tagged_inputs()
     print("[SETUP] Tagged inputs that reach a component in this workflow (nominal run):")
     print(found.to_string(index=False))
     check_spreads(found)
 
     table = sample_table(n_realizations, MASTER_SEED)
     setup = EnsembleSetup(inputs=inputs, n_realizations=n_realizations, master_seed=MASTER_SEED,
-                          workflow_steps=["Build Fault Frame", "Compute Fault Model", "Build Structural Frame",
+                          workflow_steps=["Regular Grid", "Fault Input Data", "Structural Input Data",
+                                          "Build Fault Frame", "Compute Fault Model", "Build Structural Frame",
                                           "Compute Structural Model"])
     ensemble = StructuralModelEnsemble.start(setup, nominal)
 

@@ -98,3 +98,73 @@ def test_hook_perturbs_once_per_input_and_reuses_the_copy():
     assert first.orientations is None  # empty tagged field skipped
     with pytest.raises(ValueError, match="random number generator"):
         TaggedInputHook({"structural_input": {"surface_points": 3.0}})("structural_input", structural)
+
+
+# --- places where values enter the workflow (design plan 2.3b) ---------------------------------
+
+class GroupOptions(BaseModel):
+    """A component setting with a tagged field, as tagged interpolation parameters would be."""
+    points: typing.Annotated[Optional[PandasDataFrame], Field(json_schema_extra=uncertainty_tag(
+        kind=UncertaintyKind.POINT_POSITIONS, group=UncertaintyGroup.STRUCTURE))] = None
+
+
+def test_hook_records_ports_settings_and_outputs_with_their_kind():
+    from core.uncertainty_components.uncertainty_tags import SourceKind
+    hook = TaggedInputHook()
+    hook.port("outside", InputData_StructuralElements("m", {"g": ("a", "b")}, _points()))
+    hook.output("Structural Input Data", InputData_StructuralElements("m", {"g": ("a", "b")}, _points(seed=1)))
+    hook.setting("Compute Structural Model", "options", GroupOptions(points=_points(seed=2)))
+    hook.setting("Compute Structural Model", "extract_meshes", True)  # untagged settings are fine
+    assert [(s.kind, s.key, v.path) for s, v in hook.found_sources()] == [
+        (SourceKind.PORT, "outside", "surface_points"),
+        (SourceKind.OUTPUT, "Structural Input Data", "surface_points"),
+        (SourceKind.SETTING, "Compute Structural Model.options", "points"),
+    ]
+    assert [key for key, _ in hook.found_table()] == ["outside", "Structural Input Data",
+                                                      "Compute Structural Model.options"]
+
+
+def test_hook_perturbs_a_setting_and_a_loader_output_once_per_realization():
+    loaded = InputData_StructuralElements("m", {"g": ("a", "b")}, _points())
+    options = GroupOptions(points=_points(seed=2))
+    hook = TaggedInputHook({"Structural Input Data": {"surface_points": 3.0},
+                            "Compute Structural Model.options": {"points": 5.0}}, np.random.default_rng(0))
+    data = hook.output("Structural Input Data", loaded)
+    setting = hook.setting("Compute Structural Model", "options", options)
+    assert not data.surface_points.equals(loaded.surface_points)
+    assert not setting.points.equals(options.points) and options.points.equals(_points(seed=2))  # input kept
+    assert hook.output("Structural Input Data", loaded) is data  # same place again: same copy
+    assert set(hook.applied) == {"Structural Input Data.surface_points", "Compute Structural Model.options.points"}
+
+
+def test_hook_refuses_a_value_that_already_entered_the_workflow():
+    """A hook on a connection inside the workflow would perturb the value a second time."""
+    hook = TaggedInputHook({"Structural Input Data": {"surface_points": 3.0}}, np.random.default_rng(0))
+    data = hook.output("Structural Input Data", InputData_StructuralElements("m", {"g": ("a", "b")}, _points()))
+    with pytest.raises(ValueError, match="already entered the workflow at 'Structural Input Data'"):
+        hook.port("structural_input", data)
+    recorder = TaggedInputHook()  # the same in record mode, so the nominal run finds the mistake
+    data = recorder.output("Structural Input Data", InputData_StructuralElements("m", {"g": ("a", "b")}, _points()))
+    with pytest.raises(ValueError, match="not on the connections inside the workflow"):
+        recorder.port("structural_input", data)
+    from core.structural_modeling_components.interpolator_functions.interpolator_parameters import InterpolationMethod
+    recorder.setting("A", "method", InterpolationMethod.RADIAL_BASIS_FUNCTION)  # shared enum members are no problem
+    recorder.setting("B", "method", InterpolationMethod.RADIAL_BASIS_FUNCTION)
+
+
+def test_one_name_cannot_stand_for_two_kinds_of_place():
+    hook = TaggedInputHook()
+    hook.port("Structural Input Data", InputData_StructuralElements("m", {"g": ("a", "b")}, _points()))
+    with pytest.raises(ValueError, match="names two different places"):
+        hook.output("Structural Input Data", InputData_StructuralElements("m", {"g": ("a", "b")}, _points()))
+
+
+def test_ensemble_inputs_saved_before_places_existed_are_ports():
+    from core.uncertainty_components.ensemble_types import EnsembleInput
+    from core.uncertainty_components.uncertainty_tags import SourceKind
+    old = EnsembleInput.model_validate({"input": "structural_input", "path": "surface_points",
+                                        "kind": "point_positions", "spread": 20.0})
+    assert old.source is SourceKind.PORT
+    new = EnsembleInput(input="Structural Input Data", path="surface_points", kind=UncertaintyKind.POINT_POSITIONS,
+                        spread=20.0, source=SourceKind.OUTPUT)
+    assert EnsembleInput.model_validate_json(new.model_dump_json()) == new

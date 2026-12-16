@@ -39,7 +39,7 @@ from core.structural_modeling_components.structural_modeling_visualization.struc
 from core.structural_modeling_components.structural_objects.grids.grid_classes import OctreeGrid
 from core.structural_modeling_components.structural_objects.structural_objects import GeoMeshType
 from core.uncertainty_components import ensemble_surfaces
-from core.uncertainty_components.distribution_plots import correlation_text
+from core.uncertainty_components.distribution_plots import SOURCE_TEXT, correlation_text
 from core.uncertainty_components.ensemble_types import StructuralModelEnsemble
 from core.uncertainty_components.perturbation import kappa_from_angle_95
 from core.uncertainty_components.uncertainty_tags import Distribution
@@ -528,7 +528,8 @@ def detailed_report(ensemble: StructuralModelEnsemble) -> str:
     if setup.workflow_steps:
         lines.append(f"Workflow: {' -> '.join(setup.workflow_steps)}")
     for item in setup.inputs:
-        lines.append(f"- {item.input}.{item.path} ({item.kind.value}): {_spread_text(item)}")
+        lines.append(f"- {item.input}.{item.path} ({item.kind.value}; {SOURCE_TEXT[item.source]}): "
+                     f"{_spread_text(item)}")
     lines.append("")
     lines.append("RUNS")
     lines.append(ensemble.run.report().summary_text())

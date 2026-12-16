@@ -23,13 +23,21 @@ import numpy as np
 
 from core.uncertainty_components.ensemble_types import EnsembleInput, EnsembleSetup
 from core.uncertainty_components.perturbation import kappa_from_angle_95
-from core.uncertainty_components.uncertainty_tags import Distribution, PositionCorrelation, PositionSpread
+from core.uncertainty_components.uncertainty_tags import Distribution, PositionCorrelation, PositionSpread, SourceKind
 
 _HORIZONTAL_COLOR = "#0b4f8a"
 _VERTICAL_COLOR = "#c1121f"
 _ANGLE_COLOR = "#2a7f62"
 #: Room above the highest curve for the legend.
 _HEADROOM = 1.45
+
+
+#: Where a varied value enters the workflow, in words (design plan 2.3b).
+SOURCE_TEXT: Dict[SourceKind, str] = {
+    SourceKind.PORT: "port of the workflow",
+    SourceKind.SETTING: "setting of a component",
+    SourceKind.OUTPUT: "output of a component without inputs",
+}
 
 
 def input_label(item: EnsembleInput) -> str:

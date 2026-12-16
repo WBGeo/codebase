@@ -216,9 +216,17 @@ its ports; the editor can mark what is varied where it enters (a symbol on the p
 the form field). The runner must call the hook at settings and at the outputs of source
 components, not only at the box ports (requirement 7).
 
-**Prototype status:** not built yet. `TaggedInputHook` is keyed by box input names and is called
-only for box inputs. To generalize it: key by (step, argument) and call it for settings and
-source outputs as well; add the scalar kind when the first scalar is tagged.
+**Prototype status (generalized 2026-12-16):** `TaggedInputHook` has one call per kind of place:
+`hook.port(name, value)` (also `hook(name, value)`), `hook.setting(component, argument, value)`
+and `hook.output(component, value)`. A place is a `Source` (kind, name, argument) with the key
+"name" or "component.argument", which keys the spreads, `found`, `applied` and
+`EnsembleInput.input`; `EnsembleInput.source` keeps the kind (ensembles saved earlier read as
+ports). The hook refuses a tagged value that already came out of it under another key, which is
+what a hook on a connection inside the workflow would do (also in record mode, so the nominal run
+finds the mistake). The prototype now runs the whole workflow inside the box: grid and both
+loaders enter as outputs, the default interpolation method as a setting (untagged, to show the
+place). Realizations 0–4 of the saved 100-run ensemble come out identical. Still to come: the
+active part of options with alternatives and the scalar kind, when the first such value is tagged.
 
 ### 2.4 Attribution (structural vs. physics share) as loops
 

@@ -56,6 +56,7 @@ from core.uncertainty_components.uncertainty_tags import (
     DISTRIBUTIONS_OF_KIND,
     Distribution,
     PositionSpread,
+    SourceKind,
     UncertaintyKind,
 )
 
@@ -78,7 +79,10 @@ class EnsembleInput(BaseModel):
     One tagged input of the workflow, as listed in the uncertainty setup.
 
     Attributes:
-        input: Name of the input in the workflow, e.g. "structural_input".
+        input: Where the tagged value enters the workflow, as the hook names it (``Source.key``):
+            a port name (e.g. "structural_input"), a component and argument for a setting
+            (e.g. "Compute Structural Model.options"), or a component for the output of a
+            component without inputs (e.g. "Structural Input Data").
         path: Tagged field inside it, e.g. "surface_points".
         kind: What the field holds.
         spread: The spread the user chose, or None if the input was kept fixed. Its meaning
@@ -88,6 +92,8 @@ class EnsembleInput(BaseModel):
         distribution: Distribution of the perturbation (default: the first allowed one
             for the kind, see ``DISTRIBUTIONS_OF_KIND``).
         unit: Unit of the spread, from the input's tag (e.g. "model units", "degrees").
+        source: Which kind of place ``input`` names (port, setting or output; ensembles
+            saved before 2026-12-16 only had ports).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -98,6 +104,7 @@ class EnsembleInput(BaseModel):
     spread: Optional[Union[PositionSpread, float]] = None
     distribution: Optional[Distribution] = None
     unit: str = ""
+    source: SourceKind = SourceKind.PORT
 
     @model_validator(mode="after")
     def _distribution_follows_kind(self) -> "EnsembleInput":

@@ -12,10 +12,12 @@ version of an input:
 
 ``perturb_tagged_inputs`` applies them to the tagged values of an object, e.g. a
 Structural Input Data object, using a spread per path. ``TaggedInputHook`` is the
-"hook" an ensemble runner applies where an input enters a component: it records which
-tagged values actually reach a component (for the uncertainty setup) and returns a
-perturbed copy. The components themselves know nothing about uncertainty. Inputs are
-never modified.
+"hook" an ensemble runner applies where a value enters the composed workflow (design
+plan 2.3b): at a port of the workflow, at a setting of a component inside it, or at the
+output of a component without inputs (e.g. a loader). It records which tagged values
+actually enter (for the uncertainty setup) and returns a perturbed copy, once per
+realization. The components themselves know nothing about uncertainty. Inputs are never
+modified.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from scipy.stats import vonmises_fisher
 from core.uncertainty_components.uncertainty_tags import (
     PositionCorrelation,
     PositionSpread,
+    SourceKind,
     UncertaintyKind,
     TaggedValue,
     UncertaintyTag,
@@ -248,22 +251,57 @@ def perturb_tagged_inputs(obj, spreads: Mapping[str, Optional[Spread]], rng: np.
     return result
 
 
+@dataclasses.dataclass(frozen=True)
+class Source:
+    """
+    A place where values enter a composed workflow (design plan 2.3b).
+
+    Attributes:
+        kind: Port, setting or output.
+        name: The port name, or the component (its title, or a node id in the Workbench).
+        argument: The component's argument, for a setting.
+    """
+
+    kind: SourceKind
+    name: str
+    argument: str = ""
+
+    @property
+    def key(self) -> str:
+        """How the setup and the spreads name this place: a port or component name, or "component.argument"."""
+        return f"{self.name}.{self.argument}" if self.kind is SourceKind.SETTING else self.name
+
+
 class TaggedInputHook:
     """
-    The hook an ensemble runner applies where an input enters a component.
+    The hook an ensemble runner applies where a value enters the composed workflow.
 
-    Call it as ``hook(name, value)`` and pass its return value to the component:
+    Pass every value through the hook at the place where it enters, and give the
+    component the value the hook returns:
 
-    - it records the tagged values that actually reach a component (``found``), so the
-      uncertainty setup can list exactly the tagged inputs of this workflow: an input
-      that is not connected, or a tagged field that is empty, never shows up;
-    - with spreads, it returns a perturbed copy. The copy is made once per input name, so
-      an input that feeds several components gets the same perturbation in all of them.
+    - ``hook.port(name, value)`` (or ``hook(name, value)``): a port of the workflow, the
+      value comes from outside;
+    - ``hook.setting(component, argument, value)``: a setting of a component inside the
+      workflow (a form value or an unconnected argument);
+    - ``hook.output(component, value)``: the output of a component without connected
+      inputs inside the workflow, e.g. a loader.
+
+    Never on the connections between components inside the workflow: their values already
+    derive from the perturbed ones, and results carry their inputs on, so a value would be
+    perturbed a second time. A value that already came out of the hook is refused.
+
+    The hook:
+
+    - records the tagged values that actually enter (``found``), so the uncertainty setup
+      can list exactly the tagged values of this workflow: an input that is not connected,
+      a component that is not used, or a tagged field that is empty, never shows up;
+    - with spreads, returns a perturbed copy. The copy is made once per place, so a value
+      that feeds several components gets the same perturbation in all of them.
 
     Args:
-        spreads: Spread per input name and path, e.g. ``{"structural_input":
-            {"surface_points": PositionSpread(vertical=20.0)}}``. None or {} = record only
-            (nominal run).
+        spreads: Spread per place (``Source.key``) and path, e.g. ``{"Structural Input
+            Data": {"surface_points": PositionSpread(vertical=20.0)}}``. None or {} =
+            record only (nominal run).
         rng: Random number generator; needed when spreads are given.
     """
 
@@ -271,25 +309,62 @@ class TaggedInputHook:
                  rng: Optional[np.random.Generator] = None) -> None:
         self.spreads = dict(spreads or {})
         self.rng = rng
+        #: Tagged values found per place (``Source.key``), in the order the places were reached.
         self.found: Dict[str, List[TaggedValue]] = {}
-        #: Largest change per perturbed value, keyed "input name.path" (see perturbation_size).
+        #: The place behind each key.
+        self.sources: Dict[str, Source] = {}
+        #: Largest change per perturbed value, keyed "place.path" (see perturbation_size).
         self.applied: Dict[str, float] = {}
         self._copies: Dict[str, object] = {}
+        self._handed_out: Dict[int, str] = {}  # id of every returned tagged value -> its key (kept alive in _copies)
 
     def __call__(self, name: str, value):
-        if name in self._copies:
-            return self._copies[name]
-        self.found[name] = [v for v in tagged_values(value) if v.present]
-        spreads = {p: s for p, s in self.spreads.get(name, {}).items() if s is not None}
+        """Same as :meth:`port`."""
+        return self.port(name, value)
+
+    def port(self, name: str, value):
+        """A value entering at a port of the composed workflow."""
+        return self._enter(Source(SourceKind.PORT, name), value)
+
+    def setting(self, component: str, argument: str, value):
+        """A setting (form value or unconnected argument) of a component inside the workflow."""
+        return self._enter(Source(SourceKind.SETTING, component, argument), value)
+
+    def output(self, component: str, value):
+        """The output of a component without connected inputs inside the workflow (e.g. a loader)."""
+        return self._enter(Source(SourceKind.OUTPUT, component), value)
+
+    def _enter(self, source: Source, value):
+        key = source.key
+        if key in self.sources:
+            if self.sources[key] != source:
+                raise ValueError(f"'{key}' names two different places ({self.sources[key].kind.value} and "
+                                 f"{source.kind.value}); give them different names.")
+            return self._copies[key]
+        if id(value) in self._handed_out:
+            raise ValueError(f"This value already entered the workflow at '{self._handed_out[id(value)]}'. The "
+                             f"hook belongs only where a value enters (a port, a setting, the output of a component "
+                             f"without inputs), not on the connections inside the workflow: '{key}' would perturb "
+                             f"it a second time.")
+        tagged = tagged_values(value)
+        self.found[key] = [v for v in tagged if v.present]
+        spreads = {p: s for p, s in self.spreads.get(key, {}).items() if s is not None}
         if spreads:
             if self.rng is None:
                 raise ValueError("The hook needs a random number generator to perturb inputs.")
             sizes: Dict[str, float] = {}
             value = perturb_tagged_inputs(value, spreads, self.rng, sizes=sizes)
-            self.applied.update({f"{name}.{path}": size for path, size in sizes.items()})
-        self._copies[name] = value
+            self.applied.update({f"{key}.{path}": size for path, size in sizes.items()})
+        self.sources[key] = source
+        self._copies[key] = value
+        if tagged:  # only values with tags: plain numbers and enum members are shared objects in Python
+            self._handed_out[id(value)] = key
         return value
 
     def found_table(self) -> List[Tuple[str, TaggedValue]]:
-        """(input name, tagged value) for every tagged value that reached a component."""
-        return [(name, v) for name, values in self.found.items() for v in values]
+        """(place, tagged value) for every tagged value that entered the workflow."""
+        return [(key, v) for key, values in self.found.items() for v in values]
+
+    def found_sources(self) -> List[Tuple[Source, TaggedValue]]:
+        """Like :meth:`found_table`, with the full place (kind, component, argument)."""
+        return [(self.sources[key], v) for key, values in self.found.items() for v in values]
