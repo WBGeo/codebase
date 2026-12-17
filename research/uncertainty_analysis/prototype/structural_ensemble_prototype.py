@@ -30,7 +30,8 @@ so that each part can later be mapped onto the Workbench. Every part is marked:
                Workbench: a hook in the runner that calls this backend class.
   [ACCUMULATE] each result is added to the Structural Model Ensemble (backend type, design
                plan 2.6) and is then dropped, so the memory does not grow with the size of
-               the results. In the Workbench: the ensemble is the value on the carry port (W3).
+               the results. In the Workbench: an aggregator of the loop (W3, design plan 3a),
+               (ensemble so far, new realization) -> ensemble.
   [EVALUATE]   plots of the ensemble. In the Workbench: inspectors of the ensemble result.
 
 Nothing in core/ knows about the loop: the components are called exactly as in the
