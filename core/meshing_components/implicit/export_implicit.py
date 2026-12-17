@@ -123,10 +123,14 @@ def create_implicit_structured_mesh(geomodel_result: StructuralModelResults, ext
     boundary_groups_n = classify_boundary_nodes(points, extent_mesh)
     point_sets = build_point_sets(boundary_groups_n, len(points))
 
-    return MeshResults(
+    result = MeshResults(
         nodes=points,
         elements=cells,
         cell_data=cell_data,
         point_sets=point_sets,
         mesh_type=MeshType.IMPLICIT,
     )
+    result.hierarchy_extent = np.asarray(extent_arr, dtype=float).copy()
+    result.hierarchy_world_to_frame = np.eye(4)
+    return result
+

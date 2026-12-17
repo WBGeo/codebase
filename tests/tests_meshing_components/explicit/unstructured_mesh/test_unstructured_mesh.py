@@ -110,6 +110,10 @@ class UnstructuredMeshTestCase(unittest.TestCase):
             curve_mesh_size=5
         )
 
+        self.assertIsNotNone(mesh_generated.hierarchy_extent)
+        self.assertTrue(np.isfinite(mesh_generated.hierarchy_extent).all())
+        np.testing.assert_allclose(mesh_generated.hierarchy_world_to_frame, np.eye(4))
+
         nodes = mesh_generated.nodes
         elements = mesh_generated.elements
 

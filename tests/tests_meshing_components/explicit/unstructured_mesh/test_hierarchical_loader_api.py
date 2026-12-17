@@ -6,6 +6,7 @@ import unittest
 import numpy as np
 
 from core.meshing_components.explicit.unstructured.mesh_data import (
+    create_unstructured_mesh_data,
     load_wells_from_csv,
     load_sources_from_csv,
     load_shafts_from_csv,
@@ -36,6 +37,10 @@ class TestHierarchicalLoaderAPI(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(rows) + "\n")
         return path
+
+    def test_mesh_generation_hierarchy_level_is_optional(self):
+        parameter = inspect.signature(create_unstructured_mesh_data).parameters["hierarchy_level"]
+        self.assertIsNone(parameter.default)
 
     def test_all_loaders_expose_key_hierarchical(self):
         for loader in self.loaders:

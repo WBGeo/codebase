@@ -338,7 +338,9 @@
   dt = 166666666666.66666
   dtmin = 166666666.66666666
   num_steps = 3
-  nl_abs_tol = 1e-08
+  nl_abs_tol = 1e-4
+  nl_rel_tol = 1e-08
+  nl_max_its = 100
 []
 
 [Outputs]

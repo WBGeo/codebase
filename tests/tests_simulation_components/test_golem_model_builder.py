@@ -103,6 +103,53 @@ def _synthetic_unstructured_mesh(base_mesh, *, include_geological_fault=False):
     )
 
 
+def _assert_default_petsc_settings(
+    generated, *, coupled_split, pressure_split, temperature_rtol
+):
+    """Check the emitted PETSc option names and values for each field split."""
+    preconditioning = generated.split("[Preconditioning]", 1)[1].split(
+        "[Executioner]", 1
+    )[0]
+    # Hydrothermal uses legacy [./name]/[../] syntax; the reservoir uses
+    # [name]/[]. Normalize these known generated block delimiters.
+    preconditioning = preconditioning.replace("[./", "[").replace("[../]", "[]")
+
+    def split_body(name):
+        return preconditioning.split(f"[{name}]", 1)[1].split("[]", 1)[0]
+
+    coupled = split_body(coupled_split)
+    assert "petsc_options = '-snes_ksp_ew'" in coupled
+    assert (
+        "petsc_options_iname = '-ksp_type -ksp_rtol -ksp_max_it "
+        "-snes_type -snes_linesearch_type -snes_atol -snes_stol -snes_max_it'"
+    ) in coupled
+    assert (
+        "petsc_options_value = 'fgmres 1.0e-12 50 newtonls basic 1.0e-04 0 100'"
+    ) in coupled
+
+    pressure = split_body(pressure_split)
+    assert "petsc_options_iname = '-ksp_type -pc_type -pc_hypre_type'" in pressure
+    assert "petsc_options_value = 'preonly hypre boomeramg'" in pressure
+
+    temperature = split_body("T")
+    assert (
+        "petsc_options_iname = '-ksp_type -pc_type -sub_pc_type "
+        "-sub_pc_factor_levels -ksp_rtol -ksp_max_it'"
+    ) in temperature
+    assert (
+        f"petsc_options_value = 'fgmres asm ilu 1 {temperature_rtol} 500'"
+    ) in temperature
+
+
+def _assert_default_nonlinear_settings(executioner):
+    # The MOOSE nonlinear controls must agree with the current PETSc SNES
+    # absolute tolerance and maximum iteration count.
+    settings = {line.strip() for line in executioner.splitlines()}
+    assert "nl_abs_tol = 0.0001" in settings
+    assert "nl_rel_tol = 1e-08" in settings
+    assert "nl_max_its = 100" in settings
+
+
 # -----------------------------------------------------------------------------
 # GolemCustomBuilder -- text handling only, no GOLEM/Docker
 # -----------------------------------------------------------------------------
@@ -218,10 +265,9 @@ def test_hydrothermal_builder_generates_valid_input(
     assert "type = FunctionIC" in generated
 
     # Implicit meshes use the same solver strategy as explicit ones.
-    assert "petsc_options = '-snes_ksp_ew'" in generated
-    assert "petsc_options_value = 'preonly hypre boomeramg'" in generated
-    assert "fgmres asm ilu 1 1.0e-04 500" in generated
-    assert "1.0e-12 20" not in generated
+    _assert_default_petsc_settings(
+        generated, coupled_split="pT", pressure_split="p", temperature_rtol="1.0e-04"
+    )
 
     # Test the validator on a real builder product.
     validate_golem_input(
@@ -295,18 +341,20 @@ def test_hydrothermal_builder_structured_mesh_uses_robust_explicit_solver_settin
     builder.build_input_file(str(path))
     generated = path.read_text()
 
-    assert "petsc_options = '-snes_ksp_ew'" in generated
-    assert "petsc_options_value = 'preonly hypre boomeramg'" in generated
-    assert "fgmres asm ilu 1 1.0e-04 500" in generated
+    _assert_default_petsc_settings(
+        generated, coupled_split="pT", pressure_split="p", temperature_rtol="1.0e-04"
+    )
 
 
 @pytest.mark.parametrize("mesh_type", [MeshType.IMPLICIT, MeshType.STRUCTURED])
 def test_hydrothermal_builder_executioner_has_absolute_tolerance_and_dtmin(
     model1_implicit_mesh, model1_structural_result, tmp_path, mesh_type
 ):
-    """Without nl_abs_tol a step starting near steady state can't meet MOOSE's
-    purely relative criterion and dt is halved indefinitely (seen on the
-    unstructured model 1 mesh with the default end_time); dtmin bounds that."""
+    """Check the current nonlinear convergence controls and lower dt bound.
+
+    The absolute tolerance permits convergence near steady state; dtmin
+    bounds the reduction in timestep size after a failed solve.
+    """
     mesh = model1_implicit_mesh.model_copy(update={"mesh_type": mesh_type})
     builder = GolemHydrothermalProblemBuilder(
         mesh_results=mesh,
@@ -319,7 +367,7 @@ def test_hydrothermal_builder_executioner_has_absolute_tolerance_and_dtmin(
     generated = path.read_text()
     executioner = generated.split("[Executioner]", 1)[1].split("[]", 1)[0]
 
-    assert "nl_abs_tol = 1e-08" in executioner
+    _assert_default_nonlinear_settings(executioner)
     assert "dt = 1000.0" in executioner
     assert "dtmin = 1.0" in executioner
 
@@ -419,6 +467,15 @@ def test_simple_reservoir_builder_scales_classifies_and_generates_input_without_
     assert "block = '5'" in generated
     assert "time_sequence = '10 20 50'" in generated
     assert "file = ${GOLEM_MESH_FILE}" in generated
+
+    # The same PETSc and MOOSE nonlinear defaults apply to the reservoir,
+    # whose coupled/pressure split names and temperature tolerance spelling
+    # differ from the hydrothermal input.
+    _assert_default_petsc_settings(
+        generated, coupled_split="HT", pressure_split="H", temperature_rtol="1e-4"
+    )
+    executioner = generated.split("[Executioner]", 1)[1].split("[]", 1)[0]
+    _assert_default_nonlinear_settings(executioner)
 
     validate_golem_input(generated, fake_mesh, MeshType.UNSTRUCTURED)
 

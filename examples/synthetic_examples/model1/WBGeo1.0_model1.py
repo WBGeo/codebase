@@ -23,6 +23,12 @@ Sections (same order as the Workbench components)
      5.1 Octree structural model
      5.2 Meshing the octree model (octree-informed structured and explicit unstructured mesh)
      5.3 Simulation on the octree-informed mesh
+  6. Hierarchical meshing and simulation
+     6.1 Hierarchical mesh generation
+     6.2 Export and visualize the hierarchical meshes
+     6.3 GOLEM: steady simulation of the outer mesh
+     6.4 Transfer outer-mesh results to the inner mesh
+     6.5 GOLEM: transient simulation of the inner mesh
 """
 
 # Uncomment the two lines below to enable detailed log output from all WBGeo components.
@@ -67,6 +73,11 @@ from core.simulation_components.simulation_packages.golem.golem_run import run_s
 from core.simulation_components.simulation_packages.simulation_export import export_simulation_results
 from core.simulation_components.simulation_visualization.simulation_visualization import (
     plot_variable_at_a_time, plot_cross_section_2D, plot_builder_materials, plot_variable_time_series)
+from core.hierarchical_simulation.generate_mesh.hierarchical_mesh import (
+    hierarchical_mesh, transfer_golem_exodus_to_mesh2)
+from core.hierarchical_simulation.export_data.exodus.exo_format import export_meshes_exodus
+from core.hierarchical_simulation.visualization.hierarchical_meshing_visualization import plot_hierarchical_meshes_3d
+from core.hierarchical_simulation.visualization.hierarchical_paraview_visualization import open_hierarchical_exodus_in_paraview
 
 cwd = os.getcwd()
 
@@ -574,3 +585,309 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(500, 500, 500), normal=
 # final_time_octree = max(data_by_time_octree.nodes_by_time.keys())
 # plot_variable_at_a_time(data_by_time_octree, "T", time=final_time_octree, cmap="coolwarm", show_edges=True)
 # plot_cross_section_2D(data_by_time_octree, "T", origin=(500, 500, 500), normal=(0, 1, 0), cmap="coolwarm")
+
+# ==============================================================================
+#%% 6. Hierarchical meshing and simulation
+# ==============================================================================
+# Build two nested unstructured meshes, export them, and visualize the hierarchy.
+
+#%% 6.1 Hierarchical mesh generation
+
+# 6.1a One structural model (example of unstructured hierarchical mesh)
+
+# engineering_objects_dir = (
+#    cwd + "/examples/synthetic_examples/model1/input_data/engineering_objects/"
+# )
+
+# Load all engineering objects in hierarchical mode.
+# hierarchical_wells = load_wells_from_csv(
+#    engineering_objects_dir + "model_1_wells_hierarchical.csv",
+#    key_hierarchical=True,
+# )
+
+# hierarchical_sources = load_sources_from_csv(
+#    engineering_objects_dir + "model_1_sources_hierarchical.csv",
+#    key_hierarchical=True,
+# )
+
+# hierarchical_mining_shafts = load_shafts_from_csv(
+#    engineering_objects_dir + "model_1_shafts_hierarchical.csv",
+#    key_hierarchical=True,
+# )
+
+# hierarchical_ellipses = load_ellipses_from_csv(
+#    engineering_objects_dir + "model_1_ellipses_hierarchical.csv",
+#    key_hierarchical=True,
+# )
+
+# hierarchical_extra_planes = load_planes_from_csv(
+#    engineering_objects_dir + "model_1_planes_hierarchical.csv",
+#    key_hierarchical=True,
+# )
+
+# hierarchical_triangulation_files = (
+#    engineering_objects_dir + "seismic_plane_new_offset_0_hierarchical.csv",
+#    engineering_objects_dir + "seismic_plane_new_offset_1_hierarchical.csv",
+# )
+# hierarchical_triangulations = load_triangulations_planes_from_csv(
+#    hierarchical_triangulation_files,
+#    key_hierarchical=True,
+# )
+
+# Refinement
+# hierarchical_refinement = Refinement()
+# hierarchical_refinement.wells = LinearWellRefinement(
+#    SizeMin=20.0, SizeMax=90.0, DistMin=30.0, DistMax=100.0
+# )
+# hierarchical_refinement.sources = LinearSourceRefinement(
+#    SizeMin=20.0, SizeMax=90.0, DistMin=30.0, DistMax=100.0
+# )
+# hierarchical_refinement.shafts = LinearShaftRefinement(
+#    SizeMin=20.0, SizeMax=90.0, DistMin=30.0, DistMax=100.0
+# )
+# hierarchical_refinement.ellipses = EllipseRefinement(
+#    SizeMin=20.0, SizeMax=80.0, DistMin=30.0, DistMax=80.0
+# )
+# hierarchical_refinement.extra_planes = ExtraPlaneRefinement(
+#    SizeMin=20.0, SizeMax=80.0, DistMin=20.0, DistMax=60.0
+# )
+# hierarchical_refinement.triangulations = TriangulationRefinement(
+#    SizeMin=20.0, SizeMax=90.0, DistMin=50.0, DistMax=100.0
+# )
+
+# Use the same hierarchical CSV data for both meshes. The hierarchy level
+# selects the relevant objects and clips them to the respective domain.
+engineering_objects = dict(
+    # wells=hierarchical_wells,
+    # sources=hierarchical_sources,
+    # shafts=hierarchical_mining_shafts,
+    # ellipses=hierarchical_ellipses,
+    # extra_planes=hierarchical_extra_planes,
+    # triangulations=hierarchical_triangulations,
+    # Alternatively, use ordinary shared objects (e.g. wells=wells).
+)
+mesh_options = dict(
+    curve_mesh_size=5,
+    # refinement=hierarchical_refinement,
+)
+
+mesh1 = create_unstructured_mesh_data(
+    geomodel_result=structural_model_result,
+    mesh_size=70,
+    hierarchy_level=1,
+    **engineering_objects,
+    **mesh_options,
+)
+mesh2 = create_unstructured_mesh_data(
+    geomodel_result=structural_model_result,
+    extent=[300, 900, 200, 900, 100, 800],
+    mesh_size=40,
+    hierarchy_level=2,
+    # rotation_angle=30,
+    **engineering_objects,
+    **mesh_options,
+)
+nodes_bcs = hierarchical_mesh(mesh1, mesh2)
+
+
+#%% 6.1b OPTIONAL: Two structural models
+
+
+inner_grid = RegularGrid(
+     extent=(300, 900, 200, 900, 100, 800),
+     resolution=(35, 40, 40),
+ )
+inner_frame = general.build_structural_frame(
+     input_data_elements=data_elements,
+     grid=inner_grid,
+ )
+structural_model_result2 = general.compute_structural_model(
+     inner_frame,
+     extract_meshes=True,
+     verbose=True,
+ )
+#
+print("Outer extent:", structural_model_result.structural_frame.grid.extent)
+print("Inner extent:", structural_model_result2.structural_frame.grid.extent)
+#
+mesh1_two_models = create_unstructured_mesh_data(
+    geomodel_result=structural_model_result,
+    mesh_size=70,
+    curve_mesh_size=5,
+    hierarchy_level=1,
+)
+mesh2_two_models = create_unstructured_mesh_data(
+    geomodel_result=structural_model_result2,
+    mesh_size=40,
+    curve_mesh_size=5,
+    hierarchy_level=2,
+)
+nodes_bcs_two_models = hierarchical_mesh(mesh1_two_models, mesh2_two_models)
+
+# To export this alternative hierarchy, pass mesh1_two_models,
+# mesh2_two_models and nodes_bcs_two_models to export_meshes_exodus().
+# For a subsequent transient solve using this hierarchy, pass
+# geomodel_result=structural_model_result2 to the inner-mesh builder.
+
+#%% 6.2 Export and visualize the hierarchical meshes
+
+# Export the hierarchical meshes to Exodus first. ParaView opens these files.
+mesh1_exodus = "mesh1r.exo"
+mesh2_exodus = "mesh2r.exo"
+boundary_nodes_file = "boundary_nodesr"
+
+export_meshes_exodus(
+    mesh1,
+    mesh2,
+    nodes_bcs,
+    mesh1_exodus,
+    mesh2_exodus,
+    boundary_nodes_file,
+)
+mesh1_two_models_exodus = "mesh1r_two_models.exo"
+mesh2_two_models_exodus = "mesh2r_two_models.exo"
+boundary_nodes_two_models_file = "boundary_nodesr_two_models"
+
+export_meshes_exodus(
+    mesh1_two_models,
+    mesh2_two_models,
+    nodes_bcs_two_models,
+    mesh1_two_models_exodus,
+    mesh2_two_models_exodus,
+    boundary_nodes_two_models_file,
+)
+
+# Open both hierarchical Exodus meshes in one ParaView GUI session.
+# ParaView is launched as a separate process, so the Python script continues
+# immediately to the WBGeo/PyVista hierarchical visualization below.
+# Optional: uncomment and adjust the executable path for your installation.
+# open_hierarchical_exodus_in_paraview(
+#     mesh1_exodus=mesh1_exodus,
+#     mesh2_exodus=mesh2_exodus,
+#     paraview_executable=(
+#         "/Applications/ParaView-5.12.0.app/"
+#         "Contents/MacOS/paraview"
+#     ),
+# )
+
+
+# Interactive WBGeo/PyVista hierarchical mesh visualization.
+plot_hierarchical_meshes_3d(
+    mesh1,
+    mesh2,
+    structural_model_result,
+    show_plotter=True,
+    link_views=True,
+    volume_opacity=1.0,
+    show_block_controls=True,
+)
+
+#%% 6.3 GOLEM: steady simulation of the outer mesh
+
+input_steady_path = (
+    cwd
+    + "/examples/synthetic_examples/model1/input_data/simulation_files/model1_mesh1_steady_TH.i"
+)
+
+with open(input_steady_path, "r") as f:
+    reservoir_input = f.read()
+
+# Solving the problem with Golem
+model1_steady_thm_results = run_simulation_golem(
+    problem=GolemCustomBuilder(
+       input_file_contents=reservoir_input,
+
+        # Original .i file location.
+        # Used to save steady_hierarchy_sampling.i beside steady.i.
+        input_file_path=input_steady_path,
+
+        mesh1=mesh1,
+        geomodel_result=structural_model_result,
+        print_linear_residuals=True,
+
+        # Hierarchical GOLEM sampling
+        hierarchy_sample_nodes=nodes_bcs,
+        sample_variables=[
+            "pore_pressure",
+            "temperature",
+        ],
+
+    ),
+    image_name=golem_image,
+    workspace_dir=golem_workspace,
+    output_dir=(
+        cwd
+        + "/examples/synthetic_examples/model1/"
+          "golem_hierarchical_output/steady_output/"
+    ),
+    nproc=4,
+    stream_output=True,  # Show live GOLEM output (opt-in)
+)
+
+#%% 6.4 Transfer outer-mesh results to the inner mesh
+
+transfer_golem_exodus_to_mesh2(
+    mesh2=mesh2,
+    nodes_bcs=nodes_bcs,
+    mesh1_exodus=(
+        cwd
+        + "/examples/synthetic_examples/model1/"
+        "golem_hierarchical_output/steady_output/wbgeo_out.e"
+    ),
+    output_dir=(
+        cwd
+        + "/examples/synthetic_examples/model1/"
+        "golem_hierarchical_output/steady_output/small_frame_trans/"
+    ),
+    variables=("pore_pressure", "temperature"),
+)
+
+#%% 6.5 GOLEM: transient simulation of the inner mesh
+
+input_transient_path = (
+    cwd
+    + "/examples/synthetic_examples/model1/input_data/simulation_files/model1_mesh2_transient_TH.i"
+)
+
+# Hierarchy CSVs generated automatically by the BIG model.
+
+hierarchy_csv_dir = (
+    cwd
+    + "/examples/synthetic_examples/model1/"
+          "golem_hierarchical_output/steady_output/"
+      "small_frame_trans"
+)
+
+# Read the small transient THM GOLEM input
+with open(input_transient_path, "r") as f:
+    small_transient_input = f.read()
+
+
+
+model1_transient_thm_results = run_simulation_golem(
+    problem=GolemCustomBuilder(
+        input_file_contents=small_transient_input,
+
+        # Original small-model .i file
+        input_file_path=input_transient_path,
+
+        # SMALL hierarchical mesh
+        mesh2=mesh2,
+
+        auxiliary_files_dir=hierarchy_csv_dir,
+
+        geomodel_result=structural_model_result,
+
+        print_linear_residuals=True,
+    ),
+    image_name=golem_image,
+    workspace_dir=golem_workspace,
+    output_dir=(
+        cwd
+        + "/examples/synthetic_examples/model1/"
+          "golem_hierarchical_output/transient_output/"
+    ),
+
+    nproc=4,
+    stream_output=True,  # Show live GOLEM output (opt-in)
+)

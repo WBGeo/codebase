@@ -1,0 +1,326 @@
+# Adapted from user-provided custom_hydrothermal(5).i; verify Exodus block IDs and GOLEM compatibility.
+# Model 1: demonstration properties; verify Exodus IDs and calibrate properties.
+[Mesh]
+  [original_mesh]
+    type = FileMeshGenerator
+    file = ${GOLEM_MESH1_FILE}
+  []
+  [rename_boundary]
+    type = RenameBoundaryGenerator
+    input = original_mesh
+    old_boundary = 'sideset_6 sideset_5 sideset_2 sideset_1 sideset_3 sideset_4'
+    new_boundary = 'top bottom right back front left'
+  []
+[]
+
+[GlobalParams]
+  pore_pressure = pore_pressure
+  temperature = temperature
+  scaling_uo = scaling
+[]
+
+[Functions]
+  [pressure_profile]
+    type = ParsedFunction
+    expression = '1e6*(1000-z)/1000'
+  []
+  [temperature_profile]
+    type = ParsedFunction
+    expression = '10+50*(1000-z)/1000'
+  []
+[]
+
+[Variables]
+  [pore_pressure]
+    [InitialCondition]
+      type = FunctionIC
+      function = pressure_profile
+    []
+  []
+  [temperature]
+    [InitialCondition]
+      type = FunctionIC
+      function = temperature_profile
+    []
+  []
+[]
+
+[Problem]
+  type = FEProblem
+  kernel_coverage_check = false
+[]
+
+[Kernels]
+  [darcy]
+    type = GolemKernelH
+    variable = pore_pressure
+  []
+  [fourier]
+    type = GolemKernelT
+    variable = temperature
+  []
+  [advective]
+    type = GolemKernelTHSUPG
+    variable = temperature
+  []
+[]
+
+[Materials]
+  [./block_1]
+    type = GolemMaterialTH
+    block = 1
+    porosity_initial = 0.1
+    porosity_uo = porosity_1
+    permeability_initial = 1e-13
+    permeability_uo = permeability_1
+    fluid_viscosity_initial = 0.001
+    fluid_viscosity_uo = fluid_viscosity_1
+    fluid_density_initial = 2000.0
+    fluid_density_uo = fluid_density_1
+    fluid_thermal_conductivity_uo = fluid_thermal_conductivity_1
+    fluid_heat_capacity_uo = fluid_heat_capacity_1
+    solid_thermal_conductivity_uo = solid_thermal_conductivity_1
+    solid_heat_capacity_uo = solid_heat_capacity_1
+    solid_density_uo = solid_density_1
+  [../]
+  [./block_2]
+    type = GolemMaterialTH
+    block = 2
+    porosity_initial = 0.3
+    porosity_uo = porosity_2
+    permeability_initial = 1e-11
+    permeability_uo = permeability_2
+    fluid_viscosity_initial = 0.001
+    fluid_viscosity_uo = fluid_viscosity_2
+    fluid_density_initial = 2000.0
+    fluid_density_uo = fluid_density_2
+    fluid_thermal_conductivity_uo = fluid_thermal_conductivity_2
+    fluid_heat_capacity_uo = fluid_heat_capacity_2
+    solid_thermal_conductivity_uo = solid_thermal_conductivity_2
+    solid_heat_capacity_uo = solid_heat_capacity_2
+    solid_density_uo = solid_density_2
+  [../]
+  [./block_3]
+    type = GolemMaterialTH
+    block = 3
+    porosity_initial = 0.2
+    porosity_uo = porosity_3
+    permeability_initial = 1e-12
+    permeability_uo = permeability_3
+    fluid_viscosity_initial = 0.001
+    fluid_viscosity_uo = fluid_viscosity_3
+    fluid_density_initial = 2000.0
+    fluid_density_uo = fluid_density_3
+    fluid_thermal_conductivity_uo = fluid_thermal_conductivity_3
+    fluid_heat_capacity_uo = fluid_heat_capacity_3
+    solid_thermal_conductivity_uo = solid_thermal_conductivity_3
+    solid_heat_capacity_uo = solid_heat_capacity_3
+    solid_density_uo = solid_density_3
+  [../]
+[]
+
+[BCs]
+  [p_top]
+    type = DirichletBC
+    variable = pore_pressure
+    boundary = top
+    value = 0
+  []
+  [p_bottom]
+    type = DirichletBC
+    variable = pore_pressure
+    boundary = bottom
+    value = 1e6
+  []
+  [t_top]
+    type = DirichletBC
+    variable = temperature
+    boundary = top
+    value = 10
+  []
+  [t_bottom]
+    type = DirichletBC
+    variable = temperature
+    boundary = bottom
+    value = 60
+  []
+[]
+
+[UserObjects]
+  [./scaling]
+    type = GolemScaling
+    execute_on = 'INITIAL'
+  [../]
+  [./porosity_1]
+    type = GolemPorosityConstant
+    execute_on = 'INITIAL'
+  [../]
+  [./permeability_1]
+    type = GolemPermeabilityConstant
+    execute_on = 'INITIAL'
+  [../]
+  [./fluid_density_1]
+    type = GolemFluidDensityConstant
+    execute_on = 'INITIAL'
+  [../]
+  [./fluid_viscosity_1]
+    type = GolemFluidViscosityConstant
+    execute_on = 'INITIAL'
+  [../]
+  [./fluid_thermal_conductivity_1]
+    type = GolemFluidThermalConductivityConstant
+    value = 15.0
+    execute_on = 'INITIAL'
+  [../]
+  [./fluid_heat_capacity_1]
+    type = GolemFluidHeatCapacityConstant
+    value = 1200.0
+    execute_on = 'INITIAL'
+  [../]
+  [./solid_thermal_conductivity_1]
+    type = GolemSolidThermalConductivityConstant
+    value = 50.0
+    execute_on = 'INITIAL'
+  [../]
+  [./solid_heat_capacity_1]
+    type = GolemSolidHeatCapacityConstant
+    value = 1300.0
+    execute_on = 'INITIAL'
+  [../]
+  [./solid_density_1]
+    type = GolemSolidDensityConstant
+    value = 3000.0
+    execute_on = 'INITIAL'
+  [../]
+  [./porosity_2]
+    type = GolemPorosityConstant
+    execute_on = 'INITIAL'
+  [../]
+  [./permeability_2]
+    type = GolemPermeabilityConstant
+    execute_on = 'INITIAL'
+  [../]
+  [./fluid_density_2]
+    type = GolemFluidDensityConstant
+    execute_on = 'INITIAL'
+  [../]
+  [./fluid_viscosity_2]
+    type = GolemFluidViscosityConstant
+    execute_on = 'INITIAL'
+  [../]
+  [./fluid_thermal_conductivity_2]
+    type = GolemFluidThermalConductivityConstant
+    value = 15.0
+    execute_on = 'INITIAL'
+  [../]
+  [./fluid_heat_capacity_2]
+    type = GolemFluidHeatCapacityConstant
+    value = 1200.0
+    execute_on = 'INITIAL'
+  [../]
+  [./solid_thermal_conductivity_2]
+    type = GolemSolidThermalConductivityConstant
+    value = 10.0
+    execute_on = 'INITIAL'
+  [../]
+  [./solid_heat_capacity_2]
+    type = GolemSolidHeatCapacityConstant
+    value = 800.0
+    execute_on = 'INITIAL'
+  [../]
+  [./solid_density_2]
+    type = GolemSolidDensityConstant
+    value = 1000.0
+    execute_on = 'INITIAL'
+  [../]
+  [./porosity_3]
+    type = GolemPorosityConstant
+    execute_on = 'INITIAL'
+  [../]
+  [./permeability_3]
+    type = GolemPermeabilityConstant
+    execute_on = 'INITIAL'
+  [../]
+  [./fluid_density_3]
+    type = GolemFluidDensityConstant
+    execute_on = 'INITIAL'
+  [../]
+  [./fluid_viscosity_3]
+    type = GolemFluidViscosityConstant
+    execute_on = 'INITIAL'
+  [../]
+  [./fluid_thermal_conductivity_3]
+    type = GolemFluidThermalConductivityConstant
+    value = 15.0
+    execute_on = 'INITIAL'
+  [../]
+  [./fluid_heat_capacity_3]
+    type = GolemFluidHeatCapacityConstant
+    value = 1200.0
+    execute_on = 'INITIAL'
+  [../]
+  [./solid_thermal_conductivity_3]
+    type = GolemSolidThermalConductivityConstant
+    value = 20.0
+    execute_on = 'INITIAL'
+  [../]
+  [./solid_heat_capacity_3]
+    type = GolemSolidHeatCapacityConstant
+    value = 1700.0
+    execute_on = 'INITIAL'
+  [../]
+  [./solid_density_3]
+    type = GolemSolidDensityConstant
+    value = 2000.0
+    execute_on = 'INITIAL'
+  [../]
+[]
+
+
+[Preconditioning]
+  active = 'fieldsplit'
+  [./fieldsplit]
+    type = FSP
+    topsplit = pT
+
+    [./pT]
+      splitting = 'p T'
+      splitting_type = multiplicative
+      petsc_options = '-snes_ksp_ew'
+      petsc_options_iname = '-ksp_type -ksp_rtol -ksp_max_it -snes_type -snes_linesearch_type -snes_atol -snes_stol -snes_max_it'
+      petsc_options_value = 'fgmres 1.0e-12 50 newtonls basic 1.0e-04 0 100'
+    [../]
+
+    [./p]
+      vars = 'pore_pressure'
+      petsc_options_iname = '-ksp_type -pc_type -pc_hypre_type'
+      petsc_options_value = 'preonly hypre boomeramg'
+    [../]
+
+    [./T]
+      vars = 'temperature'
+      petsc_options_iname = '-ksp_type -pc_type -sub_pc_type -sub_pc_factor_levels -ksp_rtol -ksp_max_it'
+      petsc_options_value = 'fgmres asm ilu 1 1.0e-04 500'
+    [../]
+  [../]
+[]
+
+
+
+[Executioner]
+  type = Transient
+  solve_type = NEWTON
+  start_time = 0
+  end_time = 216000
+  dt = 72000
+  nl_abs_tol = 1e-4
+  nl_rel_tol = 1e-08
+  nl_max_its = 100
+[]
+
+[Outputs]
+  print_linear_residuals = true
+  [out]
+    type = Exodus
+  []
+[]

@@ -2615,6 +2615,7 @@ def create_unstructured_mesh_data(
     xt: Optional[float] = None,
     yt: Optional[float] = None,
     zt: Optional[float] = None,
+    hierarchy_level: Optional[int] = None,
 ) -> MeshResults:
     """
     Generates an unstructured geological mesh using a geomodel and additional structures
@@ -2727,30 +2728,6 @@ def create_unstructured_mesh_data(
             )
 
 
-    wells = wells or []
-    sources = sources or []
-    shafts = shafts or []
-    extra_planes = extra_planes or []
-    ellipses = ellipses or []
-
-    if triangulations is None:
-        triangulations = []
-
-    mine_shafts: List[Dict[str, Tuple[float, ...]]] = []
-
-    if len(shafts) != 0:
-        for i, shaft in enumerate(shafts):
-            cx, cy, cz, ax, ay, az, r = shaft
-            mine_shafts.append(
-                {
-                    "center": (cx, cy, cz),
-                    "axis": (ax, ay, az),
-                    "radius": r,
-                }
-            )
-    else:
-        mine_shafts = []
-
     ########################
     # extract extent of model
     ########################
@@ -2804,6 +2781,43 @@ def create_unstructured_mesh_data(
         # An explicitly supplied extent has priority and is never enlarged.
         domain_spec = np.asarray(extent, dtype=float)
     normalize_domain(domain_spec)
+    from core.meshing_components.explicit.unstructured.hierarchy_support import (
+        _for_mesh, _clip_objects_for_extent, _world_to_frame_matrix,
+    )
+    if hierarchy_level is not None:
+        if hierarchy_level not in (1, 2):
+            raise ValueError("hierarchy_level must be 1 or 2")
+        if not np.isfinite(mesh_size) or mesh_size <= 0:
+            raise ValueError("mesh_size must be a positive finite number.")
+        wells, sources, shafts, extra_planes, ellipses, triangulations = _clip_objects_for_extent(
+            domain_spec, *[_for_mesh(data, hierarchy_level) for data in
+            (wells, sources, shafts, extra_planes, ellipses, triangulations)]
+        )
+
+    wells = wells or []
+    sources = sources or []
+    shafts = shafts or []
+    extra_planes = extra_planes or []
+    ellipses = ellipses or []
+
+    if triangulations is None:
+        triangulations = []
+
+    mine_shafts: List[Dict[str, Tuple[float, ...]]] = []
+
+    if len(shafts) != 0:
+        for i, shaft in enumerate(shafts):
+            cx, cy, cz, ax, ay, az, r = shaft
+            mine_shafts.append(
+                {
+                    "center": (cx, cy, cz),
+                    "axis": (ax, ay, az),
+                    "radius": r,
+                }
+            )
+    else:
+        mine_shafts = []
+
     # Some legacy surface interpolation/import code still needs an axis-aligned
     # bounding range.  This AABB is NOT used to create the final 8-corner volume.
     extent_arr = domain_aabb(domain_spec)
@@ -2986,13 +3000,19 @@ def create_unstructured_mesh_data(
 
 
 
-    return MeshResults(
+    result = MeshResults(
         elements=cells,
         nodes=nodes_local,
         point_sets=point_sets,
         cell_data=cell_data,
         mesh_type=MeshType.UNSTRUCTURED,
-)
+    )
+    result.hierarchy_extent = np.asarray(domain_spec, dtype=float).copy()
+    result.hierarchy_world_to_frame = _world_to_frame_matrix(nodes_global, dict(
+        rotation_angle=rotation_angle, rotation_angle_translate=rotation_angle_translate,
+        xt=xt, yt=yt, zt=zt,
+    ))
+    return result
 # TODO: Turn this into a wbgeo component once union types are supported
 def load_csv_surface_coordinates(surface_csv_dir: typing.Union[str, Path]) -> CSVSurfaceModelResults:
   """Load surface point coordinates from CSV files for extent and meshing.
