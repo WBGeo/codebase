@@ -1,5 +1,8 @@
 # Uncertainty analysis in WBGeo: design plan
 
+Update 2026-12-17: the UI side (Alex) sent a worked design of composite components and loops,
+already running in WBGeo; how it maps onto this plan and what is still missing: 3a.
+
 Status (2026-12-15): stages 0, 1, 1b done; stage 2 partly done (spreads and correlation, the
 Structural Model Ensemble type with plots, report, surfaces and access methods: backend only,
 pushed on `jvh_dev_uncertainty` up to 007c14f). Next: stage 4 (Workbench registration) or the open
@@ -75,6 +78,8 @@ because the runner does the composition and the looping.
   **accumulator** (per-cell count array, run table, probe values) and is then dropped. The loop
   needs ports that carry a value from one iteration to the next (`acc = update(acc, result)`).
   This is our reading of the sketch's "loop with ports that are passed through", still to be confirmed.
+  **2026-12-17:** Alex's design provides this as an **aggregator**, a setting of the loop
+  (`f(result so far, new value)`), not as ports; "Update Ensemble" becomes such an aggregator (3a).
   A "list" option stays useful for small loops.
 - The result is a self-contained **ensemble type** (report, "Result storage") with a run table,
   status per run, count array or statistics, and optionally a few full realizations.
@@ -481,6 +486,72 @@ simulation yet. The framework must still accommodate simulations later without a
 11. **Composed workflows with several outputs**, so that one loop can update a Structural Model
     Ensemble and a Simulation Ensemble side by side (2.7; later).
 
+## 3a. Alex's design of composite components and loops (received 2026-12-17)
+
+Source: `WBGeo composite components.pdf` (14 pages, from Alex, 2026-12-17; local copy in the
+user's Downloads, not in the repository). All pictures and results in it come from runs in
+WBGeo, so this is a working prototype on the UI side, not a sketch.
+
+**What it contains:**
+- **Composite:** a workflow used as one component. Inputs connected to the outside become its
+  input ports; it can have several outputs. "Update definition", "Save as new composite" and
+  "Turn into loop..." in a bar of the inner workflow; "Parameters as composite inputs..." in the
+  context menu.
+- **Loop:** a composite that runs its inner workflow once per element. Several list inputs are
+  taken element by element (lists of different lengths are an error); single values are used
+  in every iteration. With no list input, it runs once.
+- **Source:** a setting of the loop; a component that returns a list or *yields* its elements
+  (e.g. `count_up(n) -> Iterator[int]`), bound to one input.
+- **Aggregator:** a setting of the loop, per output; a function of the result so far and the new
+  value (e.g. Add, starting from its parameter value). Without one, every output is a list.
+- **Failure policy:** the loop fails (default), skips the failed iteration (it prints a line),
+  or passes the error to the aggregators as an `IterationError(message, iteration)` value. If
+  every iteration fails, the loop fails.
+- **Python export:** a composite becomes a function, a loop a function with a `for` loop around
+  it (with `try/except` and the aggregator calls). This mirrors our prototype's structure.
+- **"Show iterations"** lists the inputs and results of every run. Nested: a loop inside a
+  normal composite (a loop directly inside a loop is not shown).
+
+**How it maps onto this plan:**
+
+| Plan | Alex's design | Fit |
+|---|---|---|
+| W1 composition, several outputs (req. 11) | composite | yes |
+| W2 loop over the sample table (req. 1) | loop; table columns as several lists taken element by element, or a source that yields rows | yes, to confirm for a row that feeds several inputs |
+| W3 / accumulator carried between iterations (req. 2) | aggregator as a loop setting | yes, simpler than carry ports: **adopt it** |
+| Failed iterations recorded, not dropped silently (req. 3) | failure policy "pass the error to the aggregators" | partly: the error value is too thin (below) |
+| Nested loops (req. 6) | loop inside a composite | probably; loop inside a loop to confirm |
+| Hook for tagged values at the sources (req. 7) | — | **missing** |
+| Parallel, progress, cancel, large results, carried value not serialized each time (reqs. 4, 5, 8, 10) | — | not addressed yet |
+| Stable references to nodes inside a composite (req. 9) | — | not addressed yet |
+
+**Consequences for our side (to do once agreed):**
+- "Update Ensemble" becomes an ordinary aggregator component: (ensemble so far, new
+  realization) → ensemble. The accumulator ports in 2.2 and req. 2 are replaced by this.
+- The uncertainty setup becomes a **source** that yields the rows of the sample table
+  (realization index, seed, later sampled scalar values).
+- We always use the failure policy "pass the error"; the aggregator records the failure in the
+  run table (`add_failed`).
+
+**What we need from the UI side (sent as questions, 2026-12-17):**
+1. **Hook for tagged values (req. 7)**, e.g. as one more loop setting ("vary tagged inputs per
+   the uncertainty setup"): before a component inside the loop receives a tagged value at a
+   source (port of the composite, setting of an inner component, output of an inner source
+   component), the runner calls a WBGeo backend function with the iteration's row/seed. In record
+   mode the same call lists the tagged values of the workflow for the setup.
+2. **The aggregator needs the iteration, not only one value.** `add_realization(record, result)`
+   needs the result together with the realization index, seed and perturbation sizes. Options:
+   an aggregator that receives all outputs of one iteration plus an iteration context (index,
+   the source's element), or a context object passed to every aggregator.
+3. **A richer error value:** error type, failing component, traceback and the iteration's
+   element (seed) next to message and iteration; the same text in the editor and the export.
+4. **Memory and run time:** "Show iterations" must not keep 1000 results of ~30 MB (keep inputs
+   and status only, or a limit); the aggregated value should not go through JSON after every
+   iteration; parallel iterations in processes; progress and cancel.
+5. Smaller: does an aggregator signature with `value: X | IterationError` work although union
+   ports cannot be connected (`AGENTS.md`, rule 6)? Loop directly inside a loop? How does a saved
+   pipeline refer to a node inside a composite?
+
 ## 4. Revised roadmap
 
 | Stage | Content | Depends on |
@@ -499,6 +570,8 @@ prototype provides the concrete requirements and test cases for the loop.
 ## 5. Open questions
 
 **For the Workbench UI / DSL side:**
+- *Answered 2026-12-17 by Alex's design (3a): aggregator as a loop setting; loop over several
+  lists element by element or over a source; failure policy. Still open: see 3a, questions 1–5.*
 - Is "loop with ports that are passed through" meant as accumulator ports between iterations
   (`acc = update(acc, result)`), or as inputs passed into the loop body unchanged? We need both.
 - Can a loop iterate over the rows of a table, with columns as loop ports?
