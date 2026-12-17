@@ -48,7 +48,10 @@ def test_a_failed_realization_records_the_component_that_failed_and_does_not_rai
     assert result is None and record.status == FAILED
     assert record.step == "compute_structural_model (core.structural_modeling_components.general)"
     assert record.error_type == "AttributeError"
-    assert record.raised_at.startswith("general.py:")
+    # raised_at is the innermost frame ("file:line"), which may lie in a helper called by the component
+    file_name, line = record.raised_at.rsplit(":", 1)
+    assert file_name.endswith(".py") and line.isdigit()
+    assert file_name in record.traceback
     assert "Traceback" in record.traceback and "compute_structural_model" in record.traceback
 
 
