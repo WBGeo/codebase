@@ -47,7 +47,10 @@ from core.structural_modeling_components.interpolator_functions.fitted_field imp
     Extent6,
     LoopStructuralFittedField,
     evaluate_loopstructural_feature,
+    fit_loopstructural_with_fault_drift,
 )
+
+from core.structural_modeling_components.interpolator_functions.fault_drift import FaultDriftTerms
 
 # -----------------------------------------------------------------------------
 # Type aliases (readability only)
@@ -120,6 +123,7 @@ def fit_group_finite_differences(
     extent: Extent6,
     group_surface_points_df: pd.DataFrame,
     group_orientations_points_df: pd.DataFrame,
+    fault_drift: Optional[FaultDriftTerms] = None,
 ) -> LoopStructuralFittedField:
     """
     Fit the FDI scalar field of a single structural group without evaluating it.
@@ -128,6 +132,10 @@ def fit_group_finite_differences(
     LoopStructural builds its support mesh over ``extent``, so the field depends on it:
     with the extent of a regular grid, evaluating the result at its ``grid_coordinates``
     gives that function's scalar field.
+
+    With ``fault_drift`` the group is fitted across its faults: the fault offset columns are
+    added to LoopStructural's least-squares system and solved together with the node values
+    (``fitted_field.fit_loopstructural_with_fault_drift``).
 
     Parameters
     ----------
@@ -147,7 +155,9 @@ def fit_group_finite_differences(
     """
     model, scalar_values_by_element = _fit_fdi_model(
         group, extent, group_surface_points_df, group_orientations_points_df)
-    return LoopStructuralFittedField(model, group.name, True, scalar_values_by_element)
+    if fault_drift is None:
+        return LoopStructuralFittedField(model, group.name, True, scalar_values_by_element)
+    return fit_loopstructural_with_fault_drift(model, group.name, scalar_values_by_element, fault_drift)
 
 
 def _fit_fdi_model(

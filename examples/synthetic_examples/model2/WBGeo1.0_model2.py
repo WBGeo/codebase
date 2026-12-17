@@ -162,6 +162,12 @@ plot_structural_model_3D(frame)
 # frame["Strat_Series1"].configure_interpolation_params()
 # frame["Strat_Series2"].configure_interpolation_params()
 
+# How faults enter the interpolation of the groups they cut (one setting for the whole model):
+# "separate_domains" (default): every fault block is interpolated on its own, from its own data
+# "constant_offset": each group is interpolated once across its faults, with one offset per fault
+# "damped_linear_offset" (experimental): like "constant_offset", but the offset may change along the fault
+# frame.fault_offset_mode = "constant_offset"
+
 # frame.detailed_report()
 
 #%% 1.7 Structural model
