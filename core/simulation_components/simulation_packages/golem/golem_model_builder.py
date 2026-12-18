@@ -34,12 +34,17 @@ from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder im
     FluidProperties,
     RockUnitProperties,
     default_diffusion_timescale,
+    warn_default_rock_properties,
 )
 from py_api_wbgeo.nodesapi import wbgeo_type
 from core.simulation_components.simulation_packages.golem.golem_input_parser import (
     locate_blocks, top_block,
 )
 from core import workbench_palette as palette
+from core.simulation_components.earlier_results import (
+    GOLEM_VALUES_EXODUS, EarlierSimulationValues, write_golem_csv_files, write_values_exodus)
+
+logger = logging.getLogger(__name__)
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +169,59 @@ def _block_lithology_ids(mesh: MeshResults) -> Dict[int, int]:
     return result
 
 
+_EARLIER_FILE_RE = re.compile(r"files/(BC_(\w+)|IC_(\w+))\.csv")
+
+
+def check_custom_golem_earlier_values(input_file_contents: str,
+                                      earlier_values: Optional[EarlierSimulationValues],
+                                      mesh_results: Optional[MeshResults]) -> None:
+    """A custom GOLEM input and connected earlier results must agree.
+
+    - results connected, but the input reads none of files/BC_<face>.csv /
+      files/IC_<variable>.csv: error (they would be ignored silently);
+    - the input reads such files, but no results are connected: error (unless
+      an auxiliary files directory provides them; then only checked by GOLEM);
+    - the input reads files the connected results do not provide (e.g. BC_
+      files with "initial only"): error;
+    - a face with values also gets a boundary condition with a fixed value:
+      warning (both act on the same nodes).
+    """
+    used = _EARLIER_FILE_RE.findall(input_file_contents)
+    if earlier_values is None:
+        return
+    earlier_values.check_mesh(mesh_results)
+    if not used:
+        raise ValueError(
+            "Results of an earlier simulation are connected, but the custom GOLEM input reads none of "
+            "files/BC_<face>.csv or files/IC_<variable>.csv. Use them in the input file or disconnect "
+            "the earlier results.")
+    available = set()
+    names = earlier_values.solver_values("golem")
+    if earlier_values.for_boundary:
+        available |= {f"BC_{f}" for f in ("left", "right", "front", "back", "bottom", "top")}
+    if earlier_values.for_initial:
+        available |= {"IC_pressure" if n == "pore_pressure" else f"IC_{n}" for n in names}
+    missing = sorted({full for full, _, _ in used} - available)
+    if missing:
+        raise ValueError(
+            f"The custom GOLEM input reads {', '.join('files/' + m + '.csv' for m in missing)}, but the "
+            f"connected earlier results provide only {', '.join(sorted(available)) or 'nothing'} "
+            f"(use: {earlier_values.use.value}).")
+    if earlier_values.for_boundary:
+        lines, blocks = locate_blocks(input_file_contents)
+        parents = [i for i, b in enumerate(blocks) if b.depth == 0 and b.name == "BCs"]
+        for child in (b for b in blocks if b.parent in parents):
+            body = "".join(lines[child.start:child.end])
+            fixed = re.search(r"^\s*type\s*=\s*'?DirichletBC\b", body, re.MULTILINE) \
+                and re.search(r"^\s*value\s*=", body, re.MULTILINE)
+            if fixed:
+                faces = re.search(r"^\s*boundary\s*=\s*'?([^'\n#]+)", body, re.MULTILINE)
+                logger.warning(
+                    "The custom GOLEM input fixes a value in [BCs]/%s (boundary %s) although boundary "
+                    "values from an earlier simulation are connected; check that both do not act on "
+                    "the same faces.", child.name, faces.group(1).strip() if faces else "?")
+
+
 @wbgeo_type(name="Custom GOLEM Problem", color=palette.SIMULATION_BUILDER,
             identifier="GolemCustomBuilder")
 @dataclass
@@ -173,28 +231,25 @@ class GolemCustomBuilder:
     This is the GOLEM counterpart of ``SfepyCustomBuilder``. The custom input
     must use ``${GOLEM_MESH_FILE}`` in its ``FileMeshGenerator``; the runner
     replaces that token with the exported Exodus path inside Docker.
+
+    Values of an earlier simulation (``earlier_values``, e.g. a coarse model
+    around this one) are written by the runner as ``files/IC_pressure.csv``,
+    ``files/IC_temperature.csv`` (all nodes) and ``files/BC_<face>.csv``
+    (nodes of one face, columns x, y, z, pore_pressure, temperature), for
+    e.g. ``GolemICFromFile`` and ``GolemFunctionInterpolateInSpace``.
     """
 
     input_file_contents: str
-    # Optional path of the caller's original .i file. When hierarchy sampling
-    # is injected, the runner saves a readable augmented copy beside this file.
-    input_file_path: Optional[str] = None
     # Optional directory containing auxiliary files referenced by the GOLEM input.
     # The runner stages this directory as `files/` beside wbgeo.i in Docker.
-    # For mesh2 hierarchy-consumer runs, golem_run automatically prepares
-    # hierarchy_<group>.csv for PropertyReadFile and resolves __N_<GROUP>__
-    # (and optional __NPROP_<GROUP>__) placeholders in the staged input.
     auxiliary_files_dir: Optional[str] = None
     mesh_results: Optional[MeshResults] = None
-    mesh1: Optional[MeshResults] = None
-    mesh2: Optional[MeshResults] = None
     # Existing mesh file mode: use an already-created mesh file directly.
     mesh_file: Optional[str] = None
     mesh_file_name: Optional[str] = None
     geomodel_result: Optional[StructuralModelResults] = None
     print_linear_residuals: bool = True
-    hierarchy_sample_nodes: Optional[Dict[str, Any]] = None
-    sample_variables: Optional[List[str]] = None
+    earlier_values: Optional[EarlierSimulationValues] = None
 
     def __post_init__(self) -> None:
         if not self.input_file_contents.strip():
@@ -211,39 +266,11 @@ class GolemCustomBuilder:
 
         # A custom run has exactly one mesh source. mesh_file is the file-based
         # counterpart of mesh_results and therefore uses GOLEM_MESH_FILE.
-        supplied = [
-            self.mesh_results is not None,
-            self.mesh1 is not None,
-            self.mesh2 is not None,
-            self.mesh_file is not None,
-        ]
-        if sum(supplied) != 1:
-            raise ValueError(
-                "GolemCustomBuilder requires exactly one of mesh_results, mesh1, "
-                "mesh2, or mesh_file."
-            )
-
-        placeholders = {
-            "${GOLEM_MESH_FILE}": self.mesh_results if self.mesh_results is not None else self.mesh_file,
-            "${GOLEM_MESH1_FILE}": self.mesh1,
-            "${GOLEM_MESH2_FILE}": self.mesh2,
-        }
-        referenced = [token for token in placeholders if token in self.input_file_contents]
-        if not referenced:
-            raise ValueError(
-                "Custom GOLEM input must contain ${GOLEM_MESH_FILE}, "
-                "${GOLEM_MESH1_FILE}, or ${GOLEM_MESH2_FILE} in a "
-                "FileMeshGenerator block."
-            )
-        if len(referenced) != 1:
-            raise ValueError("Custom GOLEM input must reference exactly one mesh placeholder.")
-
-        missing = [token for token in referenced if placeholders[token] is None]
-        if missing:
-            raise ValueError(
-                "Custom GOLEM input references mesh placeholder(s) without a "
-                "connected mesh: " + ", ".join(missing)
-            )
+        if (self.mesh_results is None) == (self.mesh_file is None):
+            raise ValueError("GolemCustomBuilder requires exactly one of mesh_results or mesh_file.")
+        if "${GOLEM_MESH_FILE}" not in self.input_file_contents:
+            raise ValueError("Custom GOLEM input must contain ${GOLEM_MESH_FILE} in a FileMeshGenerator block.")
+        referenced = ["${GOLEM_MESH_FILE}"]
 
         if self.mesh_file is not None:
             from pathlib import Path
@@ -257,12 +284,46 @@ class GolemCustomBuilder:
                 if not name or name != self.mesh_file_name:
                     raise ValueError("mesh_file_name must be a file name, not a path.")
 
-        for mesh in (self.mesh_results, self.mesh1, self.mesh2):
-            if mesh is not None and mesh.mesh_type not in GOLEM_SUPPORTED_MESH_TYPES:
-                raise ValueError(
-                    f"Custom GOLEM input requires a WBGeo mesh of type "
-                    f"{_supported_mesh_types_text()}; got {mesh.mesh_type!r}."
-                )
+        mesh = self.mesh_results
+        if mesh is not None and mesh.mesh_type not in GOLEM_SUPPORTED_MESH_TYPES:
+            raise ValueError(
+                f"Custom GOLEM input requires a WBGeo mesh of type "
+                f"{_supported_mesh_types_text()}; got {mesh.mesh_type!r}."
+            )
+
+        # Check the file against the WBGeo mesh when the problem is built, not
+        # only when the run starts: required blocks, every mesh block has a
+        # material, and every block number or name in the file exists in the
+        # mesh. The runner repeats the same check. An external mesh file is left
+        # to GOLEM, which knows its blocks.
+        if mesh is not None:
+            from core.simulation_components.simulation_packages.golem.golem_run import validate_golem_input
+            validate_golem_input(self.input_file_contents, mesh, mesh.mesh_type)
+        self._check_earlier_values()
+
+    def _check_earlier_values(self) -> None:
+        """The input file and connected earlier results must agree (see
+        check_custom_golem_earlier_values)."""
+        if self.earlier_values is not None and self.mesh_results is None:
+            raise ValueError("Results of an earlier simulation need a WBGeo mesh, not a mesh file: "
+                             "their values are evaluated at the mesh's nodes.")
+        check_custom_golem_earlier_values(self.input_file_contents, self.earlier_values, self.mesh_results)
+
+    def write_auxiliary_files(self, run_dir: str) -> List[str]:
+        """Write the earlier simulation's values to files/ in the run directory."""
+        if self.earlier_values is None:
+            return []
+        import os
+        directory = os.path.join(run_dir, "files")
+        if self.auxiliary_files_dir:
+            clashes = [n for n in os.listdir(directory) if re.fullmatch(r"(BC|IC)_\w+\.csv", n)] \
+                if os.path.isdir(directory) else []
+            if clashes:
+                logger.warning("The auxiliary files directory has %s; they are replaced by the values "
+                               "of the connected earlier simulation.", ", ".join(sorted(clashes)))
+        names = write_golem_csv_files(self.mesh_results, self.earlier_values.solver_values("golem"),
+                                      directory, self.earlier_values.use)
+        return [f"files/{n}" for n in names]
 
         # Check the file against the WBGeo mesh when the problem is built, not
         # only when the run starts: required blocks, every mesh block has a
@@ -277,15 +338,9 @@ class GolemCustomBuilder:
 
     def referenced_meshes(self):
         """Return placeholder -> MeshResults for meshes used by the custom input."""
-        candidates = {
-            "${GOLEM_MESH_FILE}": self.mesh_results,
-            "${GOLEM_MESH1_FILE}": self.mesh1,
-            "${GOLEM_MESH2_FILE}": self.mesh2,
-        }
-        return {
-            token: mesh for token, mesh in candidates.items()
-            if mesh is not None and token in self.input_file_contents
-        }
+        if self.mesh_results is None:
+            return {}
+        return {"${GOLEM_MESH_FILE}": self.mesh_results}
 
     def referenced_mesh_file(self):
         """Return (placeholder, path, staging name) for external-file mode."""
@@ -296,87 +351,7 @@ class GolemCustomBuilder:
         name = self.mesh_file_name or source.name
         return "${GOLEM_MESH_FILE}", source, name
 
-    def _hierarchy_sampling_groups(self) -> Dict[str, np.ndarray]:
-        """Return ordered mesh1-frame point groups for GOLEM sampling."""
-        data = self.hierarchy_sample_nodes
-        if not data:
-            return {}
-        groups: Dict[str, np.ndarray] = {}
-        inside = data.get("inside_nodes", {}).get("big_frame")
-        if inside is not None:
-            groups["inside"] = np.asarray(inside, dtype=float)
-        for face, values in data.get("big_frame", {}).items():
-            groups[str(face)] = np.asarray(values, dtype=float)
-        for name, arr in groups.items():
-            if arr.ndim != 2 or arr.shape[1] != 4:
-                raise ValueError(
-                    f"Hierarchy sampling group {name!r} must have columns "
-                    "[NodeID, X, Y, Z]."
-                )
-        return groups
-
-    def _inject_hierarchy_samplers(self, content: str) -> str:
-        groups = self._hierarchy_sampling_groups()
-        if not groups:
-            return content
-        variables = self.sample_variables or ["pore_pressure", "temp"]
-        children = []
-        for name, arr in groups.items():
-            if arr.shape[0] == 0:
-                continue
-            points = "\n".join(
-                f"      {x:.17g} {y:.17g} {z:.17g}"
-                for x, y, z in arr[:, 1:4]
-            )
-            children.append(
-                f"  [hierarchy_{name}]\n"
-                f"    type = PointValueSampler\n"
-                f"    variable = '{' '.join(variables)}'\n"
-                f"    points = '\n{points}\n    '\n"
-                # Required by PointValueSampler in the GOLEM/MOOSE build.
-                f"    sort_by = id\n"
-                f"    execute_on = TIMESTEP_END\n"
-                f"  []"
-            )
-        if not children:
-            return content
-        child_text = "\n".join(children)
-        # Locate insertion points with the shared MOOSE block parser.
-        lines, vector_block = top_block(content, "VectorPostprocessors")
-        if vector_block is not None:
-            lines.insert(vector_block.end, child_text + "\n")
-            content = "".join(lines)
-        else:
-            block = "[VectorPostprocessors]\n" + child_text + "\n[]\n\n"
-            lines, executioner = top_block(content, "Executioner")
-            if executioner is not None:
-                lines.insert(executioner.start, block)
-                content = "".join(lines)
-            else:
-                content += "\n" + block
-
-        lines, outputs_block = top_block(content, "Outputs")
-        if outputs_block is None:
-            content += "\n[Outputs]\n  csv = true\n[]\n"
-        else:
-            outputs_text = "".join(lines[outputs_block.start + 1:outputs_block.end])
-            has_csv_shortcut = re.search(
-                r"^\s*csv\s*=\s*(?:true|1)\s*(?:#.*)?$",
-                outputs_text, re.MULTILINE | re.IGNORECASE,
-            ) is not None
-            has_csv_object = re.search(
-                r"^\s*type\s*=\s*CSV\s*(?:#.*)?$",
-                outputs_text, re.MULTILINE | re.IGNORECASE,
-            ) is not None
-            if not (has_csv_shortcut or has_csv_object):
-                lines.insert(outputs_block.start + 1, "  csv = true\n")
-                content = "".join(lines)
-        return content
-
     def build_input_file(self, output_path: str) -> str:
-        # Hierarchy samplers are injected by the GOLEM runner after it reads
-        # the completed custom input file. This keeps input-file generation
-        # unchanged and lets the runner decide from the referenced mesh level.
         content = self.input_file_contents
         residual_value = str(self.print_linear_residuals).lower()
         residual_pattern = re.compile(
@@ -408,8 +383,12 @@ class GolemCustomBuilder:
 # Eisenstat-Walker solves on explicit meshes), Newton stagnates and MOOSE
 # halves dt indefinitely. The absolute tolerance sits above that floor and far
 # below any initial residual of a real step; dtmin bounds the cutbacks of a
-# genuine failure to about ten halvings.
+# genuine failure to about ten halvings. MOOSE's values take precedence over
+# PETSc's, so -snes_atol in both generated GOLEM builders is set to the same
+# value (and nl_rel_tol / nl_max_its match -snes_rtol / -snes_max_it).
 NL_ABS_TOL = 1e-8
+NL_REL_TOL = 1e-8
+NL_MAX_ITS = 100
 DTMIN_FRACTION = 1000.0
 
 
@@ -467,6 +446,13 @@ class GolemHydrothermalProblemBuilder:
     print_linear_residuals: bool = False
     # Faults simulated by their damage zone only (their 2D core is left out).
     zone_only_faults: Optional[List[str]] = None
+    # Initial and/or boundary values from an earlier simulation (e.g. a coarse
+    # model around this one), evaluated at this mesh's nodes; see
+    # core/simulation_components/earlier_results.py. Boundary values: fixed
+    # values on all six faces instead of p_top/p_bottom/t_top/t_bottom.
+    # Initial values: instead of initial_pressure/initial_temperature. GOLEM
+    # reads them exactly at the nodes from an Exodus file the runner writes.
+    earlier_values: Optional[EarlierSimulationValues] = None
 
     def __post_init__(self) -> None:
         if self.mesh_results.mesh_type not in GOLEM_SUPPORTED_MESH_TYPES:
@@ -490,7 +476,8 @@ class GolemHydrothermalProblemBuilder:
         self.fluid = self.fluid or FluidProperties()
         self.structural_units = mesh_structural_units(self.mesh_results, self.geomodel_result)
         self.rock_units = rock_unit_names(self.structural_units)
-        self.rock_properties = dict(self.rock_properties or {})
+        given_rock_properties = dict(self.rock_properties or {})
+        self.rock_properties = dict(given_rock_properties)
         for _, name in self.rock_units:
             self.rock_properties.setdefault(name, RockUnitProperties(name=name))
 
@@ -527,6 +514,8 @@ class GolemHydrothermalProblemBuilder:
         ]
         if unsupported:
             raise ValueError(f"Unsupported GOLEM material blocks: {unsupported}")
+        mesh_formations = [self._rock_name(self.block_lithology[b]) for b in self.volume_blocks]
+        warn_default_rock_properties(given_rock_properties, mesh_formations)
 
         # Zone only: leave the 2D cores of these faults out of the simulation.
         self.zone_only_faults = list(self.zone_only_faults or [])
@@ -592,6 +581,41 @@ class GolemHydrothermalProblemBuilder:
                     f"Fault aperture for {fault_name!r} must be greater than zero"
                 )
         self.fault_properties = supplied_fault_properties
+
+        if self.earlier_values is not None:
+            self.earlier_values.check_mesh(self.mesh_results)
+            self._log_earlier_values_use()
+            self.earlier_values.warn_new_formations(mesh_formations)
+
+    def _earlier(self, variable: str, purpose: str) -> bool:
+        """True if the earlier values provide `variable` ("pore_pressure" /
+        "temperature") for `purpose` ("initial" / "boundary")."""
+        v = self.earlier_values
+        if v is None or variable not in v.solver_values("golem"):
+            return False
+        return v.for_initial if purpose == "initial" else v.for_boundary
+
+    def _log_earlier_values_use(self) -> None:
+        for variable, label, settings in (("pore_pressure", "Pressure", ("p_top/p_bottom", "initial_pressure")),
+                                          ("temperature", "Temperature", ("t_top/t_bottom", "initial_temperature"))):
+            used = []
+            if self._earlier(variable, "boundary"):
+                used.append(f"boundary values on all six faces ({settings[0]} not used)")
+            if self._earlier(variable, "initial"):
+                used.append(f"initial values ({settings[1]} not used)")
+            if used:
+                logger.info("%s from the earlier simulation: %s.", label, "; ".join(used))
+            elif self.earlier_values.solver_values("golem") and variable not in self.earlier_values.solver_values("golem"):
+                logger.warning("The earlier simulation has no %s; the builder's settings are used.", label.lower())
+
+    def write_auxiliary_files(self, run_dir: str) -> List[str]:
+        """Files the generated input reads besides the mesh; written by the runner."""
+        if self.earlier_values is None:
+            return []
+        import os
+        write_values_exodus(self.mesh_results, self.earlier_values.solver_values("golem"),
+                            os.path.join(run_dir, GOLEM_VALUES_EXODUS))
+        return [GOLEM_VALUES_EXODUS]
 
     def _rock_name(self, lithology_id: int) -> str:
         for unit_id, name in self.rock_units:
@@ -708,7 +732,7 @@ class GolemHydrothermalProblemBuilder:
         )
         coupled_solver = (
             "fgmres 1.0e-12 50 newtonls basic "
-            "1.0e-04 0 100"
+            "1.0e-08 0 100"
         )
         pressure_options = "-ksp_type -pc_type -pc_hypre_type"
         pressure_solver = "preonly hypre boomeramg"
@@ -794,6 +818,67 @@ class GolemHydrothermalProblemBuilder:
   []""")
         else:
             temperature_ic = f"    initial_condition = {self.initial_temperature!r}"
+
+        # Initial and boundary values from an earlier simulation: MOOSE reads
+        # the nodal values from an Exodus copy of this mesh (exact at nodes).
+        earlier_user_object = ""
+        earlier_variables = [v for v in ("pore_pressure", "temperature")
+                             if self._earlier(v, "initial") or self._earlier(v, "boundary")]
+        if earlier_variables:
+            earlier_user_object = f"""  [./earlier_values]
+    type = SolutionUserObject
+    mesh = '{GOLEM_VALUES_EXODUS}'
+    system_variables = '{' '.join(earlier_variables)}'
+    timestep = LATEST
+    execute_on = 'INITIAL'
+  [../]
+"""
+            for variable in earlier_variables:
+                function_definitions.append(f"""  [earlier_{variable}]
+    type = SolutionFunction
+    solution = earlier_values
+    from_variable = {variable}
+  []""")
+        for variable in ("pore_pressure", "temperature"):
+            if self._earlier(variable, "initial"):
+                ic = f"""    [InitialCondition]
+      type = FunctionIC
+      function = earlier_{variable}
+    []"""
+                if variable == "pore_pressure":
+                    pressure_ic = ic
+                else:
+                    temperature_ic = ic
+        function_definitions = [
+            f for f in function_definitions
+            if not ((self._earlier("pore_pressure", "initial") and f.startswith("  [initial_pressure]"))
+                    or (self._earlier("temperature", "initial") and f.startswith("  [initial_temperature]")))]
+
+        bcs = []
+        faces = "'left right front back bottom top'"
+        for variable, name, bottom, top in (("pore_pressure", "pressure", self.p_bottom, self.p_top),
+                                            ("temperature", "temperature", self.t_bottom, self.t_top)):
+            if self._earlier(variable, "boundary"):
+                bcs.append(f"""  [{name}_earlier]
+    type = FunctionDirichletBC
+    variable = {variable}
+    boundary = {faces}
+    function = earlier_{variable}
+  []""")
+            else:
+                bcs.append(f"""  [{name}_bottom]
+    type = DirichletBC
+    variable = {variable}
+    boundary = bottom
+    value = {bottom!r}
+  []
+  [{name}_top]
+    type = DirichletBC
+    variable = {variable}
+    boundary = top
+    value = {top!r}
+  []""")
+        bcs_block = "\n".join(bcs)
 
         if function_definitions:
             functions_block = "\n[Functions]\n" + "\n".join(function_definitions) + "\n[]\n"
@@ -906,30 +991,7 @@ class GolemHydrothermalProblemBuilder:
 {functions_block}
 
 [BCs]
-  [pressure_bottom]
-    type = DirichletBC
-    variable = pore_pressure
-    boundary = bottom
-    value = {self.p_bottom!r}
-  []
-  [pressure_top]
-    type = DirichletBC
-    variable = pore_pressure
-    boundary = top
-    value = {self.p_top!r}
-  []
-  [temperature_bottom]
-    type = DirichletBC
-    variable = temperature
-    boundary = bottom
-    value = {self.t_bottom!r}
-  []
-  [temperature_top]
-    type = DirichletBC
-    variable = temperature
-    boundary = top
-    value = {self.t_top!r}
-  []
+{bcs_block}
 []
 
 [Materials]
@@ -941,7 +1003,7 @@ class GolemHydrothermalProblemBuilder:
     type = GolemScaling
     execute_on = 'INITIAL'
   [../]
-{supg_user_object}{chr(10).join(property_user_objects)}
+{supg_user_object}{earlier_user_object}{chr(10).join(property_user_objects)}
 []
 
 [Preconditioning]
@@ -978,6 +1040,8 @@ class GolemHydrothermalProblemBuilder:
   dtmin = {self.dt / DTMIN_FRACTION!r}
   num_steps = {self.num_steps!r}
   nl_abs_tol = {NL_ABS_TOL!r}
+  nl_rel_tol = {NL_REL_TOL!r}
+  nl_max_its = {NL_MAX_ITS!r}
 []
 
 [Outputs]
@@ -1140,11 +1204,11 @@ class GolemSimpleReservoirBuilder:
     # Low-level solver controls from the working simple-reservoir input.
     coupled_petsc_options_iname: str = (
         "-ksp_type -ksp_rtol -ksp_max_it -snes_type "
-        "-snes_linesearch_type -snes_atol -snes_rtol "
+        "-snes_linesearch_type -snes_atol "
         "-snes_stol -snes_max_it"
     )
     coupled_petsc_options_value: str = (
-        "fgmres 1e-12 100 newtonls basic 1e-10 1e-4 0 1000"
+        "fgmres 1.0e-12 50 newtonls basic 1.0e-08 0 100"
     )
     pressure_petsc_options_iname: str = (
         "-ksp_type -pc_type -pc_hypre_type"
@@ -2080,6 +2144,7 @@ reservoir_refinement = Refinement(
     [HT]
       splitting = 'H T'
       splitting_type = additive
+      petsc_options = '-snes_ksp_ew'
       petsc_options_iname = '{self.coupled_petsc_options_iname}'
       petsc_options_value = '{self.coupled_petsc_options_value}'
     []
@@ -2103,6 +2168,9 @@ reservoir_refinement = Refinement(
   end_time = {self.end_time!r}
   automatic_scaling = {str(self.automatic_scaling).lower()}
   compute_scaling_once = {str(self.compute_scaling_once).lower()}
+  nl_abs_tol = {NL_ABS_TOL!r}
+  nl_rel_tol = {NL_REL_TOL!r}
+  nl_max_its = {NL_MAX_ITS!r}
   [TimeStepper]
     type = TimeSequenceStepper
     time_sequence = '{time_sequence}'

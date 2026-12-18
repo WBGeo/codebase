@@ -172,6 +172,7 @@ class MeshType(StrEnum):
     UNSTRUCTURED = "unstructured"
     OCTREE_INFORMED = "octree_informed"
 
+
 MeshTypeType = typing.Annotated[
     MeshType,
     AnnotatedScriptType(
@@ -303,7 +304,8 @@ class MeshResults(BaseModel):
     # transient / derived
     _mesh: Optional[pyvista.MultiBlock] = PrivateAttr(default=None)
     _vtm_in = PrivateAttr(default=None)
-
+    hierarchy_extent: Optional[NpNDArrayFp64] = None
+    hierarchy_world_to_frame: Optional[NpNDArrayFp64] = None
     # =====================================================
     # 🔹 PyVista mesh interface
     # =====================================================
@@ -394,6 +396,18 @@ class SimulationResults:
         Name of each element block, by the block id used in the result's
         cell data (ObjectId for GOLEM, mat_id for SfePy).
 
+    mesh_world_to_frame : Optional[NpNDArrayFp64]
+        4x4 matrix from world coordinates to the coordinate frame of the mesh
+        the simulation ran on (rotation and shift of the mesh; copied from
+        ``MeshResults.hierarchy_world_to_frame``). None means the identity.
+        Needed to use these results as initial/boundary values of a model
+        with another (e.g. smaller, rotated) mesh.
+
+    earlier_results_source : Dict[str, str]
+        If the simulation took initial and/or boundary values from an
+        earlier simulation: where they came from (solver, time, use,
+        variables). Empty otherwise.
+
     The result is self-contained: it holds everything an export needs, so
     no solver output folder has to be kept on disk after a run. Only
     declared fields survive the Workbench, which stores a result as JSON of
@@ -416,6 +430,8 @@ class SimulationResults:
     solver_tables: Dict[str, Dict[str, NpNDArrayFp64]] = field(default_factory=dict)
     input_files: Dict[str, str] = field(default_factory=dict)
     block_names: Dict[int, str] = field(default_factory=dict)
+    mesh_world_to_frame: Optional[NpNDArrayFp64] = None
+    earlier_results_source: Dict[str, str] = field(default_factory=dict)
 
     @field_serializer("nodes_by_time", "cells_by_time", "celltypes_by_time", mode="wrap", when_used="json")
     def _serialize_geometry(self, value, handler):

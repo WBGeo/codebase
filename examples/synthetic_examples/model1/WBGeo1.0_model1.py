@@ -23,6 +23,12 @@ Sections (same order as the Workbench components)
      5.1 Octree structural model
      5.2 Meshing the octree model (octree-informed structured and explicit unstructured mesh)
      5.3 Simulation on the octree-informed mesh
+  6. Hierarchical meshing and simulation
+     6.1 Hierarchical mesh generation
+     6.2 Export and visualize the hierarchical meshes
+     6.3 GOLEM: simulation of the outer model
+     6.4 GOLEM: inner model with initial and boundary values from the outer one (custom input)
+     6.5 Alternative: generated GOLEM or SfePy problem for the inner model
 """
 
 # Uncomment the two lines below to enable detailed log output from all WBGeo components.
@@ -67,6 +73,10 @@ from core.simulation_components.simulation_packages.golem.golem_run import run_s
 from core.simulation_components.simulation_packages.simulation_export import export_simulation_results
 from core.simulation_components.simulation_visualization.simulation_visualization import (
     plot_variable_at_a_time, plot_cross_section_2D, plot_builder_materials, plot_variable_time_series)
+from core.simulation_components.earlier_results import earlier_values_for_mesh
+from core.hierarchical_simulation.export_data.exodus.exo_format import export_meshes_exodus
+from core.hierarchical_simulation.visualization.hierarchical_meshing_visualization import plot_hierarchical_meshes_3d
+from core.hierarchical_simulation.visualization.hierarchical_paraview_visualization import open_hierarchical_exodus_in_paraview
 
 cwd = os.getcwd()
 
@@ -568,3 +578,257 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(500, 500, 500), normal=
 # final_time_octree = max(data_by_time_octree.nodes_by_time.keys())
 # plot_variable_at_a_time(data_by_time_octree, "T", time=final_time_octree, cmap="coolwarm", show_edges=True)
 # plot_cross_section_2D(data_by_time_octree, "T", origin=(500, 500, 500), normal=(0, 1, 0), cmap="coolwarm")
+
+# ==============================================================================
+#%% 6. Hierarchical meshing and simulation
+# ==============================================================================
+# Build two nested unstructured meshes, export them, and visualize the hierarchy.
+# Then simulate the outer model and use its results as initial and boundary values
+# of the inner model: every problem builder takes the results of an earlier
+# simulation (in the Workbench: the input "earlier_results").
+
+#%% 6.1 Hierarchical mesh generation
+
+# 6.1a One structural model (example of unstructured hierarchical mesh)
+
+# engineering_objects_dir = (
+#    cwd + "/examples/synthetic_examples/model1/input_data/engineering_objects/"
+# )
+
+# Load all engineering objects in hierarchical mode.
+# hierarchical_wells = load_wells_from_csv(
+#    engineering_objects_dir + "model_1_wells_hierarchical.csv",
+#    key_hierarchical=True,
+# )
+
+# hierarchical_sources = load_sources_from_csv(
+#    engineering_objects_dir + "model_1_sources_hierarchical.csv",
+#    key_hierarchical=True,
+# )
+
+# hierarchical_mining_shafts = load_shafts_from_csv(
+#    engineering_objects_dir + "model_1_shafts_hierarchical.csv",
+#    key_hierarchical=True,
+# )
+
+# hierarchical_ellipses = load_ellipses_from_csv(
+#    engineering_objects_dir + "model_1_ellipses_hierarchical.csv",
+#    key_hierarchical=True,
+# )
+
+# hierarchical_extra_planes = load_planes_from_csv(
+#    engineering_objects_dir + "model_1_planes_hierarchical.csv",
+#    key_hierarchical=True,
+# )
+
+# hierarchical_triangulation_files = (
+#    engineering_objects_dir + "seismic_plane_new_offset_0_hierarchical.csv",
+#    engineering_objects_dir + "seismic_plane_new_offset_1_hierarchical.csv",
+# )
+# hierarchical_triangulations = load_triangulations_planes_from_csv(
+#    hierarchical_triangulation_files,
+#    key_hierarchical=True,
+# )
+
+# Refinement
+# hierarchical_refinement = Refinement()
+# hierarchical_refinement.wells = LinearWellRefinement(
+#    SizeMin=20.0, SizeMax=90.0, DistMin=30.0, DistMax=100.0
+# )
+# hierarchical_refinement.sources = LinearSourceRefinement(
+#    SizeMin=20.0, SizeMax=90.0, DistMin=30.0, DistMax=100.0
+# )
+# hierarchical_refinement.shafts = LinearShaftRefinement(
+#    SizeMin=20.0, SizeMax=90.0, DistMin=30.0, DistMax=100.0
+# )
+# hierarchical_refinement.ellipses = EllipseRefinement(
+#    SizeMin=20.0, SizeMax=80.0, DistMin=30.0, DistMax=80.0
+# )
+# hierarchical_refinement.extra_planes = ExtraPlaneRefinement(
+#    SizeMin=20.0, SizeMax=80.0, DistMin=20.0, DistMax=60.0
+# )
+# hierarchical_refinement.triangulations = TriangulationRefinement(
+#    SizeMin=20.0, SizeMax=90.0, DistMin=50.0, DistMax=100.0
+# )
+
+# Use the same hierarchical CSV data for both meshes. The hierarchy level
+# selects the relevant objects and clips them to the respective domain.
+engineering_objects = dict(
+    # wells=hierarchical_wells,
+    # sources=hierarchical_sources,
+    # shafts=hierarchical_mining_shafts,
+    # ellipses=hierarchical_ellipses,
+    # extra_planes=hierarchical_extra_planes,
+    # triangulations=hierarchical_triangulations,
+    # Alternatively, use ordinary shared objects (e.g. wells=wells).
+)
+mesh_options = dict(
+    curve_mesh_size=5,
+    # refinement=hierarchical_refinement,
+)
+
+mesh1 = create_unstructured_mesh_data(
+    geomodel_result=structural_model_result,
+    mesh_size=70,
+    hierarchy_level=1,
+    **engineering_objects,
+    **mesh_options,
+)
+mesh2 = create_unstructured_mesh_data(
+    geomodel_result=structural_model_result,
+    extent=[300, 900, 200, 900, 100, 800],
+    mesh_size=40,
+    hierarchy_level=2,
+    # rotation_angle=30,
+    **engineering_objects,
+    **mesh_options,
+)
+
+
+#%% 6.1b OPTIONAL: Two structural models
+
+
+inner_grid = RegularGrid(
+     extent=(300, 900, 200, 900, 100, 800),
+     resolution=(35, 40, 40),
+ )
+inner_frame = general.build_structural_frame(
+     input_data_elements=data_elements,
+     grid=inner_grid,
+ )
+structural_model_result2 = general.compute_structural_model(
+     inner_frame,
+     extract_meshes=True,
+     verbose=True,
+ )
+#
+print("Outer extent:", structural_model_result.structural_frame.grid.extent)
+print("Inner extent:", structural_model_result2.structural_frame.grid.extent)
+#
+mesh1_two_models = create_unstructured_mesh_data(
+    geomodel_result=structural_model_result,
+    mesh_size=70,
+    curve_mesh_size=5,
+    hierarchy_level=1,
+)
+mesh2_two_models = create_unstructured_mesh_data(
+    geomodel_result=structural_model_result2,
+    mesh_size=40,
+    curve_mesh_size=5,
+    hierarchy_level=2,
+)
+
+# For a simulation of the inner model of this alternative hierarchy, pass
+# mesh2_two_models and geomodel_result=structural_model_result2 to the inner builder.
+
+#%% 6.2 Export and visualize the hierarchical meshes
+
+# Export the hierarchical meshes to Exodus first. ParaView opens these files.
+mesh1_exodus = "mesh1r.exo"
+mesh2_exodus = "mesh2r.exo"
+
+export_meshes_exodus(mesh1, mesh2, None, mesh1_exodus, mesh2_exodus)
+export_meshes_exodus(mesh1_two_models, mesh2_two_models, None,
+                     "mesh1r_two_models.exo", "mesh2r_two_models.exo")
+
+# Open both hierarchical Exodus meshes in one ParaView GUI session.
+# ParaView is launched as a separate process, so the Python script continues
+# immediately to the WBGeo/PyVista hierarchical visualization below.
+# Optional: uncomment and adjust the executable path for your installation.
+# open_hierarchical_exodus_in_paraview(
+#     mesh1_exodus=mesh1_exodus,
+#     mesh2_exodus=mesh2_exodus,
+#     paraview_executable=(
+#         "/Applications/ParaView-5.12.0.app/"
+#         "Contents/MacOS/paraview"
+#     ),
+# )
+
+
+# Interactive WBGeo/PyVista hierarchical mesh visualization.
+plot_hierarchical_meshes_3d(
+    mesh1,
+    mesh2,
+    structural_model_result,
+    show_plotter=True,
+    link_views=True,
+    volume_opacity=1.0,
+    show_block_controls=True,
+)
+
+#%% 6.3 GOLEM: simulation of the outer model
+
+input_outer_path = (
+    cwd
+    + "/examples/synthetic_examples/model1/input_data/simulation_files/model1_mesh1_steady_TH.i"
+)
+with open(input_outer_path, "r") as f:
+    outer_input = f.read()
+
+outer_results = run_simulation_golem(
+    problem=GolemCustomBuilder(
+        input_file_contents=outer_input,
+        mesh_results=mesh1,
+        print_linear_residuals=True,
+    ),
+    image_name=golem_image,
+    workspace_dir=golem_workspace,
+    output_dir=cwd + "/examples/synthetic_examples/model1/golem_hierarchical_output/outer/",
+    nproc=4,
+    stream_output=True,  # Show live GOLEM output (opt-in)
+)
+
+#%% 6.4 GOLEM: inner model with initial and boundary values from the outer one (custom input)
+
+# Pressure and temperature of the outer simulation (here its last time step), evaluated
+# exactly at the nodes of the inner mesh with the outer mesh's finite elements.
+inner_values = earlier_values_for_mesh(outer_results, mesh2, use="initial_and_boundary")
+
+# The runner writes the values as files/BC_<face>.csv (nodes of each face) and
+# files/IC_pressure.csv / files/IC_temperature.csv (all nodes), with the columns
+# x, y, z, pore_pressure, temperature. The inner input reads them with
+# GolemFunctionInterpolateInSpace (boundary values) and GolemICFromFile (initial values).
+input_inner_path = (
+    cwd
+    + "/examples/synthetic_examples/model1/input_data/simulation_files/model1_mesh2_transient_TH.i"
+)
+with open(input_inner_path, "r") as f:
+    inner_input = f.read()
+
+inner_results = run_simulation_golem(
+    problem=GolemCustomBuilder(
+        input_file_contents=inner_input,
+        mesh_results=mesh2,
+        earlier_values=inner_values,
+        print_linear_residuals=True,
+    ),
+    image_name=golem_image,
+    workspace_dir=golem_workspace,
+    output_dir=cwd + "/examples/synthetic_examples/model1/golem_hierarchical_output/inner/",
+    nproc=4,
+    stream_output=True,
+)
+
+#%% 6.5 Alternative: generated GOLEM or SfePy problem for the inner model
+
+# The generated builders use the values directly: fixed values on all six faces
+# (instead of p_top/p_bottom/t_top/t_bottom) and the initial state. GOLEM reads them
+# exactly at the nodes; nothing has to be written in an input file.
+# inner_generated = run_simulation_golem(
+#     problem=GolemHydrothermalProblemBuilder(
+#         mesh_results=mesh2,
+#         rock_properties=rock_properties,
+#         earlier_values=inner_values,
+#     ),
+#     image_name=golem_image,
+#     workspace_dir=golem_workspace,
+#     nproc=4,
+# )
+
+# The same with SfePy (the earlier results may come from either solver):
+# inner_sfepy = run_simulation_sfepy(SfepyHydrothermalProblemBuilder(
+#     mesh_results=mesh2,
+#     rock_properties=rock_properties,
+#     linear_solver="iterative",
+#     earlier_values=earlier_values_for_mesh(outer_results, mesh2),
+# ))

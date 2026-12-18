@@ -306,7 +306,7 @@ def create_structured_mesh_data(geomodel_result: StructuralModelResults,
     # Return mesh
     # -----------------------------------
 
-    return MeshResults(
+    result = MeshResults(
         nodes=nodes[:, 1:4] if nodes.shape[1] == 4 else nodes,  # remove node_id column if present
         elements=cells,
         cell_data=cell_data,
@@ -315,4 +315,8 @@ def create_structured_mesh_data(geomodel_result: StructuralModelResults,
         block_names=mesh_block_names(cells, cell_data["block_id"], geomodel_result),
         structural_units=structural_units_from_model(geomodel_result),
     )
+    result.hierarchy_extent = np.asarray(extent, dtype=float).copy()
+    result.hierarchy_world_to_frame = np.eye(4)
+    return result
+
 

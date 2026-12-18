@@ -96,7 +96,7 @@ class TestValidateTriangulation(unittest.TestCase):
         self.assertTrue(np.array_equal(result, pts))
 
     # Hierarchical triangulation dictionaries are intentionally NOT passed
-    # directly to validate_triangulation. hierarchical_mesh selects key 1/2
+    # directly to validate_triangulation. create_unstructured_mesh_data selects key 1/2
     # first; this validator receives the selected point array.
 
 if __name__ == "__main__":

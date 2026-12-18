@@ -1,7 +1,6 @@
 """Run a generated GOLEM problem in Docker and return its output paths."""
 from __future__ import annotations
 
-import csv
 import logging
 import os
 import queue
@@ -35,6 +34,7 @@ from core.simulation_components.simulation_packages.golem.golem_model_builder im
     GolemHydrothermalProblemBuilder,
     GolemSimpleReservoirBuilder,
 )
+from core.simulation_components.earlier_results import GOLEM_VALUES_EXODUS
 
 from core.simulation_components.simulation_packages.golem.golem_input_parser import (
     locate_blocks, direct_children, block_body,
@@ -71,18 +71,18 @@ def validate_golem_input(content: str, mesh_results, mesh_type: MeshType) -> Non
         .*?
         ^\s*type\s*=\s*FileMeshGenerator\s*$
         .*?
-        ^\s*file\s*=\s*\$\{GOLEM_MESH(?:1|2)?_FILE\}\s*$
+        ^\s*file\s*=\s*\$\{GOLEM_MESH_FILE\}\s*$
         """,
         re.DOTALL | re.MULTILINE | re.VERBOSE,
     )
     if not mesh_pattern.search(content):
         raise ValueError(
             "Mesh block must contain type = FileMeshGenerator and "
-            "file = ${GOLEM_MESH_FILE}, ${GOLEM_MESH1_FILE}, or ${GOLEM_MESH2_FILE}"
+            "file = ${GOLEM_MESH_FILE}"
         )
 
     # Shared block locator handles nested modern/legacy syntax, comments and
-    # quoted values consistently with hierarchy-sampler insertion.
+    # quoted values consistently.
     extract_parent_block = block_body
     get_direct_child_blocks = direct_children
 
@@ -312,105 +312,6 @@ def _stream_process(command, heartbeat_seconds: float = 10.0, *, stream_output: 
 
 
 
-def _prepare_hierarchy_transfer_files(target_aux_dir: Path, generated: str, *, stream_output: bool = False) -> str:
-    """Prepare hierarchy CSVs for PropertyReadFile and resolve row-count tokens.
-
-    Big-model hierarchy output remains human-readable (headered) in small_frame/.
-    For a downstream mesh2 run, only the staged Docker copy is converted to the
-    headerless numeric format required by PropertyReadFile.  Stable filenames
-    hierarchy_<group>.csv are created and __N_<GROUP>__ /
-    __NPROP_<GROUP>__ placeholders in the input are replaced automatically.
-    """
-    groups = ("inside", "top", "bottom", "right", "left", "back", "front")
-
-    for group in groups:
-        stable = target_aux_dir / f"hierarchy_{group}.csv"
-
-        # Prefer the stable file written by the current hierarchy postprocessor.
-        # Also accept older *_0001.csv-style outputs for backward compatibility.
-        candidates = []
-        if stable.is_file():
-            candidates.append((10**18, stable))
-        step_re = re.compile(
-            rf"^(?:.*)?hierarchy_{re.escape(group)}_(?P<step>\d+)\.csv$"
-        )
-        for path in target_aux_dir.glob("*.csv"):
-            match = step_re.match(path.name)
-            if match:
-                candidates.append((int(match.group("step")), path))
-
-        token = f"__N_{group.upper()}__"
-        nprop_token = f"__NPROP_{group.upper()}__"
-        needs_file = token in generated or nprop_token in generated or stable.is_file()
-        if not candidates:
-            if needs_file:
-                raise ValueError(
-                    f"Hierarchy transfer file for group {group!r} was not found in "
-                    f"{target_aux_dir}. Expected hierarchy_{group}.csv or a "
-                    f"hierarchy_{group}_<step>.csv file."
-                )
-            continue
-
-        _, source = max(candidates, key=lambda item: item[0])
-        with source.open("r", encoding="utf-8", newline="") as stream:
-            reader = csv.reader(stream)
-            all_rows = list(reader)
-        if not all_rows:
-            raise ValueError(f"Hierarchy transfer file is empty: {source}")
-
-        # Big-model transfer output is headered: x,y,z,<sampled variables...>.
-        # Detect that header rather than blindly discarding the first row so an
-        # already-headerless file remains valid too.
-        first = [value.strip() for value in all_rows[0]]
-        has_header = len(first) >= 3 and [v.lower() for v in first[:3]] == ["x", "y", "z"]
-        data_rows = all_rows[1:] if has_header else all_rows
-        if not data_rows:
-            raise ValueError(f"Hierarchy transfer file has no data rows: {source}")
-
-        nprop = len(data_rows[0])
-        if nprop < 4:
-            raise ValueError(
-                f"Hierarchy transfer file {source.name!r} must contain at least "
-                "x,y,z and one sampled variable."
-            )
-        for row_number, row in enumerate(data_rows, start=2 if has_header else 1):
-            if len(row) != nprop:
-                raise ValueError(
-                    f"Hierarchy transfer file {source.name!r} has {len(row)} columns "
-                    f"on row {row_number}; expected {nprop}."
-                )
-            try:
-                [float(value) for value in row]
-            except ValueError as exc:
-                raise ValueError(
-                    f"Hierarchy transfer file {source.name!r} contains non-numeric "
-                    f"data on row {row_number}."
-                ) from exc
-
-        # PropertyReadFile expects numeric rows without a header.  Rewrite only
-        # the staged copy, never the original big-model output directory.
-        with stable.open("w", encoding="utf-8", newline="") as stream:
-            writer = csv.writer(stream)
-            writer.writerows(data_rows)
-
-        # Remove old timestep-named hierarchy copies from the staged directory so
-        # there is exactly one canonical file per group.
-        for _, candidate in candidates:
-            if candidate != stable:
-                candidate.unlink(missing_ok=True)
-
-        generated = generated.replace(token, str(len(data_rows)))
-        generated = generated.replace(nprop_token, str(nprop))
-        logger.info("Prepared hierarchy transfer %s: nvoronoi=%d, nprop=%d",
-                    stable.name, len(data_rows), nprop)
-
-    unresolved = sorted(set(re.findall(r"__(?:N|NPROP)_[A-Z0-9_]+__", generated)))
-    if unresolved:
-        raise ValueError(
-            "Unresolved hierarchy transfer placeholder(s): " + ", ".join(unresolved)
-        )
-    return generated
-
 def _read_solver_tables(output: Path) -> Dict[str, Dict[str, np.ndarray]]:
     """GOLEM's CSV output files as numeric tables, keyed by path relative to `output`."""
     tables = {}
@@ -518,6 +419,7 @@ def run_simulation_golem(
     try:
         input_path = run_dir / "wbgeo.i"
         problem.build_input_file(str(input_path))
+        earlier_values = getattr(problem, "earlier_values", None)
 
         # Stage only explicitly supplied auxiliary GOLEM input files.
         # The directory is copied as `files/` so relative references such as
@@ -535,33 +437,21 @@ def run_simulation_golem(
         else:
             target_aux_dir = None
 
+        # Values of an earlier simulation (after the auxiliary files, which
+        # they replace on a name clash).
+        auxiliary_files = []
+        if hasattr(problem, "write_auxiliary_files"):
+            auxiliary_files = problem.write_auxiliary_files(str(run_dir))
+            if auxiliary_files:
+                logger.info("Wrote the earlier simulation's values: %s", ", ".join(auxiliary_files))
+
         container_run = "/tmp/wbgeo_golem_run"
         generated = input_path.read_text(encoding="utf-8")
-
-        # mesh2 consumes hierarchy CSVs produced by mesh1. Convert only the
-        # staged copies to PropertyReadFile format and resolve row-count tokens.
-        if isinstance(problem, GolemCustomBuilder) and problem.mesh2 is not None and target_aux_dir is not None:
-            generated = _prepare_hierarchy_transfer_files(target_aux_dir, generated, stream_output=stream_output)
-            input_path.write_text(generated, encoding="utf-8", newline="\n")
 
         external_mesh_mode = False
         if isinstance(problem, GolemCustomBuilder):
             referenced_meshes = problem.referenced_meshes()
             external_mesh = problem.referenced_mesh_file()
-
-            # Hierarchical sampling belongs only to mesh1. mesh2 and mesh_file
-            # execute the caller-supplied custom input unchanged.
-            if "${GOLEM_MESH1_FILE}" in referenced_meshes:
-                generated = problem._inject_hierarchy_samplers(generated)
-
-                if problem.input_file_path:
-                    original_input = Path(problem.input_file_path).expanduser().resolve()
-                    augmented_input = original_input.with_name(
-                        original_input.stem + "_hierarchy_sampling" + original_input.suffix
-                    )
-                    augmented_input.write_text(generated, encoding="utf-8", newline="\n")
-                    logger.info("Saved hierarchy-augmented GOLEM input: %s", augmented_input)
-                input_path.write_text(generated, encoding="utf-8", newline="\n")
         else:
             referenced_meshes = {"${GOLEM_MESH_FILE}": problem.mesh_results}
             external_mesh = None
@@ -579,14 +469,6 @@ def run_simulation_golem(
             "${GOLEM_MESH_FILE}": (
                 "wbgeo_mesh.exo",
                 f"{execution_run_dir}/wbgeo_mesh.exo",
-            ),
-            "${GOLEM_MESH1_FILE}": (
-                "wbgeo_mesh1.exo",
-                f"{execution_run_dir}/wbgeo_mesh1.exo",
-            ),
-            "${GOLEM_MESH2_FILE}": (
-                "wbgeo_mesh2.exo",
-                f"{execution_run_dir}/wbgeo_mesh2.exo",
             ),
         }
         mesh_paths = {}
@@ -632,12 +514,7 @@ def run_simulation_golem(
 
         input_path.write_text(generated, encoding="utf-8", newline="\n")
 
-        # Legacy variable retained for the rest of the runner and run_info.
-        # For hierarchical-only custom inputs it points to mesh1 when present,
-        # otherwise mesh2.
-        mesh_path = (mesh_paths.get("${GOLEM_MESH_FILE}")
-                     or mesh_paths.get("${GOLEM_MESH1_FILE}")
-                     or mesh_paths.get("${GOLEM_MESH2_FILE}"))
+        mesh_path = mesh_paths.get("${GOLEM_MESH_FILE}")
 
         logger.debug("GOLEM host staging directory: %s", run_dir)
         logger.debug("Input to copy: %s", input_path)
@@ -726,9 +603,8 @@ def run_simulation_golem(
             # GOLEM working directory. Do not re-copy the staged input/mesh or the
             # output directory itself; those inputs are saved below with stable
             # WBGeo names.
-            excluded_root_names = {
-                "wbgeo.i", "wbgeo_mesh.exo", "wbgeo_mesh1.exo", "wbgeo_mesh2.exo", "output"
-            }
+            # The values file is an input; it must not be mistaken for the result.
+            excluded_root_names = {"wbgeo.i", "wbgeo_mesh.exo", GOLEM_VALUES_EXODUS, "output"}
             excluded_root_names.update(path.name for path in mesh_paths.values())
             for item in container_snapshot.iterdir():
                 if item.name in excluded_root_names:
@@ -771,7 +647,7 @@ def run_simulation_golem(
             # outputs to output_dir so result loading works in every mode.
             if (run_dir / "output").is_dir() and (run_dir / "output").resolve() != output:
                 shutil.copytree(run_dir / "output", output, dirs_exist_ok=True)
-            excluded = {"wbgeo.i", "wbgeo_mesh.exo", "wbgeo_mesh1.exo", "wbgeo_mesh2.exo", "output"}
+            excluded = {"wbgeo.i", "wbgeo_mesh.exo", GOLEM_VALUES_EXODUS, "output"}
             excluded.update(path.name for path in mesh_paths.values())
             for item in run_dir.iterdir():
                 if item.name in excluded or item.resolve() == output:
@@ -801,130 +677,6 @@ def run_simulation_golem(
                 shutil.rmtree(checkpoint_dir, ignore_errors=True)
 
 
-        # Hierarchy samplers execute at TIMESTEP_END so their vectors are
-        # populated before CSV output.  MOOSE writes one CSV per timestep
-        # (for example hierarchy_inside_0000.csv, ..._0001.csv).  Keep only
-        # the highest timestep for each hierarchy sampling group so the final
-        # WBGeo output directory contains the last solved state only.
-        hierarchy_csv_re = re.compile(
-            r"^(?P<prefix>.*hierarchy_(?P<group>.+))_(?P<step>\d+)\.csv$"
-        )
-        hierarchy_csv_groups = {}
-        for csv_path in output.rglob("*.csv"):
-            match = hierarchy_csv_re.match(csv_path.name)
-            if match:
-                key = (csv_path.parent, match.group("prefix"))
-                hierarchy_csv_groups.setdefault(key, []).append( (int(match.group("step")), csv_path) )
-
-        for entries in hierarchy_csv_groups.values():
-            last_step = max(step for step, _ in entries)
-            for step, csv_path in entries:
-                if step != last_step:
-                    csv_path.unlink(missing_ok=True)
-
-        # Organize final hierarchy sampler CSVs exactly like the hierarchy BC
-        # coordinate outputs: big_frame contains the coordinates sampled
-        # directly by GOLEM on mesh1, while small_frame contains the same rows
-        # and solution values with only x/y/z transformed into mesh2's final
-        # coordinate frame.  The affine matrix is generated by
-        # hierarchical_mesh(), so no transformation is estimated from CSVs.
-        if isinstance(problem, GolemCustomBuilder) and problem.hierarchy_sample_nodes:
-            transform_meta = problem.hierarchy_sample_nodes.get(
-                "transformation_parameters", {}
-            )
-            matrix_data = transform_meta.get("big_to_small_matrix")
-            if matrix_data is not None:
-                big_to_small = np.asarray(matrix_data, dtype=float)
-                if big_to_small.shape != (4, 4):
-                    raise ValueError(
-                        "hierarchy transformation big_to_small_matrix must be 4x4"
-                    )
-
-                final_hierarchy_csvs = [
-                    path for path in output.rglob("*.csv")
-                    if "hierarchy_" in path.name
-                    and path.parent.name not in {"big_frame", "small_frame"}
-                ]
-                if final_hierarchy_csvs:
-                    big_dir = output / "big_frame"
-                    small_dir = output / "small_frame"
-                    big_dir.mkdir(parents=True, exist_ok=True)
-                    small_dir.mkdir(parents=True, exist_ok=True)
-
-                for source_csv in final_hierarchy_csvs:
-                    name_match = hierarchy_csv_re.match(source_csv.name)
-                    if name_match is None:
-                        continue
-                    group = name_match.group("group")
-                    stable_name = f"hierarchy_{group}.csv"
-                    big_csv = big_dir / stable_name
-                    small_csv = small_dir / stable_name
-
-                    # Convert the raw PointValueSampler CSV to a transfer-file
-                    # format that is independent of whether the outer problem is
-                    # TH, THM, or samples any other variables.  Coordinates are
-                    # always written first; all sampled solution variables are
-                    # retained in their original order.  PointValueSampler
-                    # bookkeeping columns (time/id) are intentionally omitted.
-                    with source_csv.open("r", encoding="utf-8", newline="") as src:
-                        reader = csv.DictReader(src)
-                        raw_fieldnames = reader.fieldnames or []
-                        coordinate_names = None
-                        for candidate in (("x", "y", "z"), ("X", "Y", "Z")):
-                            if all(name in raw_fieldnames for name in candidate):
-                                coordinate_names = candidate
-                                break
-                        if coordinate_names is None:
-                            raise ValueError(
-                                f"Hierarchy sampler CSV {source_csv.name!r} has no "
-                                "x/y/z coordinate columns."
-                            )
-                        rows = list(reader)
-
-                    x_name, y_name, z_name = coordinate_names
-                    metadata_names = {"time", "id", x_name, y_name, z_name}
-                    variable_names = [
-                        name for name in raw_fieldnames
-                        if name not in metadata_names
-                    ]
-                    transfer_fieldnames = ["x", "y", "z", *variable_names]
-
-                    # Write the big-frame transfer CSV in the same clean format.
-                    with big_csv.open("w", encoding="utf-8", newline="") as dst:
-                        writer = csv.DictWriter(dst, fieldnames=transfer_fieldnames)
-                        writer.writeheader()
-                        for row in rows:
-                            writer.writerow({
-                                "x": row[x_name],
-                                "y": row[y_name],
-                                "z": row[z_name],
-                                **{name: row[name] for name in variable_names},
-                            })
-
-                    # Write the corresponding small-frame CSV.  Only coordinates
-                    # are transformed; every sampled TH/THM variable is copied
-                    # unchanged.
-                    with small_csv.open("w", encoding="utf-8", newline="") as dst:
-                        writer = csv.DictWriter(dst, fieldnames=transfer_fieldnames)
-                        writer.writeheader()
-                        for row in rows:
-                            point = np.array([
-                                float(row[x_name]),
-                                float(row[y_name]),
-                                float(row[z_name]),
-                                1.0,
-                            ])
-                            transformed = big_to_small @ point
-                            writer.writerow({
-                                "x": f"{transformed[0]:.17g}",
-                                "y": f"{transformed[1]:.17g}",
-                                "z": f"{transformed[2]:.17g}",
-                                **{name: row[name] for name in variable_names},
-                            })
-
-                    source_csv.unlink(missing_ok=True)
-
-
         # Exodus is still required to load the numerical result into WBGeo,
         # but the search below does not restrict which files are preserved.
         candidates = list(output.rglob("*.e")) + list(output.rglob("*.exo"))
@@ -950,9 +702,7 @@ def run_simulation_golem(
                 destination = output / source_path.name
                 shutil.copy2(source_path, destination)
                 saved_mesh_paths[placeholder] = destination
-            saved_mesh = (saved_mesh_paths.get("${GOLEM_MESH_FILE}")
-                          or saved_mesh_paths.get("${GOLEM_MESH1_FILE}")
-                          or saved_mesh_paths.get("${GOLEM_MESH2_FILE}"))
+            saved_mesh = saved_mesh_paths.get("${GOLEM_MESH_FILE}")
         else:
             saved_input = input_path
             saved_mesh_paths = dict(mesh_paths)
@@ -961,8 +711,6 @@ def run_simulation_golem(
         run_info = {
             "input_file": str(saved_input),
             "mesh_file": str(saved_mesh),
-            "mesh1_file": str(saved_mesh_paths["${GOLEM_MESH1_FILE}"]) if "${GOLEM_MESH1_FILE}" in saved_mesh_paths else None,
-            "mesh2_file": str(saved_mesh_paths["${GOLEM_MESH2_FILE}"]) if "${GOLEM_MESH2_FILE}" in saved_mesh_paths else None,
             "output_file": str(result_file),
             "output_dir": str(output),
             "stdout_file": str(transcript_path),
@@ -980,6 +728,12 @@ def run_simulation_golem(
         simulation_results.block_names = {
             **_builder_block_names(problem), **simulation_results.block_names,
         }
+        # The mesh frame lets a later simulation take values from this one.
+        mesh = getattr(problem, "mesh_results", None)
+        frame = getattr(mesh, "hierarchy_world_to_frame", None) if mesh is not None else None
+        simulation_results.mesh_world_to_frame = None if frame is None else np.asarray(frame, dtype=float)
+        if earlier_values is not None:
+            simulation_results.earlier_results_source = earlier_values.source()
         if not simulation_results.nodes_by_time:
             raise RuntimeError(
                 f"The GOLEM Exodus file at {result_file} contained no readable time steps."

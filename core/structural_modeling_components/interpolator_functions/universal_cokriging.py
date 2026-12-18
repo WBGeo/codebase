@@ -25,6 +25,8 @@ import numpy.typing as npt
 import pandas as pd
 import gempy as gp
 
+from core.utility.dll_directory_guard import register_each_dll_directory_once
+
 from core.structural_modeling_components.interpolator_functions.fitted_field import Extent6
 from core.structural_modeling_components.structural_modeling_utility.surface_mesh_gradients import normalize_vectors
 
@@ -32,6 +34,10 @@ from core.structural_modeling_components.interpolator_functions.fault_drift impo
     FaultDriftTerms,
     solve_with_fault_drift,
 )
+
+# Windows: every GemPy computation re-registers numpy's DLL directory; without this guard
+# long runs (ensembles, test sessions) fail with WinError 206 after ~430 computations.
+register_each_dll_directory_once()
 
 # -----------------------------------------------------------------------------
 # Type aliases (readability only)

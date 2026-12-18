@@ -142,6 +142,12 @@ and y. `tolerance=0.5` sets the minimum allowed vertical separation
 between neighbouring points before adjustment, and `extent` defines the
 spatial limits of the mesh.
 
+For hierarchical meshing, call `create_structured_mesh_data()` separately
+for the outer and inner domains, using independent `extent`,
+`refinement_data` and `mesh_division` values. No `hierarchy_level`
+argument is required. See the hierarchical manual for running simulations
+on the two meshes.
+
 ### 2. Explicit unstructured mesh
 
 > **Workbench component:** `Create Unstructured Explicit Mesh`
@@ -312,6 +318,42 @@ starting with `#`, and empty lines, are ignored.
 triangulations = load_triangulations_planes_from_csv(cwd + "/examples/synthetic_examples/model2/input_data/engineering_objects/model_2_triangulations.csv")
 ```
 
+##### Hierarchical engineering objects
+
+All six CSV loaders above accept the optional argument
+`key_hierarchical` (default `False`). To store objects for both meshes
+in the same CSV file, append a final integer `key` column to the normal
+format: `1` for the outer mesh and `2` for the inner mesh.
+
+| Object | Hierarchical CSV columns |
+| --- | --- |
+| Wells | `id, x, y, z, key` |
+| Sources | `id, x, y, z, key` |
+| Shafts | `id, cx, cy, cz, ax, ay, az, radius, key` |
+| Planes | `id, x, y, z, key` |
+| Ellipses | Normal required and optional ellipse columns, followed by `key` |
+| Triangulations | `x, y, z, key` |
+
+For example, a single well file can contain:
+
+    # id, x, y, z, key
+    1, 400, 400, 400, 1
+    1, 400, 400, 500, 1
+    1, 400, 400, 400, 2
+    1, 400, 400, 500, 2
+
+``` python
+wells = load_wells_from_csv(well_file, key_hierarchical=True)
+```
+
+The loader groups objects by hierarchy key. Pass the same loaded data
+into both mesh-generation calls and select the appropriate group using
+`hierarchy_level=1` or `hierarchy_level=2`. If the same objects should be
+used in both meshes, ordinary CSV files without the additional column
+can be loaded with the default `key_hierarchical=False` and passed to
+both calls. With a hierarchy level specified, objects are selected and
+clipped or filtered to the respective domain before mesh generation.
+
 #### Mesh generation parameters
 
 
@@ -426,6 +468,12 @@ triangulations = load_triangulations_planes_from_csv(cwd + "/examples/synthetic_
     surfaces, ellipses, extra planes, faults, and user-defined general
     points or line segments. See [Mesh refinement](#mesh-refinement)
     below.
+
+-   **`hierarchy_level`** *(optional)*: Selects the engineering-object
+    group for hierarchical mesh generation. Use `1` for the outer mesh
+    or `2` for the inner mesh. The selected objects are clipped or
+    filtered to the resolved mesh extent before normal mesh validation.
+    The default `None` retains ordinary non-hierarchical mesh generation.
 
 -   **`rotation_angle`** *(optional)*: Rotates the mesh coordinates in
     the x-y plane while preserving the original z coordinates. Before
@@ -544,6 +592,30 @@ applies the local refinement definitions. In this example,
 the centre of the mesh bounding box and then applies a 30° rotation
 about the resulting local z-axis. The original z coordinates remain
 unchanged.
+
+##### Hierarchical mesh example
+
+Generate each mesh independently using the same or separate structural
+models. Mesh sizes, refinement, and coordinate transformations can be
+specified independently. The inner extent must be contained in the
+outer extent, which must have a larger volume.
+
+``` python
+mesh1 = create_unstructured_mesh_data(
+    geomodel_result=structural_model_result,
+    extent=(0, 1000, 0, 1000, 0, 950),
+    wells=wells,
+    mesh_size=70,
+    hierarchy_level=1,
+)
+mesh2 = create_unstructured_mesh_data(
+    geomodel_result=structural_model_result,
+    extent=(300, 900, 200, 900, 100, 800),
+    wells=wells,
+    mesh_size=40,
+    hierarchy_level=2,
+)
+```
 
 ##### Rotation and translation examples in the codebase
 
@@ -844,6 +916,10 @@ mesh_implicit_structured = create_implicit_structured_mesh(
 )
 ```
 
+For hierarchical meshing, call `create_implicit_structured_mesh()` twice
+with the respective model and extent. No `hierarchy_level` argument is
+required.
+
 ### 4. Octree-informed structured mesh
 
 > **Workbench component:** `Create Octree-Informed Structured Mesh`
@@ -1043,6 +1119,17 @@ Each meshing method returns a `MeshResults` object:
     structural model (names, colours, structural groups, damage zones and
     their faults) and its faults, so the simulation builders need only the
     mesh.
+-   **`hierarchy_extent`** *(optional)* --- the original meshing domain,
+    before any coordinate transformation.
+-   **`hierarchy_world_to_frame`** *(optional)* --- a 4 × 4 homogeneous
+    transformation matrix from original model coordinates to final mesh
+    coordinates. For explicit structured and implicit structured meshes,
+    this is the identity matrix. The explicit unstructured mesher records
+    its rotation and translation, if applied. These two metadata fields
+    are populated by the three updated mesh generators and are used when
+    simulation results are transferred between meshes; they must be declared in
+    `MeshResults` for compatibility with Pydantic. Octree-informed
+    hierarchical support is not established by these changes.
 -   **`mesh`** --- a PyVista `MultiBlock` view of the same data, built
     on first access. Block 0 is the basement (lithology 0); subsequent
     blocks follow oldest to youngest.

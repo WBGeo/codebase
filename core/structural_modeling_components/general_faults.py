@@ -22,6 +22,8 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 import gempy as gp
+
+from core.utility.dll_directory_guard import register_each_dll_directory_once
 import copy
 
 from core.object_components import InputData_FaultElements, FaultModelResults
@@ -38,6 +40,10 @@ from core.structural_modeling_components.structural_objects.structural_objects i
 
 from core.structural_modeling_components.structural_modeling_utility.surface_mesh_extraction import marching_cubes
 from core.structural_modeling_components.structural_modeling_utility.surface_mesh_gradients import normalize_vectors
+
+# Windows: every GemPy computation re-registers numpy's DLL directory; without this guard
+# long runs (ensembles, test sessions) fail with WinError 206 after ~430 computations.
+register_each_dll_directory_once()
 
 # -----------------------------------------------------------------------------
 # Constants
