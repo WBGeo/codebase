@@ -1,4 +1,5 @@
 import os
+from typing import Optional
 import numpy as np
 
 from core.object_components import MeshResults
@@ -7,7 +8,7 @@ from core.meshing_components.mesh_format.abaqus.Abaqus_format import (
 )
 
 
-def export_meshes_abaqus(mesh1: MeshResults, mesh2: MeshResults, boundary_nodes: dict,
+def export_meshes_abaqus(mesh1: MeshResults, mesh2: MeshResults, boundary_nodes: Optional[dict] = None,
     mesh1_filename: str = "mesh1.inp", mesh2_filename: str = "mesh2.inp", boundary_folder: str = "boundary_nodes"
 ):
     """
@@ -35,7 +36,8 @@ def export_meshes_abaqus(mesh1: MeshResults, mesh2: MeshResults, boundary_nodes:
         boundary_folder: Folder where boundary CSV files are stored.
     """
 
-    os.makedirs(boundary_folder, exist_ok=True)
+    if boundary_nodes is not None:
+        os.makedirs(boundary_folder, exist_ok=True)
 
 
     # --------------------------------------------------
@@ -73,6 +75,10 @@ def export_meshes_abaqus(mesh1: MeshResults, mesh2: MeshResults, boundary_nodes:
     # --------------------------------------------------
     # Save boundary nodes by face
     # --------------------------------------------------
+
+    # Without boundary nodes, only the two meshes are exported.
+    if boundary_nodes is None:
+        return
 
     fmt = ['%d', '%.6f', '%.6f', '%.6f']
     header = "NodeID,X,Y,Z"

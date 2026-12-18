@@ -102,6 +102,17 @@ class TestHierarchicalExporters(unittest.TestCase):
                 self.assertTrue((folder / "top_boundary_nodes.csv").exists())
                 self.assertTrue((folder / "bottom_boundary_nodes.csv").exists())
 
+    def test_all_exporters_write_only_the_meshes_without_boundary_nodes(self):
+        for module_name, function_name, backend_name, suffix, _ in EXPORTERS:
+            with self.subTest(module=module_name), tempfile.TemporaryDirectory() as td:
+                module = importlib.import_module(f"core.hierarchical_simulation.export_data.{module_name}")
+                m1, m2 = Path(td) / f"mesh1{suffix}", Path(td) / f"mesh2{suffix}"
+                folder = Path(td) / "boundary"
+                with patch.object(module, backend_name, return_value=io.BytesIO(b"x")):
+                    getattr(module, function_name)(fake_mesh(), fake_mesh(), None, str(m1), str(m2), str(folder))
+                self.assertTrue(m1.exists() and m2.exists())
+                self.assertFalse(folder.exists())
+
     def test_exodus_forwards_mesh_type(self):
         module = importlib.import_module(
             "core.hierarchical_simulation.export_data.exodus.exo_format"

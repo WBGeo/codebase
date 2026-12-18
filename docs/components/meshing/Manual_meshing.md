@@ -145,8 +145,8 @@ spatial limits of the mesh.
 For hierarchical meshing, call `create_structured_mesh_data()` separately
 for the outer and inner domains, using independent `extent`,
 `refinement_data` and `mesh_division` values. No `hierarchy_level`
-argument is required. The returned meshes can be passed to
-`hierarchical_mesh(mesh1, mesh2)` to obtain `nodes_bcs`.
+argument is required. See the hierarchical manual for running simulations
+on the two meshes.
 
 ### 2. Explicit unstructured mesh
 
@@ -609,7 +609,6 @@ mesh2 = create_unstructured_mesh_data(
     mesh_size=40,
     hierarchy_level=2,
 )
-nodes_bcs = hierarchical_mesh(mesh1, mesh2)
 ```
 
 ##### Rotation and translation examples in the codebase
@@ -912,8 +911,7 @@ mesh_implicit_structured = create_implicit_structured_mesh(
 ```
 
 For hierarchical meshing, call `create_implicit_structured_mesh()` twice
-with the respective model and extent, then call
-`hierarchical_mesh(mesh1, mesh2)`. No `hierarchy_level` argument is
+with the respective model and extent. No `hierarchy_level` argument is
 required.
 
 ### 4. Octree-informed structured mesh
@@ -1113,8 +1111,8 @@ Each meshing method returns a `MeshResults` object:
     coordinates. For explicit structured and implicit structured meshes,
     this is the identity matrix. The explicit unstructured mesher records
     its rotation and translation, if applied. These two metadata fields
-    are populated by the three updated mesh generators and are used by
-    `hierarchical_mesh(mesh1, mesh2)`; they must be declared in
+    are populated by the three updated mesh generators and are used when
+    simulation results are transferred between meshes; they must be declared in
     `MeshResults` for compatibility with Pydantic. Octree-informed
     hierarchical support is not established by these changes.
 -   **`mesh`** --- a PyVista `MultiBlock` view of the same data, built

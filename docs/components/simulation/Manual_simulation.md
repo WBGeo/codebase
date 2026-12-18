@@ -161,6 +161,15 @@ The component accepts the following parameters:
     hydrothermal builder.
 -   **`print_linear_residuals`** *(optional)*: Include the linear solver
     residuals in the solver output. Default `False`.
+-   **`earlier_results`** *(optional)*: Results of an earlier simulation
+    whose model contains this mesh, e.g. a coarser regional model (in a
+    script: `earlier_values=earlier_values_for_mesh(results, mesh)`).
+    Its pressure and temperature, evaluated at this mesh's nodes, become fixed values on all six faces (instead of the top/bottom values) and/or the initial state. See the
+    [hierarchical manual](../hierarchical/Manual_hierarchical.md).
+-   **`earlier_results_use`** *(optional)*: `initial_and_boundary`
+    (default), `initial_only` or `boundary_only`.
+-   **`earlier_results_time`** *(optional)*: Time step of the earlier
+    results to use; empty for the last one.
 -   **`linear_solver`** *(optional)*: `"iterative"` (default) scales to
     large meshes; `"direct"` is exact but does not scale well --- use it
     for small or debug meshes.
@@ -247,6 +256,15 @@ The component accepts the following parameters:
     own region id --- the same damage-zone cell selection
     `Build SfePy Hydrothermal Problem` uses, referenceable from the custom
     file as `cells of group N`.
+-   **`earlier_results`** *(optional)*: Results of an earlier simulation
+    whose model contains this mesh, e.g. a coarser regional model (in a
+    script: `earlier_values=earlier_values_for_mesh(results, mesh)`).
+    The file reads the values from the `.npz` file named in the environment variable `WBGEO_EARLIER_VALUES_FILE`. See the
+    [hierarchical manual](../hierarchical/Manual_hierarchical.md).
+-   **`earlier_results_use`** *(optional)*: `initial_and_boundary`
+    (default), `initial_only` or `boundary_only`.
+-   **`earlier_results_time`** *(optional)*: Time step of the earlier
+    results to use; empty for the last one.
 
 In the codebase, the mesh and structural model are provided through two
 additional parameters:
@@ -313,6 +331,15 @@ Important inputs and controls in Workbench include:
 -   **`output_interval`**: Result-output frequency.
 -   **`print_linear_residuals`**: Include GOLEM's linear residuals in
     the solver output. Default `False`.
+-   **`earlier_results`** *(optional)*: Results of an earlier simulation
+    whose model contains this mesh, e.g. a coarser regional model (in a
+    script: `earlier_values=earlier_values_for_mesh(results, mesh)`).
+    Its pressure and temperature, evaluated at this mesh's nodes, become fixed values on all six faces (instead of the top/bottom values) and/or the initial state. See the
+    [hierarchical manual](../hierarchical/Manual_hierarchical.md).
+-   **`earlier_results_use`** *(optional)*: `initial_and_boundary`
+    (default), `initial_only` or `boundary_only`.
+-   **`earlier_results_time`** *(optional)*: Time step of the earlier
+    results to use; empty for the last one.
 
 In the codebase, the mesh and structural model are provided through two
 additional parameters:
@@ -670,13 +697,23 @@ The component accepts the following parameters in the Workbench:
     complete GOLEM/MOOSE `.i` file.
 -   **`print_linear_residuals`** *(optional)*: Include GOLEM's linear
     residuals in the solver output. Default `True`.
+-   **`earlier_results`** *(optional)*: Results of an earlier simulation
+    whose model contains this mesh, e.g. a coarser regional model (in a
+    script: `earlier_values=earlier_values_for_mesh(results, mesh)`).
+    The runner writes the values as `files/BC_<face>.csv` and `files/IC_<pressure|temperature>.csv` for the input file. See the
+    [hierarchical manual](../hierarchical/Manual_hierarchical.md).
+-   **`earlier_results_use`** *(optional)*: `initial_and_boundary`
+    (default), `initial_only` or `boundary_only`.
+-   **`earlier_results_time`** *(optional)*: Time step of the earlier
+    results to use; empty for the last one.
 
 In the codebase, the builder takes the file content instead of a path,
 plus the mesh and the following additional parameters:
 
 -   **`input_file_contents`**: Complete text of the custom GOLEM/MOOSE
     `.i` file.
--   **`input_file_path`** *(optional)*: Path of the original `.i` file.
+-   **`input_file_path`** *(optional)*: Path of the original `.i` file
+    (not used; accepted for older scripts).
 -   **`mesh_results`** or **`mesh_file`**: The WBGeo mesh, or the path
     of an existing Exodus mesh file (see the table below).
 -   **`auxiliary_files_dir`** *(optional)*: Directory containing auxiliary

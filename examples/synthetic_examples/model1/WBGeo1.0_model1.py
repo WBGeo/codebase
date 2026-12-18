@@ -26,9 +26,9 @@ Sections (same order as the Workbench components)
   6. Hierarchical meshing and simulation
      6.1 Hierarchical mesh generation
      6.2 Export and visualize the hierarchical meshes
-     6.3 GOLEM: steady simulation of the outer mesh
-     6.4 Transfer outer-mesh results to the inner mesh
-     6.5 GOLEM: transient simulation of the inner mesh
+     6.3 GOLEM: simulation of the outer model
+     6.4 GOLEM: inner model with initial and boundary values from the outer one (custom input)
+     6.5 Alternative: generated GOLEM or SfePy problem for the inner model
 """
 
 # Uncomment the two lines below to enable detailed log output from all WBGeo components.
@@ -73,8 +73,7 @@ from core.simulation_components.simulation_packages.golem.golem_run import run_s
 from core.simulation_components.simulation_packages.simulation_export import export_simulation_results
 from core.simulation_components.simulation_visualization.simulation_visualization import (
     plot_variable_at_a_time, plot_cross_section_2D, plot_builder_materials, plot_variable_time_series)
-from core.hierarchical_simulation.generate_mesh.hierarchical_mesh import (
-    hierarchical_mesh, transfer_golem_exodus_to_mesh2)
+from core.simulation_components.earlier_results import earlier_values_for_mesh
 from core.hierarchical_simulation.export_data.exodus.exo_format import export_meshes_exodus
 from core.hierarchical_simulation.visualization.hierarchical_meshing_visualization import plot_hierarchical_meshes_3d
 from core.hierarchical_simulation.visualization.hierarchical_paraview_visualization import open_hierarchical_exodus_in_paraview
@@ -590,6 +589,9 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(500, 500, 500), normal=
 #%% 6. Hierarchical meshing and simulation
 # ==============================================================================
 # Build two nested unstructured meshes, export them, and visualize the hierarchy.
+# Then simulate the outer model and use its results as initial and boundary values
+# of the inner model: every problem builder takes the results of an earlier
+# simulation (in the Workbench: the input "earlier_results").
 
 #%% 6.1 Hierarchical mesh generation
 
@@ -687,7 +689,6 @@ mesh2 = create_unstructured_mesh_data(
     **engineering_objects,
     **mesh_options,
 )
-nodes_bcs = hierarchical_mesh(mesh1, mesh2)
 
 
 #%% 6.1b OPTIONAL: Two structural models
@@ -722,40 +723,19 @@ mesh2_two_models = create_unstructured_mesh_data(
     curve_mesh_size=5,
     hierarchy_level=2,
 )
-nodes_bcs_two_models = hierarchical_mesh(mesh1_two_models, mesh2_two_models)
 
-# To export this alternative hierarchy, pass mesh1_two_models,
-# mesh2_two_models and nodes_bcs_two_models to export_meshes_exodus().
-# For a subsequent transient solve using this hierarchy, pass
-# geomodel_result=structural_model_result2 to the inner-mesh builder.
+# For a simulation of the inner model of this alternative hierarchy, pass
+# mesh2_two_models and geomodel_result=structural_model_result2 to the inner builder.
 
 #%% 6.2 Export and visualize the hierarchical meshes
 
 # Export the hierarchical meshes to Exodus first. ParaView opens these files.
 mesh1_exodus = "mesh1r.exo"
 mesh2_exodus = "mesh2r.exo"
-boundary_nodes_file = "boundary_nodesr"
 
-export_meshes_exodus(
-    mesh1,
-    mesh2,
-    nodes_bcs,
-    mesh1_exodus,
-    mesh2_exodus,
-    boundary_nodes_file,
-)
-mesh1_two_models_exodus = "mesh1r_two_models.exo"
-mesh2_two_models_exodus = "mesh2r_two_models.exo"
-boundary_nodes_two_models_file = "boundary_nodesr_two_models"
-
-export_meshes_exodus(
-    mesh1_two_models,
-    mesh2_two_models,
-    nodes_bcs_two_models,
-    mesh1_two_models_exodus,
-    mesh2_two_models_exodus,
-    boundary_nodes_two_models_file,
-)
+export_meshes_exodus(mesh1, mesh2, None, mesh1_exodus, mesh2_exodus)
+export_meshes_exodus(mesh1_two_models, mesh2_two_models, None,
+                     "mesh1r_two_models.exo", "mesh2r_two_models.exo")
 
 # Open both hierarchical Exodus meshes in one ParaView GUI session.
 # ParaView is launched as a separate process, so the Python script continues
@@ -782,112 +762,83 @@ plot_hierarchical_meshes_3d(
     show_block_controls=True,
 )
 
-#%% 6.3 GOLEM: steady simulation of the outer mesh
+#%% 6.3 GOLEM: simulation of the outer model
 
-input_steady_path = (
+input_outer_path = (
     cwd
     + "/examples/synthetic_examples/model1/input_data/simulation_files/model1_mesh1_steady_TH.i"
 )
+with open(input_outer_path, "r") as f:
+    outer_input = f.read()
 
-with open(input_steady_path, "r") as f:
-    reservoir_input = f.read()
-
-# Solving the problem with Golem
-model1_steady_thm_results = run_simulation_golem(
+outer_results = run_simulation_golem(
     problem=GolemCustomBuilder(
-       input_file_contents=reservoir_input,
-
-        # Original .i file location.
-        # Used to save steady_hierarchy_sampling.i beside steady.i.
-        input_file_path=input_steady_path,
-
-        mesh1=mesh1,
+        input_file_contents=outer_input,
+        mesh_results=mesh1,
         geomodel_result=structural_model_result,
         print_linear_residuals=True,
-
-        # Hierarchical GOLEM sampling
-        hierarchy_sample_nodes=nodes_bcs,
-        sample_variables=[
-            "pore_pressure",
-            "temperature",
-        ],
-
     ),
     image_name=golem_image,
     workspace_dir=golem_workspace,
-    output_dir=(
-        cwd
-        + "/examples/synthetic_examples/model1/"
-          "golem_hierarchical_output/steady_output/"
-    ),
+    output_dir=cwd + "/examples/synthetic_examples/model1/golem_hierarchical_output/outer/",
     nproc=4,
     stream_output=True,  # Show live GOLEM output (opt-in)
 )
 
-#%% 6.4 Transfer outer-mesh results to the inner mesh
+#%% 6.4 GOLEM: inner model with initial and boundary values from the outer one (custom input)
 
-transfer_golem_exodus_to_mesh2(
-    mesh2=mesh2,
-    nodes_bcs=nodes_bcs,
-    mesh1_exodus=(
-        cwd
-        + "/examples/synthetic_examples/model1/"
-        "golem_hierarchical_output/steady_output/wbgeo_out.e"
-    ),
-    output_dir=(
-        cwd
-        + "/examples/synthetic_examples/model1/"
-        "golem_hierarchical_output/steady_output/small_frame_trans/"
-    ),
-    variables=("pore_pressure", "temperature"),
-)
+# Pressure and temperature of the outer simulation (here its last time step), evaluated
+# exactly at the nodes of the inner mesh with the outer mesh's finite elements.
+inner_values = earlier_values_for_mesh(outer_results, mesh2, use="initial_and_boundary")
 
-#%% 6.5 GOLEM: transient simulation of the inner mesh
-
-input_transient_path = (
+# The runner writes the values as files/BC_<face>.csv (nodes of each face) and
+# files/IC_pressure.csv / files/IC_temperature.csv (all nodes), with the columns
+# x, y, z, pore_pressure, temperature. The inner input reads them with
+# GolemFunctionInterpolateInSpace (boundary values) and GolemICFromFile (initial values).
+input_inner_path = (
     cwd
     + "/examples/synthetic_examples/model1/input_data/simulation_files/model1_mesh2_transient_TH.i"
 )
+with open(input_inner_path, "r") as f:
+    inner_input = f.read()
 
-# Hierarchy CSVs generated automatically by the BIG model.
-
-hierarchy_csv_dir = (
-    cwd
-    + "/examples/synthetic_examples/model1/"
-          "golem_hierarchical_output/steady_output/"
-      "small_frame_trans"
-)
-
-# Read the small transient THM GOLEM input
-with open(input_transient_path, "r") as f:
-    small_transient_input = f.read()
-
-
-
-model1_transient_thm_results = run_simulation_golem(
+inner_results = run_simulation_golem(
     problem=GolemCustomBuilder(
-        input_file_contents=small_transient_input,
-
-        # Original small-model .i file
-        input_file_path=input_transient_path,
-
-        # SMALL hierarchical mesh
-        mesh2=mesh2,
-
-        auxiliary_files_dir=hierarchy_csv_dir,
-
+        input_file_contents=inner_input,
+        mesh_results=mesh2,
         geomodel_result=structural_model_result,
-
+        earlier_values=inner_values,
         print_linear_residuals=True,
     ),
     image_name=golem_image,
     workspace_dir=golem_workspace,
-    output_dir=(
-        cwd
-        + "/examples/synthetic_examples/model1/"
-          "golem_hierarchical_output/transient_output/"
-    ),
-
+    output_dir=cwd + "/examples/synthetic_examples/model1/golem_hierarchical_output/inner/",
     nproc=4,
-    stream_output=True,  # Show live GOLEM output (opt-in)
+    stream_output=True,
 )
+
+#%% 6.5 Alternative: generated GOLEM or SfePy problem for the inner model
+
+# The generated builders use the values directly: fixed values on all six faces
+# (instead of p_top/p_bottom/t_top/t_bottom) and the initial state. GOLEM reads them
+# exactly at the nodes; nothing has to be written in an input file.
+# inner_generated = run_simulation_golem(
+#     problem=GolemHydrothermalProblemBuilder(
+#         mesh_results=mesh2,
+#         geomodel_result=structural_model_result,
+#         rock_properties=rock_properties,
+#         earlier_values=inner_values,
+#     ),
+#     image_name=golem_image,
+#     workspace_dir=golem_workspace,
+#     nproc=4,
+# )
+
+# The same with SfePy (the earlier results may come from either solver):
+# inner_sfepy = run_simulation_sfepy(SfepyHydrothermalProblemBuilder(
+#     mesh_results=mesh2,
+#     geomodel_result=structural_model_result,
+#     rock_properties=rock_properties,
+#     linear_solver="iterative",
+#     earlier_values=earlier_values_for_mesh(outer_results, mesh2),
+# ))

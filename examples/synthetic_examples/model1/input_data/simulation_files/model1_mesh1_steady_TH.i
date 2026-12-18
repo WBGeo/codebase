@@ -3,7 +3,7 @@
 [Mesh]
   [original_mesh]
     type = FileMeshGenerator
-    file = ${GOLEM_MESH1_FILE}
+    file = ${GOLEM_MESH_FILE}
   []
   [rename_boundary]
     type = RenameBoundaryGenerator

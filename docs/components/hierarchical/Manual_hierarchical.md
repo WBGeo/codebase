@@ -1,6 +1,6 @@
 # Hierarchical Meshing and Simulation
 
-Hierarchical meshing and simulation couples a **large (outer) model** with a **small (inner) model**. First, WBGeo generates two nested meshes with different spatial extents and identifies sampling nodes in the larger mesh, defined as nodes located either near the boundaries of the smaller mesh or within its interior. Next, a GOLEM custom simulation is run on the large mesh; its results are sampled and interpolated to the small mesh to provide boundary conditions and initial state. Finally, another GOLEM custom simulation is run on the small mesh. The small-model simulation may be continued in a later run using an appropriate restart configuration.
+Hierarchical meshing and simulation couples a **large (outer) model** with a **small (inner) model**. First, WBGeo generates two nested meshes with different spatial extents. Next, a simulation is run on the large mesh. Its results are connected to the problem builder of the small model, which evaluates them at the nodes of the small mesh and uses them as boundary values and/or initial state. Finally, the simulation is run on the small mesh. This works with GOLEM and SfePy, with generated and custom problems, in scripts and in the Workbench. The small-model simulation may be continued in a later run using an appropriate restart configuration.
 ## Concepts
 
 The hierarchical workflow is based on two spatial levels:
@@ -11,14 +11,14 @@ The hierarchical workflow is based on two spatial levels:
 The two meshes are generated independently. They can use the same geological
 input or separate outer and inner structural models for all three mesh types (implicit structured mesh, explicit structured mesh,  and explicit unstructured mesh). 
 
-For explicit unstructured hierarchical meshing, different rotations and translations can be applied independently to mesh1 and mesh2. The boundary and initial-state nodes selected from mesh1 are stored in both coordinate frames: the large-mesh coordinate frame (big_frame) and the small-mesh coordinate frame (small_frame). Each stored node is represented by its mesh1 node index and corresponding X, Y, and Z coordinates.
+For explicit unstructured hierarchical meshing, different rotations and translations can be applied independently to mesh1 and mesh2. Each mesh records its coordinate frame (`hierarchy_world_to_frame`), and every simulation result records the frame of the mesh it ran on, so values can be transferred between differently rotated meshes.
 
 ------------------------------------------------------------------------
 ## Hierarchical Mesh Generation
 
 ### 1. Create the two meshes independently
 
-Generate each mesh with its normal mesh generator, then calculate the sampling-node mapping:
+Generate each mesh with its normal mesh generator:
 
 ```python
 mesh1 = create_unstructured_mesh_data(
@@ -32,15 +32,11 @@ mesh2 = create_unstructured_mesh_data(
     mesh_size=40,
     hierarchy_level=2,
 )
-nodes_bcs = hierarchical_mesh(mesh1, mesh2)
 ```
 
-`hierarchical_mesh()` accepts two existing `MeshResults` objects and returns
-only the sampling-node dictionary. It does not generate or modify either mesh.
-The inner domain must be completely contained in the outer domain, and the
-outer domain must have a strictly larger volume. The updated mesh generators
+The inner domain must be completely contained in the outer domain (the problem
+builders check this when the outer results are connected). The mesh generators
 record `hierarchy_extent` and `hierarchy_world_to_frame` for coordinate matching.
-Regenerate older meshes if these metadata are unavailable.
 
 The `MeshResults` Pydantic model must declare these two optional fields
 (in the class itself, not in the `MeshType` enum):
@@ -65,7 +61,6 @@ mesh2 = create_implicit_structured_mesh(
     geomodel_result=structural_model_result,
     extent=[300, 900, 200, 900, 100, 800],
 )
-nodes_bcs = hierarchical_mesh(mesh1, mesh2)
 ```
 
 Resolution follows the structural-model grid. The `hierarchy_level` parameter
@@ -87,7 +82,6 @@ mesh2 = create_structured_mesh_data(
     refinement_data=inner_refinement,
     mesh_division=inner_mesh_devision,
 )
-nodes_bcs = hierarchical_mesh(mesh1, mesh2)
 ```
 
 ### Explicit unstructured hierarchical mesh
@@ -122,7 +116,6 @@ mesh2 = create_unstructured_mesh_data(
     rotation_angle=45,
     hierarchy_level=2,
 )
-nodes_bcs = hierarchical_mesh(mesh1, mesh2)
 ```
 
 When the outer extent is inferred from CSV surfaces, `extent_z` replaces the
@@ -294,7 +287,6 @@ mesh2 = create_unstructured_mesh_data(
     curve_mesh_size=5,
     refinement=refinement,
 )
-nodes_bcs = hierarchical_mesh(mesh1, mesh2)
 ```
 
 Both calls receive the same loaded hierarchical CSV data. Each selects its
@@ -322,7 +314,6 @@ mesh2 = create_unstructured_mesh_data(
     curve_mesh_size=5,
     hierarchy_level=2,
 )
-nodes_bcs = hierarchical_mesh(mesh1, mesh2)
 ```
 
 Explicit structured example:
@@ -338,7 +329,6 @@ mesh2 = create_structured_mesh_data(
     refinement_data=inner_refinement,
     mesh_division=inner_mesh_devision,
 )
-nodes_bcs = hierarchical_mesh(mesh1, mesh2)
 ```
 
 Implicit structured example:
@@ -350,41 +340,9 @@ mesh1 = create_implicit_structured_mesh(
 mesh2 = create_implicit_structured_mesh(
     geomodel_result=inner_structural_model_result,
 )
-nodes_bcs = hierarchical_mesh(mesh1, mesh2)
 ```
 
 ------------------------------------------------------------------------
-
-### Boundary and initial-state output structure
-
-`hierarchical_mesh()` returns one dictionary:
-
-``` python
-nodes_bcs = hierarchical_mesh(mesh1, mesh2)
-```
-
-The returned dictionary contains two categories of sampling nodes selected from `mesh1`:
-
-- **Boundary nodes:** Nodes nearest the six boundary faces of `mesh2`.
-- **Initial-state nodes:** All nodes located inside the extent of `mesh2`.
-
-Both categories are stored in the large-mesh coordinate frame (`big_frame`)
-and the small-mesh coordinate frame (`small_frame`). Each array contains
-four columns: `NodeID, X, Y, Z`. The node IDs refer to the same `mesh1`
-nodes in both coordinate frames.
-
-
-The sampling nodes and coordinate-transformation parameters are returned
-in `nodes_bcs`. CSV and JSON files are written by the mesh exporters,
-as described in **Export**.
-
-During hierarchical simulation, sampled field values can be saved as seven
-CSV files per coordinate frame: `hierarchy_left.csv`, `hierarchy_right.csv`,
-`hierarchy_front.csv`, `hierarchy_back.csv`, `hierarchy_bottom.csv`,
-`hierarchy_top.csv`, and `hierarchy_inside.csv`. The latter contains
-interior field values used to establish the initial state of the small model.
-These simulation CSV files contain coordinates and field values, rather than
-only mesh node IDs and coordinates.
 
 ------------------------------------------------------------------------
 ## Export
@@ -400,63 +358,23 @@ Hierarchical meshes can be exported in the following formats:
 -   VTM
 -   VTU
 
-Each exporter saves both hierarchy meshes, the boundary and initial-state
-sampling nodes, and the coordinate-transformation parameters when the complete
-`nodes_bcs` dictionary is supplied. Each coordinate-frame subdirectory
-(`big_frame/` and `small_frame/`) contains six boundary-node CSV files
-and one initial-state sampling-node file (`inside_nodes.csv`). All node
-CSV files contain four columns: `NodeID, X, Y, Z`. The transformation
-parameters are saved separately in `transformation_parameters.json`.
+Each exporter saves both hierarchy meshes. The third argument
+(`boundary_nodes`) is optional: with `None`, only the two meshes are written.
+A dictionary of node arrays (`NodeID, X, Y, Z` per face) is additionally
+written as CSV files.
 
 Example with Exodus:
 
 ``` python
-mesh1_exodus = "mesh1r.exo"
-mesh2_exodus = "mesh2r.exo"
-boundary_nodes_file = "boundary_nodesr"
-
 export_meshes_exodus(
     mesh1,
     mesh2,
-    nodes_bcs,
-    mesh1_exodus,
-    mesh2_exodus,
-    boundary_nodes_file,
+    None,
+    "mesh1r.exo",
+    "mesh2r.exo",
     mesh_type="unstr",  # Exodus exporter default; select the appropriate type
 )
 ```
-
-With the current `nodes_bcs` structure, the exported files are organised
-as follows:
-
-``` text
-mesh1r.exo
-mesh2r.exo
-boundary_nodesr/
-    big_frame/
-        left_boundary_nodes.csv
-        right_boundary_nodes.csv
-        front_boundary_nodes.csv
-        back_boundary_nodes.csv
-        bottom_boundary_nodes.csv
-        top_boundary_nodes.csv
-        inside_nodes.csv
-    small_frame/
-        left_boundary_nodes.csv
-        right_boundary_nodes.csv
-        front_boundary_nodes.csv
-        back_boundary_nodes.csv
-        bottom_boundary_nodes.csv
-        top_boundary_nodes.csv
-        inside_nodes.csv
-    transformation_parameters.json
-```
-The CSV files contain the IDs and coordinates (`NodeID, X, Y, Z`) of the
-boundary and initial-state sampling nodes selected from `mesh1`, expressed
-in both the large-mesh (`big_frame`) and small-mesh (`small_frame`)
-coordinate systems. The `transformation_parameters.json` file contains
-the coordinate-transformation matrices relating the original coordinate
-system and the final coordinate systems of both meshes.
 
 ------------------------------------------------------------------------
 ## Visualisation and Inspection
@@ -514,21 +432,143 @@ executable path can be supplied explicitly. The launcher checks that both
 Exodus files exist and starts the **desktop ParaView application**. 
 
 ------------------------------------------------------------------------
-## Hierarchical Simulation with GOLEM
+## Hierarchical Simulation
 
-Hierarchical simulation allows boundary conditions and initial-state values for the small model (mesh2) to be obtained from the simulation results of the large model (mesh1). The relevant field values are transferred and interpolated onto the small mesh. Both simulations are performed using GolemCustomBuilder and run_simulation_golem().
+The small model (mesh2) takes its boundary values and/or initial state from
+the results of the large model (mesh1). Every problem builder has the same
+optional input for this:
 
-### Prerequisites and inputs
+| Builder | Input | How the values are used |
+|---|---|---|
+| Build GOLEM Hydrothermal Problem / `GolemHydrothermalProblemBuilder` | `earlier_results` (Workbench) / `earlier_values` (script) | fixed values on all six faces (instead of `p_top`...`t_bottom`) and/or initial state; GOLEM reads the nodal values from an Exodus file |
+| Build SfePy Hydrothermal Problem / `SfepyHydrothermalProblemBuilder` | same | fixed values on all six faces and/or initial temperature (the pressure stage is steady state) |
+| Build GOLEM Custom Problem / `GolemCustomBuilder` | same | the runner writes `files/BC_<face>.csv` and `files/IC_<pressure\|temperature>.csv`; the input file decides how to use them |
+| Build SfePy Custom Problem / `SfepyCustomBuilder` | same | the runner writes a `.npz` file and passes its path in `WBGEO_EARLIER_VALUES_FILE` |
 
-To start the hierarchical simulation, first generate the two hierarchical
-meshes (`mesh1` and `mesh2`) and the corresponding boundary and initial-state
-sampling nodes (`nodes_bcs`).
+Two more inputs select what is used: `earlier_results_use`
+(`initial_and_boundary`, `initial_only` or `boundary_only`) and
+`earlier_results_time` (time step of the earlier results; empty: the last one).
 
-Prepare a GOLEM input file for each model, defining the physics, material
-properties, boundary conditions, initial conditions and solver settings
-according to the simulation requirements.
+The earlier results may come from either solver (GOLEM pore pressure and
+temperature correspond to SfePy `p` and `T`). The large and small model do
+not have to use the same solver.
 
-The simulation requires Docker and access to the GOLEM image.
+### How the values are computed
+
+When the earlier results are connected, the builder evaluates them at every
+node of the small mesh, with the finite elements of the large mesh (first-order
+tetrahedra and hexahedra, as both solvers use). This is the same evaluation the
+solver itself would do; for GOLEM results it agrees with GOLEM's own point
+sampling to about 1e-8 relative. Both meshes' coordinate frames (rotation,
+shift) are taken into account. Only the values at the small mesh's nodes are
+stored in the problem, so nothing else of the large model has to be kept.
+
+Nodes of the small mesh on a face it shares with the large mesh may lie
+outside it by round-off; such nodes are projected onto the large mesh (within
+1e-4 of its diagonal). A small mesh that reaches clearly outside the large one
+is refused (pre-check in the Workbench, error in scripts).
+
+### Generated problems
+
+```python
+outer_results = run_simulation_golem(
+    problem=GolemHydrothermalProblemBuilder(mesh_results=mesh1, geomodel_result=outer_structural_model_result),
+    image_name=golem_image, workspace_dir=golem_workspace, nproc=4,
+)
+inner_values = earlier_values_for_mesh(outer_results, mesh2, use="initial_and_boundary")
+inner_results = run_simulation_golem(
+    problem=GolemHydrothermalProblemBuilder(
+        mesh_results=mesh2,
+        geomodel_result=inner_structural_model_result,
+        earlier_values=inner_values,
+    ),
+    image_name=golem_image, workspace_dir=golem_workspace, nproc=4,
+)
+```
+
+With SfePy, pass the same `earlier_values` to `SfepyHydrothermalProblemBuilder`.
+In the Workbench, connect the output of **Run GOLEM Simulation** (or **Run SfePy
+Simulation**) of the large model to the input `earlier_results` of the small
+model's builder.
+
+### Custom GOLEM input
+
+For a custom input, the runner writes the values beside the input file:
+
+```text
+files/
+    BC_left.csv  BC_right.csv  BC_front.csv  BC_back.csv  BC_bottom.csv  BC_top.csv
+    IC_pressure.csv
+    IC_temperature.csv
+```
+
+Each `BC_<face>.csv` holds the nodes of one face of mesh2, each `IC_` file all
+nodes; coordinates are in mesh2's coordinate frame. The first line is a header:
+
+```csv
+# x,y,z,pore_pressure,temperature
+```
+
+(`IC_pressure.csv`: `# x,y,z,pore_pressure`; `IC_temperature.csv`:
+`# x,y,z,temperature`.) The input file reads them, for example with
+`GolemFunctionInterpolateInSpace` (columns `'0 1 2 3'` for pressure,
+`'0 1 2 4'` for temperature) in a `FunctionDirichletBC`, and with
+`GolemICFromFile`; see `model1_mesh2_transient_TH.i` in
+`examples/synthetic_examples/model1/input_data/simulation_files/`.
+
+```python
+inner_results = run_simulation_golem(
+    problem=GolemCustomBuilder(
+        input_file_contents=inner_input,
+        mesh_results=mesh2,
+        geomodel_result=inner_structural_model_result,
+        earlier_values=earlier_values_for_mesh(outer_results, mesh2),
+    ),
+    image_name=golem_image, workspace_dir=golem_workspace, nproc=4,
+)
+```
+
+The builder checks the input file against the connected results:
+
+- results connected, but the input reads none of these files: error;
+- the input reads files the results do not provide (e.g. `BC_` files with
+  `initial_only`): error;
+- a `DirichletBC` with a fixed `value` while boundary values are connected:
+  warning (check that both do not act on the same faces).
+
+Files of the same name in `auxiliary_files_dir` are replaced by the
+transferred values (with a warning).
+
+### Custom SfePy input
+
+The `.npz` file named in the environment variable `WBGEO_EARLIER_VALUES_FILE`
+contains `coors` (node coordinates), `p` and/or `T` (values per node),
+`face_left` ... `face_top` (node ids per face) and `use`. A custom file that
+reads the variable while no results are connected, or connected results that
+the file does not read, is an error.
+
+### Limits
+
+- The values are fixed values (Dirichlet) at the nodes and an initial state.
+  Fluxes are not transferred, and the transfer is not conservative.
+- The coupling is one way: the small model does not change the large one.
+- The small model inherits the accuracy of the large one at its boundary. Where
+  the large mesh does not resolve a feature (e.g. a thin thermal boundary layer
+  or a fault zone), the small model's boundary values carry that error.
+- Earlier results must come from first-order volume elements (tetrahedra,
+  hexahedra); quadratic elements are refused.
+
+### Open questions
+
+To be decided (see the discussion of #39):
+
+- What should happen when the transferred values contradict the custom input,
+  e.g. the input fixes its own value on a face that also gets transferred
+  values (currently a warning), or the input expects other variables?
+- Should the generated builders allow transferring only some faces (e.g. only
+  the lateral faces) or only one variable?
+- How should a time-dependent boundary (values of several earlier time steps)
+  be handled?
 
 ### PETSc and MOOSE nonlinear convergence settings
 
@@ -567,181 +607,7 @@ MOOSE's own convergence check takes precedence; it is not itself proof of a
 failed solve.
 
 
-### 1. Run the large-model simulation
-
-Run the simulation on `mesh1` using a GOLEM custom builder. Pass
-`nodes_bcs` through `hierarchy_sample_nodes` and specify the field variables
-to be sampled using `sample_variables`. The output consists of the complete
-large-model simulation results and sampled field values at the boundary
-and initial-state sampling nodes.
-
-```python
-outer_input_path = "large_model.i"
-with open(outer_input_path, "r", encoding="utf-8") as f:
-    outer_input = f.read()
-
-outer_results = run_simulation_golem(
-    problem=GolemCustomBuilder(
-        input_file_contents=outer_input,
-        input_file_path=outer_input_path,
-        mesh1=mesh1,
-        geomodel_result=outer_structural_model_result,
-        hierarchy_sample_nodes=nodes_bcs,
-        sample_variables=["pore_pressure", "temperature"],
-    ),
-    image_name=golem_image,
-    workspace_dir=golem_workspace,
-    output_dir="large_model_output/",
-    nproc=4,
-    stream_output=True,
-)
-```
-
-### CSV datasets for big and small coordinate frames
-
-The sampled simulation results are represented in both coordinate frames,
-with one CSV file for each of the six boundary faces and one for the
-initial-state sampling nodes. The corresponding file organisation is:
-
-```text
-big_frame/
-    hierarchy_left.csv
-    hierarchy_right.csv
-    hierarchy_front.csv
-    hierarchy_back.csv
-    hierarchy_bottom.csv
-    hierarchy_top.csv
-    hierarchy_inside.csv
-small_frame/
-    hierarchy_left.csv
-    hierarchy_right.csv
-    hierarchy_front.csv
-    hierarchy_back.csv
-    hierarchy_bottom.csv
-    hierarchy_top.csv
-    hierarchy_inside.csv
-```
-
-For example, when sampling pore pressure and temperature, the CSV header is:
-
-```csv
-x,y,z,pore_pressure,temperature
-```
-
-The field columns depend on the selected simulation variables. The six face
-files contain boundary sampling results, while `hierarchy_inside.csv`
-contains initial-state sampling results. Before interpolation, the sampled
-locations belong to `mesh1`, even when expressed in `small_frame`.
-
-These field-value CSVs differ from the mesh-node CSV files described in
-**Export**, which contain node IDs and coordinates rather than simulation
-results. 
-
-### 2. Interpolate results to the small mesh
-
-The boundary and initial-state sampling nodes of `mesh1` generally do not
-coincide with the nodes of `mesh2`. The next step is interpolating the selected fields onto the
-boundary and interior nodes of `mesh2` to obtain the boundary conditions
-and initial state for the small model.
-
-Use `transfer_golem_exodus_to_mesh2()` with the large-model Exodus output,
-the small mesh and the hierarchy-node mapping:
-
-```python
-hierarchy_csv_dir = "large_model_output/small_frame_trans/"
-
-transfer_golem_exodus_to_mesh2(
-    mesh2=mesh2,
-    nodes_bcs=nodes_bcs,
-    mesh1_exodus="large_model_output/wbgeo_out.e",
-    output_dir=hierarchy_csv_dir,
-    variables=("pore_pressure", "temperature"),
-)
-```
-
-Ensure that the large-model simulation has completed and that its Exodus
-output exists. The interpolated results are saved as separate CSV files
-for boundary conditions (BC) and initial conditions (IC) in the final
-coordinate system of `mesh2`.
-
-For pore pressure and temperature, the output file organisation is:
-
-```text
-small_frame_trans/
-    BC_left.csv
-    BC_right.csv
-    BC_front.csv
-    BC_back.csv
-    BC_bottom.csv
-    BC_top.csv
-    IC_pressure.csv
-    IC_temperature.csv
-```
-
-**Boundary-condition files**
-
-One CSV file is generated for each of the six boundary faces of `mesh2`.
-Each file contains the coordinates of the corresponding boundary nodes
-and the interpolated values of all selected field variables.
-
-For pore pressure and temperature, the CSV format is:
-
-```csv
-# x,y,z,pore_pressure,temperature
-```
-
-**Initial-condition files**
-
-One CSV file is generated for each selected field variable. Each file
-contains the coordinates of all nodes of `mesh2`, including boundary
-nodes, and the corresponding interpolated values.
-
-The format of `IC_pressure.csv` is:
-
-```csv
-# x,y,z,pore_pressure
-```
-
-The format of `IC_temperature.csv` is:
-
-```csv
-# x,y,z,temperature
-```
-
-The number of initial-condition files depends on the number of selected
-field variables, while the number of boundary-condition files is always
-six. These CSV files are used as auxiliary input files for the subsequent
-small-model simulation.
-
-### 3. Run the small-model simulation
-
-Run a second GOLEM custom builder using `mesh2`. The small-model input
-file must define how the interpolated field values are used as boundary
-conditions and initial conditions. Pass the directory containing the
-transferred CSV files through `auxiliary_files_dir`.
-
-```python
-inner_input_path = "small_model.i"
-with open(inner_input_path, "r", encoding="utf-8") as f:
-    inner_input = f.read()
-
-inner_results = run_simulation_golem(
-    problem=GolemCustomBuilder(
-        input_file_contents=inner_input,
-        input_file_path=inner_input_path,
-        mesh2=mesh2,
-        geomodel_result=inner_structural_model_result,
-        auxiliary_files_dir=hierarchy_csv_dir,
-    ),
-    image_name=golem_image,
-    workspace_dir=golem_workspace,
-    output_dir="small_model_output/",
-    nproc=4,
-    stream_output=True,
-)
-```
-
-### 4. Restart or continue the small-model simulation (optional)
+### Restart or continue the small-model simulation (optional)
 
 If required, run another GOLEM custom builder on `mesh2`, restarting from
 the previous small-model solution. This allows the small-model simulation
@@ -750,20 +616,17 @@ large-model simulation. Configure the new GOLEM input for restart, use the corre
 simulation, and run the simulation on `mesh2` using `GolemCustomBuilder`
 and `run_simulation_golem()` . 
 
-> **Note:** Examples of the three-step hierarchical simulation workflow
-> (without restart) and the four-step workflow (with restart) can be
-> found in `synthetic_examples/model1` and
-> `case_studies/Groß_Schoenebeck`, respectively.
+> **Note:** An example of the hierarchical simulation workflow (without
+> restart) is section 6 of `synthetic_examples/model1`; one with restart is
+> in `case_studies/Groß_Schoenebeck`.
 
 ------------------------------------------------------------------------
 ## Workflow
 
 The following diagram summarises the hierarchical meshing and simulation
-workflow, from generating the two nested meshes to interpolating the
-large-model results and running the small-model simulation, with an
-optional restart or continuation stage.
-
-
+workflow, from generating the two nested meshes to running the small-model
+simulation with the large model's results, with an optional restart or
+continuation stage.
 
 ```text
 One structural model ──┬──> mesh1 (large extent)
@@ -772,29 +635,11 @@ One structural model ──┬──> mesh1 (large extent)
 Outer structural model ───> mesh1 (large extent)
 Inner structural model ───> mesh2 (small extent)
 
-mesh1 + mesh2
-          │
-          ▼
-hierarchical_mesh(mesh1, mesh2) → nodes_bcs
-          │
-          ▼
-mesh1 + boundary/inside sampling nodes
-          │
-          ▼
-GOLEM custom builder: large-model simulation
-          │
-          ├──> complete large-model results
-          └──> sampled boundary + initial-state results
+mesh1 ──> builder (GOLEM or SfePy, generated or custom) ──> run ──> large-model results
+                                                                         │
+mesh2 ──> builder (GOLEM or SfePy) + earlier_results ◄───────────────────┘
+          (values evaluated at mesh2's nodes: boundary values and/or initial state)
                          │
                          ▼
-             interpolation onto mesh2 nodes
-                         │
-                         ▼
-          boundary-condition + initial-state CSVs
-                         │
-                         ▼
-GOLEM custom builder: small-model simulation
-                         │
-                         ▼
-          small-model results ──> optional restart/continuation
+                        run ──> small-model results ──> optional restart/continuation
 ```

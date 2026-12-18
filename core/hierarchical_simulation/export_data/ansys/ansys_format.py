@@ -1,4 +1,5 @@
 import os
+from typing import Optional
 import numpy as np
 
 from core.object_components import MeshResults
@@ -7,7 +8,7 @@ from core.meshing_components.mesh_format.ansys.Ansys_format import (
 )
 
 
-def export_meshes_ansys(mesh1: MeshResults, mesh2: MeshResults, boundary_nodes: dict,
+def export_meshes_ansys(mesh1: MeshResults, mesh2: MeshResults, boundary_nodes: Optional[dict] = None,
     mesh1_filename: str = "mesh1.cdb", mesh2_filename: str = "mesh2.cdb", boundary_folder: str = "boundary_nodes"
 ):
     """
@@ -19,7 +20,7 @@ def export_meshes_ansys(mesh1: MeshResults, mesh2: MeshResults, boundary_nodes: 
         mesh1: Larger coarse mesh.
         mesh2: Smaller refined mesh.
         boundary_nodes:
-            Dictionary containing face node arrays:
+            Optional (None: export only the meshes). Dictionary containing face node arrays:
             {
                 "top": Nx4,
                 "bottom": Nx4,
@@ -36,7 +37,8 @@ def export_meshes_ansys(mesh1: MeshResults, mesh2: MeshResults, boundary_nodes: 
         boundary_folder: Folder where boundary CSV files are saved.
     """
 
-    os.makedirs(boundary_folder, exist_ok=True)
+    if boundary_nodes is not None:
+        os.makedirs(boundary_folder, exist_ok=True)
 
 
     # --------------------------------------------------
@@ -72,6 +74,10 @@ def export_meshes_ansys(mesh1: MeshResults, mesh2: MeshResults, boundary_nodes: 
     # --------------------------------------------------
     # Save boundary nodes by face
     # --------------------------------------------------
+
+    # Without boundary nodes, only the two meshes are exported.
+    if boundary_nodes is None:
+        return
 
     fmt = ['%d', '%.6f', '%.6f', '%.6f']
     header = "NodeID,X,Y,Z"
