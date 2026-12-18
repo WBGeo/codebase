@@ -6,8 +6,11 @@
   [rename_boundary]
     type = RenameBoundaryGenerator
     input = original_mesh
-    old_boundary = 'sideset_6 sideset_5 sideset_2 sideset_1 sideset_3 sideset_4'
-    new_boundary = 'top bottom right back front left'
+    # WBGeo writes the six faces in this order: left (x min), right (x max),
+    # front (y min), back (y max), bottom (z min), top (z max); the same names
+    # as the files/BC_<face>.csv of an earlier simulation.
+    old_boundary = 'sideset_1 sideset_2 sideset_3 sideset_4 sideset_5 sideset_6'
+    new_boundary = 'left right front back bottom top'
   []
 []
 
