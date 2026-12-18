@@ -295,9 +295,17 @@ class GolemCustomBuilder:
         return output_path
 
 
-# Keep MOOSE's DefaultNonlinearConvergence tolerances consistent with the
-# PETSc SNES settings in both generated GOLEM builders.
-NL_ABS_TOL = 1e-4
+# Nonlinear convergence of the hydrothermal builder. MOOSE's own test is
+# relative to each step's initial residual (nl_rel_tol 1e-8) and has
+# practically no absolute floor. A step that starts near steady state then
+# asks for a residual below the solver's noise floor (~1e-9 with the inexact
+# Eisenstat-Walker solves on explicit meshes), Newton stagnates and MOOSE
+# halves dt indefinitely. The absolute tolerance sits above that floor and far
+# below any initial residual of a real step; dtmin bounds the cutbacks of a
+# genuine failure to about ten halvings. MOOSE's values take precedence over
+# PETSc's, so -snes_atol in both generated GOLEM builders is set to the same
+# value (and nl_rel_tol / nl_max_its match -snes_rtol / -snes_max_it).
+NL_ABS_TOL = 1e-8
 NL_REL_TOL = 1e-8
 NL_MAX_ITS = 100
 DTMIN_FRACTION = 1000.0
@@ -565,7 +573,7 @@ class GolemHydrothermalProblemBuilder:
         )
         coupled_solver = (
             "fgmres 1.0e-12 50 newtonls basic "
-            "1.0e-04 0 100"
+            "1.0e-08 0 100"
         )
         pressure_options = "-ksp_type -pc_type -pc_hypre_type"
         pressure_solver = "preonly hypre boomeramg"
@@ -994,7 +1002,7 @@ class GolemSimpleReservoirBuilder:
         "-snes_stol -snes_max_it"
     )
     coupled_petsc_options_value: str = (
-        "fgmres 1.0e-12 50 newtonls basic 1.0e-04 0 100"
+        "fgmres 1.0e-12 50 newtonls basic 1.0e-08 0 100"
     )
     pressure_petsc_options_iname: str = (
         "-ksp_type -pc_type -pc_hypre_type"

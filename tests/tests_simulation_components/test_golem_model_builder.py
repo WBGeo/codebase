@@ -124,7 +124,7 @@ def _assert_default_petsc_settings(
         "-snes_type -snes_linesearch_type -snes_atol -snes_stol -snes_max_it'"
     ) in coupled
     assert (
-        "petsc_options_value = 'fgmres 1.0e-12 50 newtonls basic 1.0e-04 0 100'"
+        "petsc_options_value = 'fgmres 1.0e-12 50 newtonls basic 1.0e-08 0 100'"
     ) in coupled
 
     pressure = split_body(pressure_split)
@@ -142,10 +142,10 @@ def _assert_default_petsc_settings(
 
 
 def _assert_default_nonlinear_settings(executioner):
-    # The MOOSE nonlinear controls must agree with the current PETSc SNES
-    # absolute tolerance and maximum iteration count.
+    # The MOOSE nonlinear controls must agree with the PETSc SNES absolute
+    # tolerance (1e-8, see NL_ABS_TOL) and maximum iteration count.
     settings = {line.strip() for line in executioner.splitlines()}
-    assert "nl_abs_tol = 0.0001" in settings
+    assert "nl_abs_tol = 1e-08" in settings
     assert "nl_rel_tol = 1e-08" in settings
     assert "nl_max_its = 100" in settings
 
