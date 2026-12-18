@@ -559,43 +559,22 @@ def _custom_golem_input(mesh_placeholder):
     )
 
 
-def test_custom_golem_builder_accepts_hierarchical_mesh1(model1_implicit_mesh):
-    builder = GolemCustomBuilder(
-        input_file_contents=_custom_golem_input("${GOLEM_MESH1_FILE}"),
-        mesh1=model1_implicit_mesh,
-    )
-    assert builder.referenced_meshes() == {
-        "${GOLEM_MESH1_FILE}": model1_implicit_mesh
-    }
-
-
-def test_custom_golem_builder_accepts_hierarchical_mesh2(model1_implicit_mesh):
-    builder = GolemCustomBuilder(
-        input_file_contents=_custom_golem_input("${GOLEM_MESH2_FILE}"),
-        mesh2=model1_implicit_mesh,
-    )
-    assert builder.referenced_meshes() == {
-        "${GOLEM_MESH2_FILE}": model1_implicit_mesh
-    }
-
-
-def test_custom_golem_builder_rejects_unconnected_hierarchical_mesh(
-    model1_implicit_mesh,
-):
-    with pytest.raises(ValueError, match=r"connected mesh.*GOLEM_MESH2_FILE"):
+def test_custom_golem_builder_rejects_multiple_mesh_sources(model1_implicit_mesh, tmp_path):
+    mesh_path = tmp_path / "existing_mesh.exo"
+    mesh_path.write_bytes(b"existing-exodus")
+    with pytest.raises(ValueError, match="exactly one of mesh_results or mesh_file"):
         GolemCustomBuilder(
-            input_file_contents=_custom_golem_input("${GOLEM_MESH2_FILE}"),
-            mesh1=model1_implicit_mesh,
+            input_file_contents=_custom_golem_input("${GOLEM_MESH_FILE}"),
+            mesh_results=model1_implicit_mesh,
+            mesh_file=str(mesh_path),
         )
 
 
-def test_custom_golem_builder_rejects_multiple_mesh_sources(model1_implicit_mesh):
-    content = _custom_golem_input("${GOLEM_MESH1_FILE}")
-    with pytest.raises(ValueError, match="exactly one of mesh_results, mesh1, mesh2, or mesh_file"):
+def test_custom_golem_builder_rejects_input_without_mesh_placeholder(model1_implicit_mesh):
+    with pytest.raises(ValueError, match=r"must contain \$\{GOLEM_MESH_FILE\}"):
         GolemCustomBuilder(
-            input_file_contents=content,
-            mesh1=model1_implicit_mesh,
-            mesh2=model1_implicit_mesh,
+            input_file_contents=_custom_golem_input("mesh.exo"),
+            mesh_results=model1_implicit_mesh,
         )
 
 
@@ -629,16 +608,6 @@ def test_custom_golem_builder_rejects_missing_external_mesh_file(tmp_path):
         GolemCustomBuilder(
             input_file_contents=_custom_golem_input("${GOLEM_MESH_FILE}"),
             mesh_file=str(tmp_path / "missing.exo"),
-        )
-
-
-def test_custom_golem_builder_rejects_external_mesh_with_hierarchy_placeholder(tmp_path):
-    mesh_path = tmp_path / "existing_mesh.exo"
-    mesh_path.write_bytes(b"existing-exodus")
-    with pytest.raises(ValueError, match="without a connected mesh"):
-        GolemCustomBuilder(
-            input_file_contents=_custom_golem_input("${GOLEM_MESH1_FILE}"),
-            mesh_file=str(mesh_path),
         )
 
 

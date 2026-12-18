@@ -47,8 +47,9 @@ Limits
   that are refined.
 """
 import logging
+import os
 from enum import StrEnum
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import typing
@@ -549,3 +550,85 @@ def _hex_natural_coords(corners: np.ndarray, points: np.ndarray, iterations: int
         r = r - step
         r = np.clip(r, -1.0, 2.0)   # keep Newton bounded for points far outside
     return r, converged
+
+
+# -----------------------------------------------------------------------------
+# Files for GOLEM
+# -----------------------------------------------------------------------------
+
+#: Name of the Exodus file with the values, beside the generated GOLEM input.
+GOLEM_VALUES_EXODUS = "earlier_values.e"
+
+
+def write_values_exodus(mesh_results: MeshResults, values: Dict[str, np.ndarray], path: str) -> str:
+    """The mesh as GOLEM gets it, plus one nodal variable per entry of `values`
+    (at time 0), for MOOSE's SolutionUserObject. Nodes are matched by
+    coordinates, so the exporter's node order does not matter."""
+    import netCDF4
+    from scipy.spatial import cKDTree
+    from core.meshing_components.mesh_format.exodus.Exo_format import (
+        export_mesh_results_to_exodus, exodus_type_for)
+
+    exo = export_mesh_results_to_exodus(mesh_results, type=exodus_type_for(mesh_results))
+    with open(path, "wb") as stream:
+        stream.write(exo.getbuffer())
+    nodes = np.asarray(mesh_results.nodes, dtype=float)
+    with netCDF4.Dataset(path, "a") as ds:
+        coords = np.asarray(ds.variables["coord"][:], dtype=float).T
+        dist, idx = cKDTree(nodes).query(coords)
+        if dist.max() > 1e-6 * max(float(np.ptp(nodes, axis=0).max()), 1.0):
+            raise RuntimeError("The exported GOLEM mesh has nodes that are not mesh nodes.")
+        names = list(values)
+        ds.createDimension("num_nod_var", len(names))
+        # Variable names use the "len_name" dimension, as in the files MOOSE writes.
+        if "len_name" not in ds.dimensions:
+            ds.createDimension("len_name", 33)
+        ds.setncattr("maximum_name_length", 32)
+        name_var = ds.createVariable("name_nod_var", "S1", ("num_nod_var", "len_name"))
+        width = len(ds.dimensions["len_name"])
+        for i, name in enumerate(names):
+            name_var[i, :] = netCDF4.stringtochar(np.array([name.ljust(width, "\0")], dtype=f"S{width}"))[0]
+        data = np.stack([np.asarray(values[name], dtype=float)[idx] for name in names])
+        if int(getattr(ds, "file_size", 0)) == 0:
+            # Exodus "normal model" (as the WBGeo exporter writes it, with one
+            # "coord" array): all nodal variables in one array. The separate
+            # vals_nod_var1..N belong to the "large model" format; readers
+            # ignore them here and see zeros.
+            var = ds.createVariable("vals_nod_var", "f8", ("time_step", "num_nod_var", "num_nodes"))
+            var[0, :, :] = data
+        else:
+            for i, row in enumerate(data, start=1):
+                var = ds.createVariable(f"vals_nod_var{i}", "f8", ("time_step", "num_nodes"))
+                var[0, :] = row
+    return path
+
+
+def write_golem_csv_files(mesh_results: MeshResults, values: Dict[str, np.ndarray], directory: str,
+                          use: "EarlierResultsUse") -> List[str]:
+    """Files for a custom GOLEM input, in the format of the hierarchical
+    examples: BC_<face>.csv (x, y, z and every variable, nodes of one face)
+    and IC_<pressure|temperature>.csv (x, y, z, value; all nodes). The first
+    line is a "# x,y,z,..." header. Returns the file names written."""
+    os.makedirs(directory, exist_ok=True)
+    nodes = np.asarray(mesh_results.nodes, dtype=float)
+    names = [n for n in ("pore_pressure", "temperature") if n in values]
+    written = []
+
+    def _write(name, rows, columns):
+        with open(os.path.join(directory, name), "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("# " + ",".join(columns) + "\n")
+            np.savetxt(handle, rows, delimiter=",", fmt="%.17g")
+        written.append(name)
+
+    use = EarlierResultsUse(use)
+    if use != EarlierResultsUse.BOUNDARY_ONLY:
+        for name in names:
+            short = "pressure" if name == "pore_pressure" else name
+            _write(f"IC_{short}.csv", np.column_stack([nodes, values[name]]), ["x", "y", "z", name])
+    if use != EarlierResultsUse.INITIAL_ONLY:
+        sets = mesh_results.point_sets or {}
+        for face in BOUNDARY_FACES:
+            ids = np.unique(np.asarray(sets.get(face, []), dtype=np.int64))
+            _write(f"BC_{face}.csv", np.column_stack([nodes[ids]] + [values[n][ids] for n in names]),
+                   ["x", "y", "z", *names])
+    return written

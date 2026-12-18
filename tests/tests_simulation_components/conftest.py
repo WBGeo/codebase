@@ -67,6 +67,12 @@ def _build_model2_structural_result(*, restrict_fault_to_older_group: bool = Fal
     return general.compute_structural_model(frame, extract_meshes=True, verbose=False)
 
 
+@pytest.fixture(scope="session")
+def build_model2_structural_result():
+    """The faulted model 2 builder itself, e.g. for a smaller model on another grid."""
+    return _build_model2_structural_result
+
+
 @pytest.fixture(scope="module")
 def model2_faulted_structural_result():
     return _build_model2_structural_result()

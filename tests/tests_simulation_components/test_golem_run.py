@@ -1,4 +1,5 @@
 import io
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ import pytest
 
 import core.simulation_components.simulation_packages.golem.golem_run as golem_run
 from core.object_components import SimulationResults
+from core.simulation_components.earlier_results import EarlierSimulationValues
 from core.simulation_components.simulation_packages.golem.golem_model_builder import (
     GolemCustomBuilder,
     GolemHydrothermalProblemBuilder,
@@ -608,189 +610,110 @@ def _custom_hierarchical_input(mesh_placeholder):
 """
 
 
-@pytest.mark.parametrize(
-    "placeholder,builder_kw,expected_filename",
-    [
-        ("${GOLEM_MESH1_FILE}", "mesh1", "wbgeo_mesh1.exo"),
-        ("${GOLEM_MESH2_FILE}", "mesh2", "wbgeo_mesh2.exo"),
-    ],
-)
-def test_run_simulation_golem_stages_selected_hierarchical_custom_mesh(
-    monkeypatch,
-    model1_implicit_mesh,
-    tmp_path,
-    placeholder,
-    builder_kw,
-    expected_filename,
-):
-    builder = GolemCustomBuilder(
-        input_file_contents=_custom_hierarchical_input(placeholder),
-        **{builder_kw: model1_implicit_mesh},
-    )
-
-    exported_meshes = []
-
-    def fake_export(mesh, type):
-        exported_meshes.append(mesh)
-        return io.BytesIO(b"hierarchical-exodus")
-
-    monkeypatch.setattr(golem_run, "export_mesh_results_to_exodus", fake_export)
+def _fake_docker_run(monkeypatch, model1_implicit_mesh, staged=None):
+    """Replace Docker: the second `docker cp` (back from the container) writes
+    a result; `staged` receives a copy of the run directory as GOLEM saw it."""
     monkeypatch.setattr(
         golem_run, "_stream_process", lambda command, **kwargs: "fake GOLEM stdout\n"
     )
-
     docker_cp_count = 0
 
     def fake_subprocess_run(command, text=True, capture_output=True, check=False):
         nonlocal docker_cp_count
         if len(command) >= 4 and command[:2] == [DOCKER, "cp"]:
             docker_cp_count += 1
-        if (
-            len(command) >= 4
-            and command[:2] == [DOCKER, "cp"]
-            and docker_cp_count == 2
-        ):
-            destination = Path(command[3])
-            destination.mkdir(parents=True, exist_ok=True)
-            out_dir = destination / "output"
-            out_dir.mkdir(exist_ok=True)
-            (out_dir / "wbgeo.e").write_bytes(b"result")
+            if docker_cp_count == 1 and staged is not None:
+                shutil.copytree(command[2].rstrip("/."), staged, dirs_exist_ok=True)
+            if docker_cp_count == 2:
+                destination = Path(command[3])
+                destination.mkdir(parents=True, exist_ok=True)
+                if staged is not None:
+                    shutil.copytree(staged, destination, dirs_exist_ok=True)
+                out_dir = destination / "output"
+                out_dir.mkdir(exist_ok=True)
+                (out_dir / "wbgeo.e").write_bytes(b"result")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(golem_run.subprocess, "run", fake_subprocess_run)
-
-    run_info_seen = {}
     result = SimulationResults()
     result.nodes_by_time[0.0] = model1_implicit_mesh.nodes
+    run_info_seen = {}
 
     def fake_load(run_info):
         run_info_seen.update(run_info)
         return result
-
     monkeypatch.setattr(golem_run, "load_exodus_results", fake_load)
-
-    output_dir = tmp_path / f"results_{builder_kw}"
-    returned = golem_run.run_simulation_golem(
-        builder,
-        image_name="registry.example/golem:test",
-        workspace_dir=str(tmp_path / f"project_{builder_kw}"),
-        output_dir=str(output_dir),
-    )
-
-    assert returned is result
-    assert exported_meshes == [model1_implicit_mesh]
-    assert (output_dir / expected_filename).read_bytes() == b"hierarchical-exodus"
-
-    generated = (output_dir / "wbgeo_generated.i").read_text()
-    assert placeholder not in generated
-    assert f"/tmp/wbgeo_golem_run/{expected_filename}" in generated
-
-    expected_key = f"{builder_kw}_file"
-    assert run_info_seen[expected_key].endswith(expected_filename)
-    other_key = "mesh2_file" if builder_kw == "mesh1" else "mesh1_file"
-    assert run_info_seen[other_key] is None
-    assert run_info_seen["mesh_file"].endswith(expected_filename)
+    return result, run_info_seen
 
 
 # -----------------------------------------------------------------------------
-# run_simulation_golem -- auxiliary hierarchy CSV staging
+# run_simulation_golem -- auxiliary files and values of an earlier simulation
 # -----------------------------------------------------------------------------
 
-def test_run_simulation_golem_stages_auxiliary_hierarchy_csvs_as_files(
-    monkeypatch, model1_implicit_mesh, tmp_path
-):
-    """CSV transfer files from a big hierarchy run are staged under files/.
-
-    The small-model GOLEM input refers to the files with paths such as
-    ``files/hierarchy_inside.csv``.  ``auxiliary_files_dir`` may therefore
-    point directly at the big run's ``small_frame`` directory.
-    """
-    auxiliary_dir = tmp_path / "big_output" / "small_frame"
-    auxiliary_dir.mkdir(parents=True)
-    (auxiliary_dir / "hierarchy_inside.csv").write_text(
-        "x,y,z,pore_pressure,temp\n0,0,-4000,44.0,140.0\n"
-    )
-    (auxiliary_dir / "hierarchy_top.csv").write_text(
-        "x,y,z,pore_pressure,temp\n0,0,-3678,40.0,130.0\n"
-    )
-    (auxiliary_dir / "hierarchy_bottom.csv").write_text(
-        "x,y,z,pore_pressure,temp\n0,0,-4470,48.0,152.0\n"
-    )
-
-
+def test_run_simulation_golem_stages_auxiliary_files_unchanged(monkeypatch, model1_implicit_mesh, tmp_path):
+    auxiliary_dir = tmp_path / "aux"
+    auxiliary_dir.mkdir()
+    (auxiliary_dir / "injection_rate.csv").write_text("time,rate\n0,1.5\n")
     builder = GolemCustomBuilder(
-        input_file_contents=_custom_hierarchical_input("${GOLEM_MESH2_FILE}"),
-        mesh2=model1_implicit_mesh,
+        input_file_contents=_custom_hierarchical_input("${GOLEM_MESH_FILE}"),
+        mesh_results=model1_implicit_mesh,
         auxiliary_files_dir=str(auxiliary_dir),
     )
+    monkeypatch.setattr(golem_run, "export_mesh_results_to_exodus", lambda mesh, type: io.BytesIO(b"exo"))
+    staged = tmp_path / "staged"
+    _fake_docker_run(monkeypatch, model1_implicit_mesh, staged)
+    golem_run.run_simulation_golem(builder, image_name="registry.example/golem:test",
+                                   workspace_dir=str(tmp_path / "project"), output_dir=str(tmp_path / "out"))
+    assert (staged / "files" / "injection_rate.csv").read_text() == "time,rate\n0,1.5\n"
 
-    monkeypatch.setattr(
-        golem_run,
-        "export_mesh_results_to_exodus",
-        lambda mesh, type: io.BytesIO(b"small-hierarchy-exodus"),
+
+def _earlier_values(mesh, use="initial_and_boundary"):
+    z = np.asarray(mesh.nodes)[:, 2]
+    return EarlierSimulationValues(use=use, values={"pressure": 1e6 - 1e3 * z, "temperature": 60 - 0.05 * z},
+                                   source_solver="sfepy", source_time=3.0)
+
+
+def test_custom_golem_run_writes_earlier_values_as_csv_files(monkeypatch, model1_implicit_mesh, tmp_path):
+    builder = GolemCustomBuilder(
+        input_file_contents=_custom_hierarchical_input("${GOLEM_MESH_FILE}").replace(
+            "[Executioner]", "# reads files/BC_top.csv and files/IC_temperature.csv\n[Executioner]"),
+        mesh_results=model1_implicit_mesh,
+        earlier_values=_earlier_values(model1_implicit_mesh),
     )
-    monkeypatch.setattr(
-        golem_run, "_stream_process", lambda command, **kwargs: "fake GOLEM stdout\n"
-    )
+    monkeypatch.setattr(golem_run, "export_mesh_results_to_exodus", lambda mesh, type: io.BytesIO(b"exo"))
+    staged = tmp_path / "staged"
+    result, _ = _fake_docker_run(monkeypatch, model1_implicit_mesh, staged)
+    returned = golem_run.run_simulation_golem(builder, image_name="registry.example/golem:test",
+                                              workspace_dir=str(tmp_path / "project"),
+                                              output_dir=str(tmp_path / "out"))
+    files = staged / "files"
+    names = sorted(p.name for p in files.iterdir())
+    assert names == sorted(["IC_pressure.csv", "IC_temperature.csv"]
+                           + [f"BC_{f}.csv" for f in ("left", "right", "front", "back", "bottom", "top")])
+    top = np.loadtxt(files / "BC_top.csv", delimiter=",", comments="#")
+    assert (files / "BC_top.csv").read_text().startswith("# x,y,z,pore_pressure,temperature\n")
+    assert len(top) == len(model1_implicit_mesh.point_sets["top"])
+    np.testing.assert_allclose(top[:, 4], 60 - 0.05 * top[:, 2])
+    ic = np.loadtxt(files / "IC_pressure.csv", delimiter=",", comments="#")
+    assert ic.shape == (len(model1_implicit_mesh.nodes), 4)
+    assert returned.earlier_results_source["solver"] == "sfepy"
+    np.testing.assert_allclose(returned.mesh_world_to_frame, np.eye(4))
 
-    docker_cp_count = 0
 
-    def fake_subprocess_run(command, text=True, capture_output=True, check=False):
-        nonlocal docker_cp_count
-        if len(command) >= 4 and command[:2] == [DOCKER, "cp"]:
-            docker_cp_count += 1
-        if (
-            len(command) >= 4
-            and command[:2] == [DOCKER, "cp"]
-            and docker_cp_count == 2
-        ):
-            destination = Path(command[3])
-            destination.mkdir(parents=True, exist_ok=True)
-            out_dir = destination / "output"
-            out_dir.mkdir(exist_ok=True)
-            (out_dir / "wbgeo.e").write_bytes(b"result")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(golem_run.subprocess, "run", fake_subprocess_run)
-
-    result = SimulationResults()
-    result.nodes_by_time[0.0] = model1_implicit_mesh.nodes
-    monkeypatch.setattr(golem_run, "load_exodus_results", lambda run_info: result)
-
-    # Keep the staged working directory so the test can inspect exactly what
-    # would be copied into /tmp/wbgeo_golem_run inside the container.
-    workspace_dir = tmp_path / "kept_run"
-    output_dir = tmp_path / "small_results"
-    returned = golem_run.run_simulation_golem(
-        builder,
-        image_name="registry.example/golem:test",
-        workspace_dir=str(workspace_dir),
-        output_dir=str(output_dir),
-        temporary=False,
-    )
-
-    assert returned is result
-    staged_files = workspace_dir / "files"
-    # mesh2 consumes hierarchy transfer files through PropertyReadFile.  The
-    # runner converts only the staged copies to headerless numeric CSV; the
-    # original big-model output remains human-readable and headered.
-    assert (staged_files / "hierarchy_inside.csv").read_text().strip() == (
-        "0,0,-4000,44.0,140.0"
-    )
-    assert (staged_files / "hierarchy_top.csv").read_text().strip() == (
-        "0,0,-3678,40.0,130.0"
-    )
-    assert (staged_files / "hierarchy_bottom.csv").read_text().strip() == (
-        "0,0,-4470,48.0,152.0"
-    )
-
-    # Preparing the staged transfer must never mutate the source directory.
-    assert (auxiliary_dir / "hierarchy_inside.csv").read_text().startswith(
-        "x,y,z,pore_pressure,temp\n"
-    )
-
-    # The small hierarchical mesh is staged independently of the CSV directory.
-    assert (workspace_dir / "wbgeo_mesh2.exo").read_bytes() == b"small-hierarchy-exodus"
+def test_generated_golem_run_writes_the_values_exodus_but_never_returns_it(
+        monkeypatch, model1_implicit_mesh, model1_structural_result, tmp_path):
+    builder = GolemHydrothermalProblemBuilder(
+        mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result,
+        earlier_values=_earlier_values(model1_implicit_mesh), end_time=1e9)
+    staged = tmp_path / "staged"
+    _, run_info = _fake_docker_run(monkeypatch, model1_implicit_mesh, staged)
+    golem_run.run_simulation_golem(builder, image_name="registry.example/golem:test",
+                                   workspace_dir=str(tmp_path / "project"), output_dir=str(tmp_path / "out"))
+    assert (staged / "earlier_values.e").is_file()
+    assert not (tmp_path / "out" / "earlier_values.e").exists()
+    assert run_info["output_file"].endswith("wbgeo.e")
+    generated = (tmp_path / "out" / "wbgeo_generated.i").read_text()
+    assert "mesh = 'earlier_values.e'" in generated
 
 
 # -----------------------------------------------------------------------------
@@ -850,8 +773,7 @@ def test_run_simulation_golem_stages_external_mesh_file_without_export(
     assert "${GOLEM_MESH_FILE}" not in generated
     assert "/tmp/wbgeo_golem_run/reservoir.exo" in generated
     assert run_info_seen["mesh_file"].endswith("reservoir.exo")
-    assert run_info_seen["mesh1_file"] is None
-    assert run_info_seen["mesh2_file"] is None
+    assert "mesh1_file" not in run_info_seen and "mesh2_file" not in run_info_seen
 
 
 # -----------------------------------------------------------------------------

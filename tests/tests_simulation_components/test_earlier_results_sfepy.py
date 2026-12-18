@@ -16,15 +16,6 @@ from core.meshing_components.implicit.export_implicit import create_implicit_str
 
 
 
-def _build_model2_structural_result(**kwargs):
-    """The faulted model 2 of this folder's conftest, on another grid."""
-    import importlib.util, os
-    spec = importlib.util.spec_from_file_location(
-        "_sim_conftest", os.path.join(os.path.dirname(__file__), "conftest.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module._build_model2_structural_result(**kwargs)
-
 
 def _values_for(mesh, use="initial_and_boundary", variables=("pressure", "temperature")):
     """Analytic stand-in for transferred values (no earlier run needed)."""
@@ -170,7 +161,8 @@ def test_model1_coarse_to_fine(model1_implicit_mesh, model1_structural_result):
 
 @pytest.mark.integration
 @pytest.mark.slow
-def test_faulted_model2_coarse_to_fine_with_fault_zone(model2_implicit_mesh, model2_faulted_structural_result):
+def test_faulted_model2_coarse_to_fine_with_fault_zone(model2_implicit_mesh, model2_faulted_structural_result,
+                                                       build_model2_structural_result):
     """A finer model around the fault: the fault zone is a separate, more
     permeable material in both models."""
     # 10x the rock: at 100x, plain Galerkin oscillates already in the coarse model.
@@ -179,7 +171,7 @@ def test_faulted_model2_coarse_to_fine_with_fault_zone(model2_implicit_mesh, mod
     coarse = run_simulation_sfepy(SfepyHydrothermalProblemBuilder(
         mesh_results=model2_implicit_mesh, geomodel_result=model2_faulted_structural_result, **common))
 
-    fine_sm = _build_model2_structural_result(
+    fine_sm = build_model2_structural_result(
         grid=RegularGrid(extent=(700, 1800, 150, 850, 50, 950), resolution=(22, 14, 16)))
     fine_mesh = create_implicit_structured_mesh(geomodel_result=fine_sm)
     values = earlier_values_for_mesh(coarse, fine_mesh)
