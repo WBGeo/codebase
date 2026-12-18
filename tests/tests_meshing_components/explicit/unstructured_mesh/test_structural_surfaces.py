@@ -21,14 +21,15 @@ def grid_mesh(nx, ny, height=lambda x, y: 0.0 * x, skip=()):
     return vertices, np.asarray(faces, dtype=np.int64)
 
 
-def fake_result(elements, faults=(), spacing=(1.0, 1.0, 1.0)):
-    """Minimal structural result: elements/faults as (name, vertices, faces)."""
+def fake_result(elements, faults=(), spacing=(1.0, 1.0, 1.0), damage_zones=()):
+    """Minimal structural result: elements/faults/damage zones as (name, vertices, faces)."""
     def obj(name, v, f):
         return SimpleNamespace(name=name, vertices={"extended_masked": v}, edges={"extended_masked": f})
     frame = SimpleNamespace(
         grid=SimpleNamespace(spacing=spacing),
         structural_groups=[SimpleNamespace(structural_elements=[obj(*e) for e in elements])],
         fault_frame=SimpleNamespace(fault_elements=[obj(*f) for f in faults]) if faults else None,
+        damage_zones=[obj(*z) for z in damage_zones],
     )
     return SimpleNamespace(structural_frame=frame)
 
@@ -188,6 +189,16 @@ class CollectSurfacePiecesRegressionTestCase(unittest.TestCase):
         pieces = ss.collect_surface_pieces(result)
         self.assertEqual([(p.name, p.is_fault) for p in pieces],
                          [("layer", False), ("fault", True)])
+
+    def test_damage_zone_boundaries_are_geological_pieces_after_the_formations(self):
+        layer = grid_mesh(3, 3)
+        zone_vertices, zone_faces = grid_mesh(3, 3)
+        fault_vertices, fault_faces = grid_mesh(3, 3)
+        result = fake_result([("layer", *layer)], faults=[("fault", fault_vertices[:, [2, 0, 1]], fault_faces)],
+                             damage_zones=[("fault_damage_zone", zone_vertices[:, [2, 0, 1]] + [1.0, 0, 0], zone_faces)])
+        pieces = ss.collect_surface_pieces(result)
+        self.assertEqual([(p.name, p.is_fault) for p in pieces],
+                         [("layer", False), ("fault_damage_zone", False), ("fault", True)])
 
     def test_discards_small_extended_masked_fragments_without_cleaning(self):
         """Small surface patches are filtered directly from extended_masked meshes."""

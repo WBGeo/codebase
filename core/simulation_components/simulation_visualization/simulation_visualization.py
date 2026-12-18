@@ -63,6 +63,17 @@ def _format_point(point: Sequence[float]) -> str:
     return "(" + ", ".join(f"{float(v):.6g}" for v in point) + ")"
 
 
+def _format_plane(origin: Sequence[float], normal: Sequence[float]) -> str:
+    """The section plane for plot titles: 'y = 500' for a plane normal to an axis (as the
+    Workbench sets it), origin and normal for a tilted plane."""
+    n = np.asarray(normal, dtype=float)
+    n = n / np.linalg.norm(n)
+    axis = int(np.argmax(np.abs(n)))
+    if np.isclose(abs(n[axis]), 1.0):
+        return f"{'xyz'[axis]} = {float(origin[axis]):.6g}"
+    return f"origin={_format_point(origin)}, normal={_format_point(normal)}"
+
+
 def _format_bounds(bounds: Sequence[float]) -> str:
     """Mesh bounds on one line, e.g. 'x 0..2500, y 0..1000, z 0..1000'."""
     b = [float(v) for v in bounds]
@@ -554,6 +565,10 @@ def _in_plane_axes(normal: Sequence[float]) -> Tuple[np.ndarray, np.ndarray, Tup
     return u, v, ("u", "v")
 
 
+#: VTK volume cell types (tetra, voxel, hexahedron, wedge, pyramid, quadratic tetra/hexahedron).
+_VOLUME_CELL_TYPES = (10, 11, 12, 13, 14, 24, 25)
+
+
 def _cross_sections_on_plane(
     sim: SimulationResults,
     var_name: str,
@@ -615,6 +630,11 @@ def _cross_sections_on_plane(
             if values is None:
                 raise ValueError(f"Variable '{var_name}' not found (as point data).")
             mesh.point_data[f"_section_{i}"] = values
+        # Sample the volume cells only: next to a 2D fault element (GOLEM fault core) the probe
+        # can pick the triangle as the containing cell and then leave the point empty.
+        volume_cells = np.flatnonzero(np.isin(mesh.celltypes, _VOLUME_CELL_TYPES))
+        if 0 < len(volume_cells) < mesh.n_cells:
+            mesh = mesh.extract_cells(volume_cells)
         sampled = probe_points.sample(mesh)
         inside = np.asarray(sampled["vtkValidPointMask"]).astype(bool)
         any_inside |= bool(inside.any())
@@ -710,7 +730,7 @@ def plot_cross_section_2D(
         ax.set_aspect("equal")
 
     fig.colorbar(last_cf, ax=axes, orientation="vertical", label=_variable_label(var_name), fraction=0.046, pad=0.04)
-    fig.suptitle(f"{_variable_label(var_name)} cross-section (origin={_format_point(origin)}, normal={_format_point(normal)}): initial vs final")
+    fig.suptitle(f"{_variable_label(var_name)} cross-section ({_format_plane(origin, normal)}): initial vs final")
     if show:
         plt.show()
     return fig, axes
@@ -773,7 +793,7 @@ def plot_cross_section_difference_2D(
     ax.set_ylabel(v_label)
     ax.set_aspect("equal")
     fig.colorbar(cf, ax=ax, orientation="vertical", label=f"Δ {_variable_label(var_name)}", fraction=0.046, pad=0.04)
-    fig.suptitle(f"Δ {_variable_label(var_name)} cross-section (origin={_format_point(origin)}, normal={_format_point(normal)}): step {_time_step_index(sim, time_a)} -> step {_time_step_index(sim, time_b)}")
+    fig.suptitle(f"Δ {_variable_label(var_name)} cross-section ({_format_plane(origin, normal)}): step {_time_step_index(sim, time_a)} -> step {_time_step_index(sim, time_b)}")
     finish_figure(fig, own_figure, show, tight=False)
     return fig, ax
 

@@ -45,6 +45,23 @@ def _custom_input(extra=""):
     value = 0
   []
 []
+[Variables]
+  [pore_pressure]
+  []
+[]
+[Kernels]
+  [k]
+    variable = pore_pressure
+  []
+[]
+[Materials]
+  [m]
+    block = '1 2 3'
+  []
+[]
+[Executioner]
+  type = Transient
+[]
 [Outputs]
   exodus = true
 []
@@ -67,10 +84,10 @@ BC_AND_IC = """  [bc]
 
 @pytest.mark.parametrize("use, boundary, initial", [
     ("initial_and_boundary", True, True), ("initial_only", False, True), ("boundary_only", True, False)])
-def test_generated_input_uses_the_values_as_selected(model1_implicit_mesh, model1_structural_result, tmp_path,
+def test_generated_input_uses_the_values_as_selected(model1_implicit_mesh, tmp_path,
                                                      use, boundary, initial):
     builder = GolemHydrothermalProblemBuilder(
-        mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result, end_time=1e9,
+        mesh_results=model1_implicit_mesh, end_time=1e9,
         earlier_values=_values(model1_implicit_mesh, use=use))
     text = open(builder.build_input_file(str(tmp_path / "wbgeo.i"))).read()
     assert "type = SolutionUserObject" in text and "mesh = 'earlier_values.e'" in text
@@ -82,9 +99,9 @@ def test_generated_input_uses_the_values_as_selected(model1_implicit_mesh, model
     assert (tmp_path / "earlier_values.e").is_file()
 
 
-def test_generated_input_without_values_is_unchanged(model1_implicit_mesh, model1_structural_result, tmp_path):
+def test_generated_input_without_values_is_unchanged(model1_implicit_mesh, tmp_path):
     builder = GolemHydrothermalProblemBuilder(
-        mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result, end_time=1e9)
+        mesh_results=model1_implicit_mesh, end_time=1e9)
     text = open(builder.build_input_file(str(tmp_path / "wbgeo.i"))).read()
     assert "earlier" not in text and "[pressure_top]" in text and "[temperature_bottom]" in text
     assert builder.write_auxiliary_files(str(tmp_path)) == []
@@ -185,24 +202,24 @@ def _box_results(extent=(0, 1000, 0, 1000, 0, 1000)):
     return res
 
 
-def test_builder_components_pass_the_earlier_values_on(model1_implicit_mesh, model1_structural_result):
+def test_builder_components_pass_the_earlier_values_on(model1_implicit_mesh):
     from core.simulation_components import simulation_workbench_components as wb
     earlier = _box_results()
-    golem = wb.build_golem_hydrothermal_problem(model1_implicit_mesh, model1_structural_result, end_time=1e9,
+    golem = wb.build_golem_hydrothermal_problem(model1_implicit_mesh, end_time=1e9,
                                                 earlier_results=earlier, earlier_results_use="boundary_only")
     values = golem.inner().earlier_values
     assert values.use == "boundary_only" and values.source_time == 1.0
     z = np.asarray(model1_implicit_mesh.nodes)[:, 2]
     np.testing.assert_allclose(values.values["temperature"], 60 - 0.05 * z, atol=1e-9)
 
-    sfepy = wb.build_hydrothermal_problem(model1_implicit_mesh, model1_structural_result, earlier_results=earlier)
+    sfepy = wb.build_hydrothermal_problem(model1_implicit_mesh, earlier_results=earlier)
     assert sfepy.inner().earlier_values.for_initial
-    assert wb.build_hydrothermal_problem(model1_implicit_mesh, model1_structural_result).inner().earlier_values is None
+    assert wb.build_hydrothermal_problem(model1_implicit_mesh).inner().earlier_values is None
 
 
-def test_builder_component_refuses_a_mesh_outside_the_earlier_model(model1_implicit_mesh, model1_structural_result):
+def test_builder_component_refuses_a_mesh_outside_the_earlier_model(model1_implicit_mesh):
     from core.simulation_components import simulation_workbench_components as wb
     small = _box_results(extent=(0, 500, 0, 1000, 0, 1000))
     with pytest.raises(ValueError, match="outside the earlier simulation's model"):
-        wb.build_golem_hydrothermal_problem(model1_implicit_mesh, model1_structural_result, end_time=1e9,
+        wb.build_golem_hydrothermal_problem(model1_implicit_mesh, end_time=1e9,
                                             earlier_results=small)

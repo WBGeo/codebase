@@ -7,6 +7,8 @@ from py_api_wbgeo.nodesapi import wbgeo_component
 from core.meshing_components.explicit.unstructured.mesh_data import classify_boundary_nodes, \
   build_point_sets
 from core.object_components import MeshResults, StructuralModelResults, ExtentData, MeshType
+from core.meshing_components.block_names import mesh_block_names
+from core.meshing_components.mesh_units import structural_units_from_model
 from core.meshing_components.pre_checks import pre_check_regular_grid
 from core import workbench_palette as palette
 
@@ -129,6 +131,8 @@ def create_implicit_structured_mesh(geomodel_result: StructuralModelResults, ext
         cell_data=cell_data,
         point_sets=point_sets,
         mesh_type=MeshType.IMPLICIT,
+        block_names=mesh_block_names(cells, cell_data["block_id"], geomodel_result),
+        structural_units=structural_units_from_model(geomodel_result),
     )
     result.hierarchy_extent = np.asarray(extent_arr, dtype=float).copy()
     result.hierarchy_world_to_frame = np.eye(4)

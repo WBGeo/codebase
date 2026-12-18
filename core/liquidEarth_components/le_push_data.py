@@ -48,6 +48,17 @@ def convert_to_subsurface_mesh(geosolution: StructuralModelResults, mesh_type: G
             valid_simplex.append(np.asarray(edges))
             # colors.append(elem.color)
 
+    # Boundaries of the fault damage zones (only MASKED and EXTENDED_MASKED exist for them)
+    for zone in frame.damage_zones:
+        try:
+            verts, edges = zone.get_mesh(mesh_type)
+        except KeyError:
+            continue
+        if verts is None or edges is None or len(verts) == 0 or len(edges) == 0:
+            continue
+        valid_vertex.append(np.asarray(verts))
+        valid_simplex.append(np.asarray(edges))
+
     fault_frame = frame.fault_frame
     if fault_frame is not None:
         for fault in fault_frame.fault_elements:

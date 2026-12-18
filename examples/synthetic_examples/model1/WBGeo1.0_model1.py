@@ -296,7 +296,6 @@ fluid = FluidProperties(
 
 golem_problem = GolemHydrothermalProblemBuilder(
     mesh_results=mesh_explicit_unstructured,
-    geomodel_result=structural_model_result,
     rock_properties=rock_properties,
     fluid=fluid,
     p_top=0.0,
@@ -341,7 +340,6 @@ with open(cwd + "/examples/synthetic_examples/model1/input_data/simulation_files
 custom_golem_problem = GolemCustomBuilder(
     input_file_contents=custom_golem_input,
     mesh_results=mesh_explicit_unstructured,
-    geomodel_result=structural_model_result,
 )
 plot_builder_materials(custom_golem_problem, show_edges=True)
 plot_builder_materials(custom_golem_problem, property_name="porosity_initial")
@@ -429,7 +427,6 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(500, 500, 500), normal=
 #     problem=GolemCustomBuilder(
 #         input_file_contents=reservoir_input,
 #         mesh_results=reservoir_mesh,
-#         geomodel_result=structural_model_result,
 #     ),
 #     image_name=golem_image,
 #     workspace_dir=golem_workspace,
@@ -450,7 +447,6 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(500, 500, 500), normal=
 
 # builder = SfepyHydrothermalProblemBuilder(
 #     mesh_results=mesh_explicit_unstructured,
-#     geomodel_result=structural_model_result,
 #     rock_properties=rock_properties,
 #     fluid=fluid,
 #     include_flow=True,
@@ -489,7 +485,6 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(500, 500, 500), normal=
 # custom_builder = SfepyCustomBuilder(
 #     input_file_contents=custom_input_file_contents,
 #     mesh_results=mesh_explicit_unstructured,
-#     geomodel_result=structural_model_result,
 # )
 # plot_builder_materials(custom_builder)
 # plot_builder_materials(custom_builder, property_name="porosity")
@@ -571,7 +566,6 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(500, 500, 500), normal=
 # (mesh_results=mesh_octree_informed in GolemHydrothermalProblemBuilder, section 3.2)
 # builder_octree = SfepyHydrothermalProblemBuilder(
 #     mesh_results=mesh_octree_informed,
-#     geomodel_result=structural_model_result_octree,
 #     rock_properties=rock_properties,
 #     fluid=fluid,
 #     include_flow=True,
@@ -775,7 +769,6 @@ outer_results = run_simulation_golem(
     problem=GolemCustomBuilder(
         input_file_contents=outer_input,
         mesh_results=mesh1,
-        geomodel_result=structural_model_result,
         print_linear_residuals=True,
     ),
     image_name=golem_image,
@@ -806,7 +799,6 @@ inner_results = run_simulation_golem(
     problem=GolemCustomBuilder(
         input_file_contents=inner_input,
         mesh_results=mesh2,
-        geomodel_result=structural_model_result,
         earlier_values=inner_values,
         print_linear_residuals=True,
     ),
@@ -825,7 +817,6 @@ inner_results = run_simulation_golem(
 # inner_generated = run_simulation_golem(
 #     problem=GolemHydrothermalProblemBuilder(
 #         mesh_results=mesh2,
-#         geomodel_result=structural_model_result,
 #         rock_properties=rock_properties,
 #         earlier_values=inner_values,
 #     ),
@@ -837,7 +828,6 @@ inner_results = run_simulation_golem(
 # The same with SfePy (the earlier results may come from either solver):
 # inner_sfepy = run_simulation_sfepy(SfepyHydrothermalProblemBuilder(
 #     mesh_results=mesh2,
-#     geomodel_result=structural_model_result,
 #     rock_properties=rock_properties,
 #     linear_solver="iterative",
 #     earlier_values=earlier_values_for_mesh(outer_results, mesh2),

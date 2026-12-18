@@ -12,8 +12,8 @@
 #   mesh_size 80, tolerance 50, curve_mesh_size 5,
 #   wells from engineering_objects/model_2_doublet_wells.csv,
 #   linear well refinement SizeMin 10, SizeMax 80, DistMin 10, DistMax 150.
-# Block ids: 1 basement, 2 rock1, 3 rock2, 4 rock3, 5 rock4, 6 fault, 7-8 wells.
-# Other mesh settings can change the block numbering; adapt the block ids in [Materials] then.
+# Blocks are referred to by name (rock units, the fault, well_1/well_2 in the order of the
+# well file), so the file keeps working when other mesh settings change the block order.
 
 [Mesh]
   [input_mesh]
@@ -123,7 +123,7 @@
 [Materials]
   [basement]
     type = GolemMaterialTHSUPG
-    block = '1'
+    block = 'basement'
     gravity_acceleration = 9.81
     porosity_initial = 0.02
     porosity_uo = porosity_constant
@@ -137,7 +137,7 @@
   []
   [rock1]
     type = GolemMaterialTHSUPG
-    block = '2'
+    block = 'rock1'
     gravity_acceleration = 9.81
     porosity_initial = 0.18
     porosity_uo = porosity_constant
@@ -151,7 +151,7 @@
   []
   [rock2]
     type = GolemMaterialTHSUPG
-    block = '3'
+    block = 'rock2'
     gravity_acceleration = 9.81
     porosity_initial = 0.08
     porosity_uo = porosity_constant
@@ -165,7 +165,7 @@
   []
   [rock3]
     type = GolemMaterialTHSUPG
-    block = '4'
+    block = 'rock3'
     gravity_acceleration = 9.81
     porosity_initial = 0.08
     porosity_uo = porosity_constant
@@ -179,7 +179,7 @@
   []
   [rock4]
     type = GolemMaterialTHSUPG
-    block = '5'
+    block = 'rock4'
     gravity_acceleration = 9.81
     porosity_initial = 0.05
     porosity_uo = porosity_constant
@@ -193,7 +193,7 @@
   []
   [fault]
     type = GolemMaterialTHSUPG
-    block = '6'
+    block = 'fault'
     material_type = FRAC
     gravity_acceleration = 9.81
     fracture_aperture_uo = fault_aperture
@@ -209,7 +209,7 @@
   []
   [wells]
     type = GolemMaterialTHSUPG
-    block = '7 8'
+    block = 'well_1 well_2'
     material_type = well
     gravity_acceleration = 9.81
     scaling_factor_initial = 0.1

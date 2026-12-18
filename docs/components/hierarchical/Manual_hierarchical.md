@@ -472,14 +472,13 @@ is refused (pre-check in the Workbench, error in scripts).
 
 ```python
 outer_results = run_simulation_golem(
-    problem=GolemHydrothermalProblemBuilder(mesh_results=mesh1, geomodel_result=outer_structural_model_result),
+    problem=GolemHydrothermalProblemBuilder(mesh_results=mesh1),
     image_name=golem_image, workspace_dir=golem_workspace, nproc=4,
 )
 inner_values = earlier_values_for_mesh(outer_results, mesh2, use="initial_and_boundary")
 inner_results = run_simulation_golem(
     problem=GolemHydrothermalProblemBuilder(
         mesh_results=mesh2,
-        geomodel_result=inner_structural_model_result,
         earlier_values=inner_values,
     ),
     image_name=golem_image, workspace_dir=golem_workspace, nproc=4,
@@ -521,7 +520,6 @@ inner_results = run_simulation_golem(
     problem=GolemCustomBuilder(
         input_file_contents=inner_input,
         mesh_results=mesh2,
-        geomodel_result=inner_structural_model_result,
         earlier_values=earlier_values_for_mesh(outer_results, mesh2),
     ),
     image_name=golem_image, workspace_dir=golem_workspace, nproc=4,

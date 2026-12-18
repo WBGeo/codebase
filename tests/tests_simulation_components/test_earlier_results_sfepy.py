@@ -161,24 +161,22 @@ def test_model1_coarse_to_fine(model1_implicit_mesh, model1_structural_result):
 
 @pytest.mark.integration
 @pytest.mark.slow
-def test_faulted_model2_coarse_to_fine_with_fault_zone(model2_implicit_mesh, model2_faulted_structural_result,
-                                                       build_model2_structural_result):
-    """A finer model around the fault: the fault zone is a separate, more
-    permeable material in both models."""
+def test_faulted_model2_coarse_to_fine_with_fault_zone(model2_zone_implicit_mesh, build_model2_structural_result):
+    """A finer model around the fault: the fault's damage zone is a separate,
+    more permeable rock unit in both models."""
     # 10x the rock: at 100x, plain Galerkin oscillates already in the coarse model.
-    zone = RockUnitProperties(name="fault_zone", permeability=1e-13)
-    common = dict(linear_solver="direct", end_time=5e9, num_steps=2, fault_zone_properties=zone)
-    coarse = run_simulation_sfepy(SfepyHydrothermalProblemBuilder(
-        mesh_results=model2_implicit_mesh, geomodel_result=model2_faulted_structural_result, **common))
+    zone = RockUnitProperties(name="fault_damage_zone", permeability=1e-13)
+    common = dict(linear_solver="direct", end_time=5e9, num_steps=2, rock_properties={"fault_damage_zone": zone})
+    coarse = run_simulation_sfepy(SfepyHydrothermalProblemBuilder(mesh_results=model2_zone_implicit_mesh, **common))
 
     fine_sm = build_model2_structural_result(
+        damage_zone_margin=100.0,
         grid=RegularGrid(extent=(700, 1800, 150, 850, 50, 950), resolution=(22, 14, 16)))
     fine_mesh = create_implicit_structured_mesh(geomodel_result=fine_sm)
     values = earlier_values_for_mesh(coarse, fine_mesh)
-    fine = run_simulation_sfepy(SfepyHydrothermalProblemBuilder(
-        mesh_results=fine_mesh, geomodel_result=fine_sm, earlier_values=values, **common))
+    fine = run_simulation_sfepy(SfepyHydrothermalProblemBuilder(mesh_results=fine_mesh, earlier_values=values, **common))
     _check_fine_run(fine, fine_mesh, values, coarse)
-    assert "fault_zone" in fine.block_names.values()
+    assert "fault_damage_zone" in fine.block_names.values()
     # The fine model sees the same fault as the coarse one: its pressure stays close.
     idx = _match_nodes(fine, fine_mesh)
     t = max(fine.nodes_by_time)
