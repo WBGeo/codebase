@@ -34,7 +34,8 @@ def model1_implicit_mesh(model1_structural_result):
     return create_implicit_structured_mesh(geomodel_result=model1_structural_result)
 
 
-def _build_model2_structural_result(*, restrict_fault_to_older_group: bool = False, grid=None):
+def _build_model2_structural_result(*, restrict_fault_to_older_group: bool = False,
+                                    damage_zone_margin: float = 0.0, grid=None):
     """Small (30x15x15), faulted structural model (1 fault, 2 stratigraphic groups).
 
     restrict_fault_to_older_group must be applied (via set_fault_activity_by_group)
@@ -64,6 +65,8 @@ def _build_model2_structural_result(*, restrict_fault_to_older_group: bool = Fal
     )
     if restrict_fault_to_older_group:
         frame.set_fault_activity_by_group("fault", "Strat_Series1")
+    if damage_zone_margin:
+        frame.set_fault_damage_zone("fault", damage_zone_margin)
     return general.compute_structural_model(frame, extract_meshes=True, verbose=False)
 
 
@@ -88,6 +91,24 @@ def model2_implicit_mesh(model2_faulted_structural_result):
 @pytest.fixture(scope="module")
 def model2_implicit_mesh_restricted_activity(model2_faulted_structural_result_restricted_activity):
     return create_implicit_structured_mesh(geomodel_result=model2_faulted_structural_result_restricted_activity)
+
+
+@pytest.fixture(scope="module")
+def model2_zone_structural_result():
+    """model2_faulted_structural_result with a 100 m damage zone around the fault (fault_damage_zone)."""
+    return _build_model2_structural_result(damage_zone_margin=100.0)
+
+
+@pytest.fixture(scope="module")
+def model2_zone_implicit_mesh(model2_zone_structural_result):
+    return create_implicit_structured_mesh(geomodel_result=model2_zone_structural_result)
+
+
+@pytest.fixture(scope="module")
+def model2_zone_unstructured_mesh(model2_zone_structural_result):
+    from core.meshing_components.explicit.unstructured.mesh_data import create_unstructured_mesh_data
+    return create_unstructured_mesh_data(geomodel_result=model2_zone_structural_result, tolerance=50,
+                                         mesh_size=100, curve_mesh_size=5)
 
 
 @pytest.fixture(scope="module")
@@ -116,6 +137,20 @@ def model2_octree_structural_result():
     """Model 2 (1 fault, 2 groups) on a small OctreeGrid (20 x 8 x 8 finest cells)."""
     return _build_model2_structural_result(
         grid=OctreeGrid(extent=(0, 2500, 0, 1000, 0, 1000), base_resolution=(5, 2, 2), max_level=2))
+
+
+@pytest.fixture(scope="module")
+def model2_octree_zone_structural_result():
+    """model2_octree_structural_result with a 150 m damage zone around the fault."""
+    return _build_model2_structural_result(
+        damage_zone_margin=150.0,
+        grid=OctreeGrid(extent=(0, 2500, 0, 1000, 0, 1000), base_resolution=(5, 2, 2), max_level=2))
+
+
+@pytest.fixture(scope="module")
+def model2_octree_zone_informed_mesh(model2_octree_zone_structural_result):
+    """Octree-informed structured mesh of model2_octree_zone_structural_result."""
+    return create_octree_informed_structured_mesh(model2_octree_zone_structural_result)
 
 
 @pytest.fixture(scope="module")

@@ -17,8 +17,7 @@ any literal enumerated vertex-id list. It uses only:
   - map_mat_id_to_lithology / enumerate_rock_units -- public, standalone
     helper functions in sfepy_model_builder.py, documented as
     reusable by any caller wanting the same mesh-block/lithology cell
-    selection a custom file needs (no fault zone here, so
-    compute_fault_zone_cell_mask isn't needed -- model1 has no faults).
+    selection a custom file needs (model1 has no faults).
   - RockUnitProperties.effective_conductivity/effective_heat_capacity --
     public methods on a public pydantic model.
   - SfePy's own coordinate-based boundary selectors ('vertices in (z < ...)'),
@@ -110,7 +109,7 @@ Then:
     from core.simulation_components.simulation_packages.sfepy.sfepy_run import run_simulation_sfepy
     custom_builder = SfepyCustomBuilder(
         input_file_contents=open("custom_hydrothermal.py").read(),
-        mesh_results=mesh_implicit_structured, geomodel_result=structural_model_result,
+        mesh_results=mesh_implicit_structured,
         print_linear_residuals=True,
     )
     result = run_simulation_sfepy(custom_builder)

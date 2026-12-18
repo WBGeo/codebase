@@ -139,8 +139,6 @@ def _run_sfepy_input_file(
     mesh_results: MeshResults,
     mesh_type_code: str,
     output_dir: Optional[str] = None,
-    fault_zone_cell_mask: Optional[np.ndarray] = None,
-    fault_group_id: Optional[int] = None,
     stream_output: bool = False,
 ) -> SfepyOutputType:
     """
@@ -150,16 +148,6 @@ def _run_sfepy_input_file(
     the call site); stdout is carried separately by callers that want it
     (see run_simulation_sfepy()'s SimulationResults.solver_output), since
     load_vtk_results() itself only cares about the VTK files on disk.
-
-    fault_zone_cell_mask/fault_group_id (both from
-    SfepyHydrothermalProblemBuilder, both None if no fault zone is active):
-    boolean array (one entry per mesh cell, concatenated in mesh_results
-    .elements block order) and the extra material group id it maps to.
-    When given, cells where the mask is True get their `mat_id` overridden
-    from their host block's index to fault_group_id, pulling them into
-    their own SfePy region (Omega_fault in the generated input files)
-    instead of their host lithology's -- this is the only place mat_id
-    actually gets assigned, so it's the one place that override can happen.
 
     Converts mesh_results to the format SfePy actually reads (MeshResults
     -> Exodus buffer -> meshio round-trip, tagging each cell block with a
@@ -262,20 +250,7 @@ def _run_sfepy_input_file(
             _exodus.read.__closure__,
         )
         mesh = local_exodus_reader(tmp_exo_path)
-        mat_ids = []
-        offset = 0
-        for i, cell_block in enumerate(mesh.cells):
-            n = len(cell_block.data)
-            ids = np.full(n, i, dtype=int)
-            if fault_zone_cell_mask is not None:
-                # Relabels in place -- does NOT reorder cells, so this stays
-                # consistent with SfepyHydrothermalProblemBuilder.compute_darcy_velocity()'s
-                # matching per-block mask split (both preserve each cell's
-                # relative/global order, just partition it by group).
-                block_mask = fault_zone_cell_mask[offset:offset + n]
-                ids[block_mask] = fault_group_id
-            mat_ids.append(ids)
-            offset += n
+        mat_ids = [np.full(len(cell_block.data), i, dtype=int) for i, cell_block in enumerate(mesh.cells)]
         mesh.cells, mat_ids = _merge_consecutive_cell_blocks(mesh.cells, mat_ids)
         mesh.cell_data = {"mat_id": mat_ids}
         mesh.write(tmp_mesh_path, file_format="medit")
@@ -439,7 +414,6 @@ def _run_hydrothermal_problem(
             builder.build_pressure_input_file(pressure_file)
             p_out = _run_sfepy_input_file(
                 pressure_file, builder.mesh_results, mesh_type_code, output_dir=pressure_output_dir,
-                fault_zone_cell_mask=builder.fault_zone_cell_mask, fault_group_id=builder.fault_group_id,
                 stream_output=stream_output,
             )
             pressure_sim = load_vtk_results(p_out)
@@ -461,7 +435,6 @@ def _run_hydrothermal_problem(
         builder.build_heat_input_file(heat_file, velocity_npz)
         t_out = _run_sfepy_input_file(
             heat_file, builder.mesh_results, mesh_type_code, output_dir=heat_output_dir,
-            fault_zone_cell_mask=builder.fault_zone_cell_mask, fault_group_id=builder.fault_group_id,
             stream_output=stream_output,
         )
         heat_sim = load_vtk_results(t_out)
@@ -504,8 +477,6 @@ def _run_hydrothermal_problem(
         merged.block_names = {
             mat_id: builder._lithology_name(lith_id) for mat_id, lith_id in builder.mat_id_to_lithology.items()
         }
-        if builder.fault_group_id is not None:
-            merged.block_names[builder.fault_group_id] = builder.fault_zone_properties.name
         return merged
     finally:
         if keep_files_dir is None:
@@ -527,11 +498,7 @@ def _run_custom_sfepy_problem(
     velocity hand-off, no merge step, unlike _run_hydrothermal_problem's
     two-stage sequence. The file is assumed to already contain all
     staging/sequencing logic and to write out everything it needs in one
-    sfepy-run invocation. problem.fault_zone_cell_mask/fault_group_id
-    (both None unless SfepyCustomBuilder.fault_zone_n_voxels was set) are
-    passed through to _run_sfepy_input_file the same way
-    _run_hydrothermal_problem already does -- the mat_id relabeling itself
-    is entirely generic, not SfepyHydrothermalProblemBuilder-specific.
+    sfepy-run invocation.
 
     The returned SimulationResults.solver_output carries the raw solver
     output under the "custom" key, same purpose as
@@ -559,11 +526,11 @@ def _run_custom_sfepy_problem(
     input_file = _path("custom.py")
     mesh_type_code = MESH_TYPE_CODES[problem.mesh_type]
     try:
+        resolved = problem.resolved_input_file_contents()
         with open(input_file, "w") as f:
-            f.write(problem.input_file_contents)
+            f.write(resolved)
         out = _run_sfepy_input_file(
             input_file, problem.mesh_results, mesh_type_code, output_dir=output_dir,
-            fault_zone_cell_mask=problem.fault_zone_cell_mask, fault_group_id=problem.fault_group_id,
             stream_output=stream_output,
         )
         sim = load_vtk_results(out)
@@ -571,13 +538,14 @@ def _run_custom_sfepy_problem(
             raise RuntimeError("Custom SfePy input file produced no SfePy output (0 VTK files).")
         sim.solver = "sfepy"
         sim.solver_output = {"custom": out.stdout}
-        sim.input_files = {"custom.py": problem.input_file_contents}
-        if problem.geomodel_result is not None:
+        sim.input_files = {"custom.py": resolved}
+        mesh_names = problem.mesh_results.block_names
+        if mesh_names is not None:
+            sim.block_names = {mat_id: mesh_names[mat_id] for mat_id in problem.mat_id_to_lithology}
+        elif problem.geomodel_result is not None:
             lith_names = dict(enumerate_rock_units(problem.geomodel_result))
             sim.block_names = {mat_id: lith_names[lith_id]
                                for mat_id, lith_id in problem.mat_id_to_lithology.items() if lith_id in lith_names}
-        if problem.fault_group_id is not None:
-            sim.block_names[problem.fault_group_id] = "fault_zone"
         return sim
     finally:
         if keep_files_dir is None:

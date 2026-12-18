@@ -30,8 +30,7 @@ The Workbench currently provides five problem-building routes.
 
 ### SfePy problem definitions
 
-**SfePy Hydrothermal Problem** --- auto-generated from the mesh and structural
-model. Material regions and boundary regions are inferred from the
+**SfePy Hydrothermal Problem** --- auto-generated from the mesh. Material regions and boundary regions are inferred from the
 lithology mapping and mesh information. The built-in formulation solves
 simplified single-phase Darcy flow followed by advective-conductive heat
 transport.
@@ -44,7 +43,7 @@ variables, materials, equations and solvers.
 ### GOLEM problem definitions
 
 **GOLEM Hydrothermal Problem** --- auto-generates a GOLEM
-hydrothermal problem from a WBGeo mesh, structural model, rock
+hydrothermal problem from a WBGeo mesh, rock
 properties, fluid properties, boundary conditions, and optional fault
 properties.
 
@@ -66,23 +65,87 @@ heat capacity, depending on the solver-specific builder. Fluid
 properties include viscosity, thermal_conductivity, density, and
 heat_capacity.
 
+### What the builders read from the mesh
+
+The SfePy and GOLEM hydrothermal and custom builders need only the mesh:
+every WBGeo mesh carries the rock units of its structural model (names,
+colours, structural groups, damage zones and the fault each belongs to),
+the faults and the block names. The extent comes from the mesh nodes. The
+GOLEM simple reservoir builder still takes the structural model, because
+it creates its own mesh.
+
+Meshes created before this information existed still work in Python:
+pass `geomodel_result=...` to the builder, or the builders fall back to
+what the block names tell. In the Workbench, recompute such a mesh.
+
+### Mesh block names
+
+Every mesh names its element blocks, so custom input files can refer to
+a block by name instead of by number. Block numbers change with the
+mesh: an unstructured mesh, for example, orders its rock units differently
+from an implicit mesh, and a damage zone adds a block.
+
+| Block | Name |
+| --- | --- |
+| Rock unit (volume) | the formation or damage zone name, e.g. `rock1`, `fault_damage_zone`; `basement` for the basement |
+| Fault surface (2D, unstructured mesh) | the fault name, e.g. `fault`; further pieces of the same fault `fault_2`, ... |
+| Well, source | `well_1`, `well_2`, ... and `source_1`, ... in input order |
+| Boundary (unstructured mesh) | `boundary_xmin`, `boundary_xmax`, ..., `boundary_zmax` |
+
+Spaces and special characters in a name become `_`; names longer than 32
+characters are cut. The names are stored on the mesh
+(`MeshResults.block_names`) and written to the Exodus file. Use them as:
+
+-   **GOLEM**: `block = 'rock1'`, also mixed with numbers and several per
+    material: `block = 'basement fault_damage_zone'`.
+-   **SfePy**: `'cells of group rock1'`; the builder replaces the name by the
+    group number before SfePy runs.
+
+An unknown name stops the build with a list of the mesh's block names.
+Meshes created before block names existed have none; refer to their
+blocks by number.
+
 ### Fault representation
 
 Fault handling is an important difference between the two solver
 pipelines.
 
-In the built-in **SfePy** workflow, faults are represented as a
-**volumetric damage zone**. Mesh cells within a specified distance of
-the fault trace are reassigned to a fault-zone material. This is a
-simplified representation of a sealing or conductive fault zone rather
-than an explicit lower-dimensional discontinuity.
+Faults can enter a simulation in two ways: as a **fault damage zone**, a
+rock unit of its own set in the structural model (see the
+[structural modeling manual](../structural_modeling/Manual_structural_modeling.md#fault-damage-zones)),
+and as the **2D fault surface** (fault core) of an explicit unstructured mesh.
 
-In **GOLEM**, an explicit unstructured mesh can contain exported **2D
-fault element blocks**. `GolemFaultProperties` can then be assigned to
-those fault blocks, including an aperture used for the lower-dimensional
-fault formulation. This makes the GOLEM route suitable when the
-explicitly meshed fault surface should participate in the numerical
-model.
+In the built-in **SfePy** workflow, faults act only through their damage
+zones: SfePy has no fault elements. A damage zone is a lithology like any
+other, with its own entry in the rock properties (`<fault>_damage_zone`).
+Faults without a damage zone are not considered; the builder logs a warning
+naming them.
+
+In **GOLEM**, an explicit unstructured mesh contains exported **2D fault
+element blocks**. `GolemFaultProperties` can then be assigned to those
+fault blocks, including an aperture used for the lower-dimensional fault
+formulation. A fault with a damage zone has both: the zone as a volume with
+its own rock properties, and the 2D fault core inside it. A fault without a
+damage zone is the 2D fault only.
+
+A fault with a damage zone can also be simulated by its **zone only**: the
+GOLEM builder then leaves the fault's 2D core out of the simulation (the mesh
+itself is unchanged; GOLEM deletes the block when it reads the mesh). The
+builder finds each fault's 2D block by its position on the fault surface of
+the structural model. A damage zone modelled in the structural model replaces
+the formations in its cells, so a simulation of such a fault with only its 2D
+core (without the zone) is not possible; remove the zone in the structural
+model instead.
+
+Only the **unstructured mesh** contains 2D fault blocks. With an implicit or
+structured mesh, GOLEM simulates a fault with a damage zone as zone only, and
+a fault without a damage zone only through the offset of the rock units; the
+builder logs a warning naming these faults.
+
+| Fault in the structural model | SfePy | GOLEM, unstructured mesh | GOLEM, implicit or structured mesh |
+|---|---|---|---|
+| with damage zone | zone | zone + 2D core (default) or zone only | zone only (warning) |
+| without damage zone | not considered (warning) | 2D fault only | not considered (warning) |
 
 ### Solver execution
 
@@ -130,22 +193,15 @@ Choose the builder corresponding to the solver and model type.
 
 > **Workbench component:** `Build SfePy Hydrothermal Problem`
 
-In the Workbench, this component requires connections to both a mesh and
-the structural model used to generate that mesh.
+In the Workbench, this component needs only a mesh (see
+[What the builders read from the mesh](#what-the-builders-read-from-the-mesh)).
 
 The component accepts the following parameters:
 -   **`options`** (by clicking on **Update Controls**): Per-rock-unit properties (porosity,
-    permeability, thermal conductivity, volumetric heat capacity),
-    global fluid properties, and fault-zone properties.
+    permeability, thermal conductivity, volumetric heat capacity; fault
+    damage zones are rock units too) and global fluid properties.
 -   **`include_flow`** *(optional)*: If `False`, skips the pressure
     stage and solves pure heat conduction only. Default `True`.
--   **`enable_fault_zone`** *(optional)*: If `True`, gives cells near
-    any fault their own material (the fault-zone properties from
-    `options`) instead of treating them as ordinary lithology. Has no
-    effect if the structural model has no faults. Default `False`.
--   **`fault_zone_n_voxels`** *(optional)*: Width of the fault damage
-    zone, in structural-grid cells (the finest cells on an Octree Grid).
-    Default `1`.
 -   **`p_top`**, **`p_bottom`** *(optional)*: Pressure boundary values
     at the model top/bottom, in Pa. Default `p_top=0.0`, `p_bottom=1e6`.
 -   **`t_top`**, **`t_bottom`** *(optional)*: Temperature boundary
@@ -168,11 +224,11 @@ The component accepts the following parameters:
     Maximum iterations and relative residual tolerance for the iterative
     linear solver. Default `500` and `1e-8`.
 
-In the codebase, the mesh and structural model are provided through two
-additional parameters:
+In the codebase, the mesh is provided through an additional parameter:
 -   **`mesh_results`**: The mesh to solve on (implicit, structured,
     unstructured, or octree-informed structured).
--   **`geomodel_result`**: The structural model.
+-   **`geomodel_result`** *(optional)*: Only for meshes created before
+    meshes carried their rock units.
 
 Example call in the codebase:
 
@@ -186,7 +242,6 @@ fluid = FluidProperties(mu=1.0e-3, k_fluid=15, rho_c_fluid=2400000)
 
 builder = SfepyHydrothermalProblemBuilder(
     mesh_results=mesh_implicit_structured,
-    geomodel_result=structural_model_result,
     rock_properties=rock_properties,
     fluid=fluid,
     include_flow=True,
@@ -200,34 +255,30 @@ permeability, thermal conductivity, and heat capacity; `fluid` describes
 the pore fluid. `end_time=5e11` overrides the default diffusion-timescale
 estimate for the heat stage's end time, solved over `num_steps=3` steps.
 
-A faulted model additionally enables the damage zone:
+For a faulted model, give the fault a damage zone in the structural model
+(`frame.set_fault_damage_zone("fault", 60)` before computing it) and add the
+zone's properties like those of any rock unit:
 
 ``` python
-fault_zone_properties = RockUnitProperties(
-    name="fault_zone", porosity=0.02, permeability=1e-19, k_solid=0.5, rho_c_solid=2300000
-)
-
-builder = SfepyHydrothermalProblemBuilder(
-    mesh_results=mesh_explicit_unstructured,
-    geomodel_result=structural_model_result,
-    rock_properties=rock_properties,
-    fluid=fluid,
-    fault_zone_properties=fault_zone_properties,
-    fault_zone_n_voxels=1,
+rock_properties["fault_damage_zone"] = RockUnitProperties(
+    name="fault_damage_zone", porosity=0.02, permeability=1e-19, k_solid=0.5, rho_c_solid=2300000
 )
 ```
 
 This gives the fault a low porosity/permeability --- a sealing fault.
 Raising `permeability` above the surrounding rock instead represents a
-fracture-enhanced conduit.
+fracture-enhanced conduit. With damage zones and the PETSc solver, the
+pressure stage uses algebraic multigrid, which copes with the permeability
+contrast; without PETSc, `linear_solver="direct"` is the safer choice for
+strong contrasts.
 
 **SfePy hydrothermal problem limitations:**
 
 -   The built-in model uses a single fluid phase.
 -   Pressure-to-temperature coupling is one-way; temperature does not
     feed back into the flow field.
--   Faults are represented as a combined volumetric damage zone rather
-    than explicit interface elements.
+-   Faults act only through their damage zones (no interface elements);
+    faults without a damage zone are not considered.
 -   Engineering objects such as wells and point sources cannot be
     physically solved by this built-in workflow.
 
@@ -236,24 +287,21 @@ fracture-enhanced conduit.
 > **Workbench component:** `Build SfePy Custom Problem`
 
 This component brings a complete SfePy `.py` input into the Workbench.
-In the Workbench, this component requires connections to both a mesh and
-the structural model used to generate that mesh.
+In the Workbench, this component needs only a mesh (see
+[What the builders read from the mesh](#what-the-builders-read-from-the-mesh)).
 
 The component accepts the following parameters:
--   **`input_file`**: Path to a complete SfePy input file (`.py`).
--   **`fault_zone_n_voxels`** *(optional)*: If set, gives cells within
-    this many structural-grid cells (finest cells on an Octree Grid) of
-    any active fault's surface their
-    own region id --- the same damage-zone cell selection
-    `Build SfePy Hydrothermal Problem` uses, referenceable from the custom
-    file as `cells of group N`.
+-   **`input_file`**: Path to a complete SfePy input file (`.py`). A fault
+    damage zone is a lithology with its own mesh group, referenced like any
+    other: by number (`cells of group N`) or by name
+    (`cells of group fault_damage_zone`, see [Mesh block names](#mesh-block-names)).
 
-In the codebase, the mesh and structural model are provided through two
-additional parameters:
+In the codebase, the mesh is provided through an additional parameter:
 
 -   **`mesh_results`**: The mesh to solve on. Meshes containing wells or
     sources are rejected --- not supported by this component.
--   **`geomodel_result`**: The structural model.
+-   **`geomodel_result`** *(optional)*: Only for meshes created before
+    meshes carried their rock units.
 
 In the codebase, the properties configured through **`options`** in the
 Workbench are provided through three separate parameters:
@@ -261,8 +309,6 @@ Workbench are provided through three separate parameters:
 - **`rock_properties`**: Per-rock-unit hydrothermal properties,
   defined using `RockUnitProperties`.
 - **`fluid`**: Fluid properties, defined using `FluidProperties`.
-- **`fault_zone_properties`** *(optional)*: Properties of the
-  volumetric fault damage zone, defined using `RockUnitProperties`.
 
 The builder validates the mesh type, lithology mapping, and referenced cell
 groups. The equations, material definitions, and solver settings are validated by 
@@ -277,14 +323,12 @@ with open("examples/synthetic_examples/model1/input_data/simulation_files/custom
 custom_builder = SfepyCustomBuilder(
     input_file_contents=custom_input_file_contents,
     mesh_results=mesh_implicit_structured,
-    geomodel_result=structural_model_result,
 )
 ```
 
 **SfePy custom problem limitations:**
 
--   Faults can only be represented as a combined volumetric damage zone
-    rather than explicit interface elements.
+-   Faults act only through their damage zones (no interface elements).
 -   Engineering objects such as wells and point sources cannot be
     physically solved. Only 3D elements can be solved. 
 
@@ -293,16 +337,21 @@ custom_builder = SfepyCustomBuilder(
 > **Workbench component:** `Build GOLEM Hydrothermal Problem`
 
 This component constructs a `GolemHydrothermalProblemBuilder` from a
-WBGeo mesh and structural model. It uses rock and fluid properties
+WBGeo mesh. It uses rock and fluid properties
 analogous to the SfePy hydrothermal workflow, while supporting explicit
 GOLEM fault properties when suitable 2D fault blocks are present in an
 unstructured mesh.
-In the Workbench, this component requires connections to both a mesh and
-the structural model used to generate that mesh.
+In the Workbench, this component needs only a mesh (see
+[What the builders read from the mesh](#what-the-builders-read-from-the-mesh)).
 Important inputs and controls in Workbench include:
 -   **`options`** (by clicking on **Update Controls**): Per-rock-unit properties (porosity,
-    permeability, thermal conductivity, volumetric heat capacity),
-    global fluid properties, and fault-zone properties.
+    permeability, thermal conductivity, volumetric heat capacity; fault
+    damage zones are rock units too), global fluid properties, the
+    properties of the 2D faults (fault cores), and for each fault with a
+    damage zone whether it is simulated as **zone + core** (default) or
+    **zone only**. With a mesh without 2D faults (implicit or structured),
+    the form shows a note instead of this choice: the zones are simulated as
+    zone only.
 -   **`p_top`**, **`p_bottom`**: Pressure boundary values.
 -   **`t_top`**, **`t_bottom`**: Temperature boundary values.
 -   **initial pressure / temperature**: Initial-state controls.
@@ -314,17 +363,21 @@ Important inputs and controls in Workbench include:
 -   **`print_linear_residuals`**: Include GOLEM's linear residuals in
     the solver output. Default `False`.
 
-In the codebase, the mesh and structural model are provided through two
-additional parameters:
+In the codebase, the mesh is provided through an additional parameter:
 -   **`mesh_results`**: Mesh used by GOLEM (implicit, structured,
     unstructured, or octree-informed structured).
--   **`geomodel_result`**: Structural model.
+-   **`geomodel_result`** *(optional)*: Only for meshes created before
+    meshes carried their rock units and block names.
 In the codebase, the properties configured through **`options`** in the
 Workbench are provided through three separate parameters:
 -   **rock properties**: Geological-unit hydrothermal properties.
 -   **fluid properties**: Properties of the fluid phase.
 -   **fault properties**: `GolemFaultProperties` for explicit 2D fault
-    blocks.
+    blocks: one template for all of them, or one entry per fault, keyed by
+    fault name.
+-   **`zone_only_faults`** *(optional)*: Faults simulated by their damage
+    zone only (their 2D core is left out); each needs a damage zone in the
+    structural model.
 
 Example call in the codebase:
 
@@ -362,7 +415,6 @@ golem_fault_properties = GolemFaultProperties(
 
 problem_golem = GolemHydrothermalProblemBuilder(
     mesh_results=mesh_explicit_unstructured,
-    geomodel_result=structural_model_result,
     rock_properties=rock_properties,
     fluid=fluid,
     fault_properties=golem_fault_properties,
@@ -660,8 +712,8 @@ reservoir_problem_model2 = GolemSimpleReservoirBuilder(
 > **Workbench component:** `Build GOLEM Custom Problem`
 
 It accepts a complete user-provided GOLEM `.i` file.
-In the Workbench, this component requires connections to both a mesh and
-the structural model used to generate that mesh.
+In the Workbench, this component needs only a mesh (see
+[What the builders read from the mesh](#what-the-builders-read-from-the-mesh)).
 
 
 The component accepts the following parameters in the Workbench:
@@ -689,7 +741,8 @@ plus the mesh and the following additional parameters:
 -   **`mesh_file_name`** *(optional)*: Specifies the filename used to stage an existing 
     Exodus mesh in the GOLEM run directory. This supports simulations using meshes 
     created externally or previously exported from the Workbench. The value must be a filename, not a path.
--   **`geomodel_result`** *(optional)*: Structural model results.
+-   **`geomodel_result`** *(optional)*: Only for meshes created before
+    meshes carried their rock units (lithology names in Plot Materials).
 
 The following mesh inputs are supported:
 
@@ -697,6 +750,21 @@ The following mesh inputs are supported:
 | --- | --- | --- |
 | `mesh_results=...` | `${GOLEM_MESH_FILE}` | Use the WBGeo mesh. |
 | `mesh_file="/path/to/mesh.exo"` | `${GOLEM_MESH_FILE}` | Use an existing mesh file. |
+
+Materials can refer to the blocks of a WBGeo mesh by name, e.g.
+`block = 'rock1'` (see [Mesh block names](#mesh-block-names)).
+
+With a WBGeo mesh, the builder checks the file against the mesh when the
+problem is built, before any simulation starts: the required blocks
+(`[Mesh]`, `[Variables]`, `[Kernels]`, `[Executioner]`, `[Outputs]`,
+`[BCs]`, `[Materials]`) are present, every block number or name in
+`[Materials]` exists on the mesh, and every mesh block gets a material
+(blocks removed by a `BlockDeletionGenerator` excepted). A file written
+for a different mesh therefore fails at this step. Boundaries such as
+`top` or `bottom` are created in the `.i` file itself (e.g. by a
+`SideSetsFromNormalsGenerator`) and are left to GOLEM, as are the
+physics and solver settings. With `mesh_file`, GOLEM checks the blocks
+against the file.
 
 Regardless of the selected mesh source, use `${GOLEM_MESH_FILE}` in the
  `.i` file to reference the mesh:
@@ -737,7 +805,6 @@ model_transient = GolemCustomBuilder(
     mesh_file=cwd
     + "/Groß_Schoenebeck/"
       "GS_steady_state/wbgeo_out.e",
-    geomodel_result=structural_model_result,
     print_linear_residuals=True,
 )
 ```
@@ -966,8 +1033,8 @@ The relevant inputs in the codebase are:
 Both simulators use the same colors and legend: lithologies get their
 structural-model colors (basement grey), faults are black, and the legend
 is grouped like the structural model plot. For a custom GOLEM input, each
-3D block also shows the lithology it belongs to, when the builder has a
-structural model.
+3D block also shows the lithology it belongs to. Colours and groups come
+with the mesh.
 
 Example calls in the codebase:
 

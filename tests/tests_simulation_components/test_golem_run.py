@@ -102,6 +102,35 @@ def test_validate_golem_input_rejects_missing_material_coverage(
         )
 
 
+def _with_block_names(content, mesh):
+    """Generated input with every 'block = <id>' replaced by the block's name."""
+    import re
+    return re.sub(r"(?m)^(\s*block = )'?([0-9 ]+?)'?$",
+                  lambda m: m.group(1) + "'" + " ".join(mesh.block_names[int(t) - 1] for t in m.group(2).split()) + "'",
+                  content)
+
+
+def test_validate_golem_input_accepts_block_names_of_the_mesh(
+    model1_implicit_mesh, model1_structural_result, tmp_path
+):
+    builder, content = _generated_hydro_input(model1_implicit_mesh, model1_structural_result, tmp_path)
+    named = _with_block_names(content, builder.mesh_results)
+    assert "block = 'rock1'" in named
+    golem_run.validate_golem_input(named, builder.mesh_results, builder.mesh_results.mesh_type)
+
+
+def test_validate_golem_input_lists_the_mesh_block_names_for_an_unknown_name(
+    model1_implicit_mesh, model1_structural_result, tmp_path
+):
+    builder, content = _generated_hydro_input(model1_implicit_mesh, model1_structural_result, tmp_path)
+    broken = _with_block_names(content, builder.mesh_results).replace("block = 'rock1'", "block = 'rock_one'", 1)
+    with pytest.raises(ValueError, match=r"'rock_one'.*basement, rock1"):
+        golem_run.validate_golem_input(broken, builder.mesh_results, builder.mesh_results.mesh_type)
+    unnamed = builder.mesh_results.model_copy(update={"block_names": None})
+    with pytest.raises(ValueError, match="the mesh has no block names"):
+        golem_run.validate_golem_input(_with_block_names(content, builder.mesh_results), unnamed, unnamed.mesh_type)
+
+
 def test_validate_golem_input_rejects_variable_without_kernel(
     model1_implicit_mesh, model1_structural_result, tmp_path
 ):

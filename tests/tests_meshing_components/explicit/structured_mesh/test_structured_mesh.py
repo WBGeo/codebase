@@ -74,6 +74,11 @@ class StructuredMeshTestCase(unittest.TestCase):
         self.assertFalse(np.isnan(nodes).any(), "NaNs in nodes")
         self.assertFalse(np.isinf(nodes).any(), "Infs in nodes")
 
+        # Blocks are named after the rock units (MeshResults.block_names)
+        units = {u.id: u.name for u in self.structural_model_result.structural_frame.lithology_units()}
+        self.assertEqual(mesh_generated.block_names,
+                         [units[int(ids[0])] for ids in mesh_generated.cell_data["block_id"]])
+
         # Bounds check
         self.assertTrue(
             np.all((nodes >= 0) & (nodes <= 1000)),

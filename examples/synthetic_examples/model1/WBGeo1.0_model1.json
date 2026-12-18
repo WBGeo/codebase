@@ -113,17 +113,13 @@
           "connected_port": "Mesh"
         },
         "1": {
-          "connected_comp": 542,
-          "connected_port": "structural_model"
-        },
-        "2": {
           "smartinput_value": "{\"root.fluid.mu\": 0.001, \"root.fluid.k_fluid\": 15, \"root.fluid.density\": 2000, \"root.fluid.heat_capacity\": 1200, \"root.rock_properties.basement.name\": \"basement\", \"root.rock_properties.basement.porosity\": 0.1, \"root.rock_properties.basement.permeability\": 1e-15, \"root.rock_properties.basement.k_solid\": 50, \"root.rock_properties.basement.density\": 3000, \"root.rock_properties.basement.heat_capacity\": 1300, \"root.rock_properties.rock1.name\": \"rock1\", \"root.rock_properties.rock1.porosity\": 0.3, \"root.rock_properties.rock1.permeability\": 1e-13, \"root.rock_properties.rock1.k_solid\": 10, \"root.rock_properties.rock1.density\": 1000, \"root.rock_properties.rock1.heat_capacity\": 800, \"root.rock_properties.rock2.name\": \"rock2\", \"root.rock_properties.rock2.porosity\": 0.2, \"root.rock_properties.rock2.permeability\": 1e-14, \"root.rock_properties.rock2.k_solid\": 20, \"root.rock_properties.rock2.density\": 2000, \"root.rock_properties.rock2.heat_capacity\": 1700}",
           "smartinput_form": "true"
         },
-        "10": {
+        "9": {
           "fixed_value": "500000000000.0"
         },
-        "11": {
+        "10": {
           "fixed_value": "5"
         }
       }

@@ -5,6 +5,7 @@ from meshio import CellBlock
 import core.simulation_components.simulation_packages.golem.golem_model_builder as golem_builder
 from core.object_components import MeshType
 from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import (
+    RockUnitProperties,
     SfepyHydrothermalProblemBuilder,
 )
 from core.simulation_components.simulation_packages.golem.golem_model_builder import (
@@ -52,6 +53,7 @@ def _synthetic_hydrothermal_unstructured_mesh(base_mesh, *, with_fault=True):
         update={
             "mesh_type": MeshType.UNSTRUCTURED,
             "elements": material_blocks + boundaries,
+            "block_names": None,
             "cell_data": {"block_id": block_ids},
         }
     )
@@ -98,6 +100,7 @@ def _synthetic_unstructured_mesh(base_mesh, *, include_geological_fault=False):
         update={
             "mesh_type": MeshType.UNSTRUCTURED,
             "elements": material_blocks + boundaries,
+            "block_names": None,
             "cell_data": {"block_id": block_ids},
         }
     )
@@ -131,15 +134,8 @@ def test_custom_golem_builder_rejects_unknown_mesh_type(model1_implicit_mesh):
 def test_custom_golem_builder_updates_existing_residual_flag(
     model1_implicit_mesh, tmp_path
 ):
-    content = (
-        "[Mesh]\n"
-        "  type = FileMeshGenerator\n"
-        "  file = ${GOLEM_MESH_FILE}\n"
-        "[]\n"
-        "[Outputs]\n"
-        "  print_linear_residuals = true\n"
-        "[]\n"
-    )
+    content = _custom_golem_input("${GOLEM_MESH_FILE}").replace(
+        "[Outputs]\n[]", "[Outputs]\n  print_linear_residuals = true\n[]")
     builder = GolemCustomBuilder(
         input_file_contents=content,
         mesh_results=model1_implicit_mesh,
@@ -156,14 +152,7 @@ def test_custom_golem_builder_updates_existing_residual_flag(
 def test_custom_golem_builder_injects_residual_flag_into_outputs(
     model1_implicit_mesh, tmp_path
 ):
-    content = (
-        "[Mesh]\n"
-        "  type = FileMeshGenerator\n"
-        "  file = ${GOLEM_MESH_FILE}\n"
-        "[]\n"
-        "[Outputs]\n"
-        "[]\n"
-    )
+    content = _custom_golem_input("${GOLEM_MESH_FILE}")
     builder = GolemCustomBuilder(
         input_file_contents=content,
         mesh_results=model1_implicit_mesh,
@@ -502,6 +491,26 @@ def _custom_golem_input(mesh_placeholder):
     )
 
 
+@pytest.mark.parametrize("materials, message", [
+    ("block = '1 2'", "have no material assignment: 3"),
+    ("block = '1 2 3 4'", "non-exportable mesh block ids: 4"),
+    ("block = '1 2 granite'", "Unknown material block name 'granite'"),
+])
+def test_custom_golem_file_is_checked_against_the_mesh_when_the_problem_is_built(
+    model1_implicit_mesh, materials, message
+):
+    """A file written for another mesh fails when the problem is built, not after the run started (#13)."""
+    content = _custom_golem_input("${GOLEM_MESH_FILE}").replace("block = '1 2 3'", materials)
+    with pytest.raises(ValueError, match=message):
+        GolemCustomBuilder(input_file_contents=content, mesh_results=model1_implicit_mesh)
+
+
+def test_custom_golem_file_may_use_the_block_names_of_the_mesh(model1_implicit_mesh):
+    names = " ".join(model1_implicit_mesh.block_names)
+    content = _custom_golem_input("${GOLEM_MESH_FILE}").replace("block = '1 2 3'", f"block = '{names}'")
+    GolemCustomBuilder(input_file_contents=content, mesh_results=model1_implicit_mesh)
+
+
 def test_custom_golem_builder_accepts_hierarchical_mesh1(model1_implicit_mesh):
     builder = GolemCustomBuilder(
         input_file_contents=_custom_golem_input("${GOLEM_MESH1_FILE}"),
@@ -610,18 +619,145 @@ def test_hydrothermal_gradient_uses_actual_mesh_nodes(
     assert "[initial_temperature]" in content
 
 
-def test_hydrothermal_unstructured_gradient_keeps_structural_extent(
-    model1_implicit_mesh, model1_structural_result
-):
+def test_hydrothermal_gradient_follows_the_mesh_nodes(model1_implicit_mesh):
+    """The temperature/pressure profile spans the mesh, also an unstructured one (no structural model needed)."""
     mesh = _synthetic_hydrothermal_unstructured_mesh(
         model1_implicit_mesh, with_fault=False
     )
+    builder = GolemHydrothermalProblemBuilder(mesh_results=mesh)
+    nodes = np.asarray(mesh.nodes, dtype=float)
+    assert builder.z_bottom == pytest.approx(nodes[:, 2].min())
+    assert builder.z_top == pytest.approx(nodes[:, 2].max())
+
+
+# -----------------------------------------------------------------------------
+# Fault damage zones: a volume with its own rock properties, the fault stays a 2D core
+# -----------------------------------------------------------------------------
+def test_hydrothermal_builder_gives_the_damage_zone_its_own_properties_and_keeps_the_fault_core(
+    model2_zone_structural_result, model2_zone_unstructured_mesh, tmp_path
+):
+    zone = model2_zone_structural_result.structural_frame.get_damage_zone("fault")
+    zone_props = RockUnitProperties(name=zone.name, porosity=0.0123, permeability=3.21e-17)
     builder = GolemHydrothermalProblemBuilder(
-        mesh_results=mesh, geomodel_result=model1_structural_result
+        mesh_results=model2_zone_unstructured_mesh,
+        geomodel_result=model2_zone_structural_result,
+        rock_properties={zone.name: zone_props},
+        fault_properties=GolemFaultProperties(name="fault", aperture=0.02),
     )
-    extent = model1_structural_result.structural_frame.grid.extent
-    assert builder.z_bottom == pytest.approx(extent[4])
-    assert builder.z_top == pytest.approx(extent[5])
+    assert zone.name in dict(builder.rock_units).values()
+    zone_blocks = [i for i in builder.volume_blocks if builder.block_lithology[i] == zone.id]
+    assert zone_blocks, "the damage zone has no volume block"
+    assert builder.fault_blocks, "the fault core (2D block) is missing"
+    path = tmp_path / "zone.i"
+    builder.build_input_file(str(path))
+    generated = path.read_text()
+    assert "3.21e-17" in generated and "0.0123" in generated  # the zone's own rock properties
+    assert "material_type = FRAC" in generated  # the fault core
+
+
+def test_hydrothermal_builder_matches_the_2d_block_to_its_fault(
+    model2_zone_structural_result, model2_zone_unstructured_mesh
+):
+    builder = GolemHydrothermalProblemBuilder(
+        mesh_results=model2_zone_unstructured_mesh, geomodel_result=model2_zone_structural_result,
+        fault_properties={"fault": GolemFaultProperties(name="fault", aperture=0.02)},
+    )
+    assert [builder.fault_block_faults[i] for i in builder.fault_blocks] == ["fault"]
+    assert list(builder.fault_properties) == ["fault"]
+    assert builder.dropped_fault_blocks == []
+
+
+def test_hydrothermal_builder_zone_only_leaves_the_fault_core_out(
+    model2_zone_structural_result, model2_zone_unstructured_mesh, tmp_path
+):
+    """Zone only: the mesh keeps its 2D block, GOLEM deletes it when reading the mesh."""
+    builder = GolemHydrothermalProblemBuilder(
+        mesh_results=model2_zone_unstructured_mesh, geomodel_result=model2_zone_structural_result,
+        fault_properties=GolemFaultProperties(name="fault", aperture=0.02),
+        zone_only_faults=["fault"],
+    )
+    assert builder.fault_blocks == []
+    assert len(builder.dropped_fault_blocks) == 1
+    assert model2_zone_unstructured_mesh.elements[builder.dropped_fault_blocks[0]].dim == 2
+    path = tmp_path / "zone_only.i"
+    builder.build_input_file(str(path))
+    generated = path.read_text()
+    assert "type = BlockDeletionGenerator" in generated
+    assert f"block = '{builder.dropped_fault_blocks[0] + 1}'" in generated
+    assert "material_type = FRAC" not in generated  # no fault core left
+
+
+def test_hydrothermal_builder_zone_only_needs_a_damage_zone(model2_faulted_structural_result, model2_implicit_mesh):
+    with pytest.raises(ValueError, match="no damage zone"):
+        GolemHydrothermalProblemBuilder(
+            mesh_results=model2_implicit_mesh, geomodel_result=model2_faulted_structural_result,
+            zone_only_faults=["fault"],
+        )
+
+
+# -----------------------------------------------------------------------------
+# Faults the mesh has no 2D block for: zone only, or not considered (warnings)
+# -----------------------------------------------------------------------------
+_BUILDER_LOGGER = "core.simulation_components.simulation_packages.golem.golem_model_builder"
+
+
+def test_only_the_unstructured_mesh_has_2d_fault_blocks(model2_zone_unstructured_mesh, model2_zone_implicit_mesh):
+    assert golem_builder.mesh_has_2d_fault_blocks(model2_zone_unstructured_mesh)
+    assert not golem_builder.mesh_has_2d_fault_blocks(model2_zone_implicit_mesh)
+
+
+def test_unstructured_mesh_names_rock_units_fault_and_boundaries(model2_zone_unstructured_mesh):
+    mesh = model2_zone_unstructured_mesh
+    assert {"basement", "rock1", "rock2", "rock3", "rock4", "fault_damage_zone", "fault"} <= set(mesh.block_names)
+    assert mesh.block_names[-6:] == [f"boundary_{side}" for side in ("xmin", "xmax", "ymin", "ymax", "zmin", "zmax")]
+    assert mesh.elements[mesh.block_names.index("fault")].type == "triangle"
+
+
+def test_fault_blocks_are_found_by_name_and_by_geometry_alike(model2_zone_unstructured_mesh,
+                                                             model2_zone_structural_result):
+    mesh = model2_zone_unstructured_mesh
+    blocks = [i for i, block in enumerate(mesh.elements[:-6]) if block.type == "triangle"]
+    by_name = golem_builder._match_fault_blocks(mesh, blocks, ["fault"])
+    unnamed = mesh.model_copy(update={"block_names": None})  # a mesh made before block names existed
+    by_geometry = golem_builder._match_fault_blocks(unnamed, blocks, ["fault"], model2_zone_structural_result)
+    assert by_name == by_geometry == {i: "fault" for i in blocks}
+    # neither names nor a structural model: the fault is unknown
+    assert golem_builder._match_fault_blocks(unnamed, blocks, ["fault"]) == {i: None for i in blocks}
+
+
+def test_a_zone_without_a_2d_block_runs_as_zone_only_with_a_warning(
+    model2_zone_structural_result, model2_zone_implicit_mesh, caplog
+):
+    """Implicit mesh: no 2D faults, so "zone + core" (the default) can only simulate the zone."""
+    with caplog.at_level("WARNING", logger=_BUILDER_LOGGER):
+        builder = GolemHydrothermalProblemBuilder(
+            mesh_results=model2_zone_implicit_mesh)
+    assert builder.fault_blocks == []
+    assert "fault are simulated as zone only" in caplog.text
+    assert "NOT considered" not in caplog.text
+
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=_BUILDER_LOGGER):
+        GolemHydrothermalProblemBuilder(mesh_results=model2_zone_implicit_mesh, zone_only_faults=["fault"])
+    assert "zone only" not in caplog.text  # chosen explicitly: nothing to warn about
+
+
+def test_a_fault_without_zone_and_2d_block_is_reported_as_not_considered(
+    model2_faulted_structural_result, model2_implicit_mesh, caplog
+):
+    with caplog.at_level("WARNING", logger=_BUILDER_LOGGER):
+        GolemHydrothermalProblemBuilder(mesh_results=model2_implicit_mesh)
+    assert "fault have no damage zone" in caplog.text and "NOT considered" in caplog.text
+
+
+def test_no_warning_when_every_fault_has_its_2d_block(
+    model2_zone_structural_result, model2_zone_unstructured_mesh, caplog
+):
+    with caplog.at_level("WARNING", logger=_BUILDER_LOGGER):
+        GolemHydrothermalProblemBuilder(
+            mesh_results=model2_zone_unstructured_mesh,
+            fault_properties=GolemFaultProperties(name="fault", aperture=0.02))
+    assert "zone only" not in caplog.text and "NOT considered" not in caplog.text
 
 
 # -----------------------------------------------------------------------------

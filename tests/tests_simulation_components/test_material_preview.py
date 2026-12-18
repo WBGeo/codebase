@@ -65,6 +65,13 @@ def _scalar_actors(plotter, name):
     return result
 
 
+def _property_values(plotter, name):
+    """Cell values of `name` over all actors (the property view draws one actor per material)."""
+    actors = _scalar_actors(plotter, name)
+    assert actors, f"no actor coloured by {name!r}"
+    return np.concatenate([values for values, _ in actors])
+
+
 def _structural_color(geomodel, name):
     for group in geomodel.structural_frame.structural_groups:
         for elem in group.structural_elements:
@@ -118,7 +125,7 @@ def test_property_values_follow_each_lithology(request, builder_fixture):
     builder = request.getfixturevalue(builder_fixture)
     layout = _material_layout(builder)
     plotter = plot_builder_materials(builder, show_plotter=False, property_name="porosity")
-    (values, _), = _scalar_actors(plotter, "porosity")
+    values = _property_values(plotter, "porosity")
     expected = {m.name: _ROCKS[m.name].porosity for m in layout.materials}
     counts = {name: int((np.array([m.name for m in layout.materials], dtype=object)[layout.cell_material] == name).sum())
               for name in expected}
@@ -131,7 +138,7 @@ def test_property_values_follow_each_lithology(request, builder_fixture):
 def test_fluid_property_aliases(request, builder_fixture, requested):
     builder = request.getfixturevalue(builder_fixture)
     plotter = plot_builder_materials(builder, show_plotter=False, property_name=requested)
-    (values, _), = _scalar_actors(plotter, "fluid.viscosity")
+    values = _property_values(plotter, "fluid.viscosity")
     np.testing.assert_allclose(values, FluidProperties().mu)
 
 
@@ -153,28 +160,6 @@ def test_simulation_visualization_reexports_the_preview():
 # Faults
 # -----------------------------------------------------------------------------
 
-def test_sfepy_fault_zone_is_an_opaque_fault_material(model2_implicit_mesh, model2_faulted_structural_result):
-    fault = RockUnitProperties(name="fault_zone", porosity=0.02, permeability=1e-19, k_solid=0.5, rho_c_solid=2.3e6)
-    builder = SfepyHydrothermalProblemBuilder(mesh_results=model2_implicit_mesh,
-                                         geomodel_result=model2_faulted_structural_result,
-                                         fault_zone_properties=fault, fault_zone_n_voxels=1,
-                                         linear_solver="iterative")
-    layout = _material_layout(builder)
-    fault_index = next(i for i, m in enumerate(layout.materials) if m.name == "fault_zone")
-    assert layout.materials[fault_index].category == "fault"
-    assert (layout.cell_material == fault_index).sum() == builder.fault_zone_cell_mask.sum()
-
-    plotter = plot_builder_materials(builder, show_plotter=False)
-    legend = _legend(plotter)
-    assert legend[:2] == ["Faults", "• fault_zone"]
-
-    actors = _scalar_actors(plot_builder_materials(builder, show_plotter=False, property_name="porosity"), "porosity")
-    assert len(actors) == 2  # all material cells, plus the fault zone drawn again on top
-    (all_cells, _), (fault_cells, fault_opacity) = actors
-    assert np.isclose(fault_cells, 0.02).all() and len(fault_cells) == builder.fault_zone_cell_mask.sum()
-    assert fault_opacity >= 0.9
-
-
 # -----------------------------------------------------------------------------
 # Custom builders
 # -----------------------------------------------------------------------------
@@ -183,16 +168,17 @@ def test_custom_sfepy_values_come_from_the_file(model1_implicit_mesh, model1_str
     builder = SfepyCustomBuilder(input_file_contents=_read_example("custom_hydrothermal.py"),
                                  mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result)
     plotter = plot_builder_materials(builder, show_plotter=False, property_name="porosity")
-    (values, _), = _scalar_actors(plotter, "porosity")
+    values = _property_values(plotter, "porosity")
     assert sorted(np.unique(values)) == pytest.approx([0.1, 0.2, 0.3])
     assert _legend(plot_builder_materials(builder, show_plotter=False))[-1] == "• basement"
 
 
-def test_custom_sfepy_without_geomodel_raises(model1_implicit_mesh):
+def test_custom_sfepy_preview_needs_only_the_mesh(model1_implicit_mesh):
+    """Names, colours and legend groups come from the mesh (MeshResults.structural_units)."""
     builder = SfepyCustomBuilder(input_file_contents=_read_example("custom_hydrothermal.py"),
                                  mesh_results=model1_implicit_mesh)
-    with pytest.raises(ValueError, match="geomodel_result"):
-        plot_builder_materials(builder, show_plotter=False)
+    legend = _legend(plot_builder_materials(builder, show_plotter=False))
+    assert legend[-1] == "• basement" and "• rock1" in legend
 
 
 def test_custom_golem_blocks_get_their_lithology(model1_implicit_mesh, model1_structural_result):
@@ -203,9 +189,9 @@ def test_custom_golem_blocks_get_their_lithology(model1_implicit_mesh, model1_st
     assert all(m.name.startswith("block_") for m in layout.materials)
 
     plotter = plot_builder_materials(builder, show_plotter=False, property_name="porosity_initial")
-    (values, _), = _scalar_actors(plotter, "porosity_initial")
+    values = _property_values(plotter, "porosity_initial")
     assert sorted(np.unique(values)) == pytest.approx([0.1, 0.2, 0.3])
-    (viscosity, _), = _scalar_actors(
+    viscosity = _property_values(
         plot_builder_materials(builder, show_plotter=False, property_name="viscosity"), "fluid.viscosity")
     assert np.isfinite(viscosity).all()
 
@@ -295,6 +281,15 @@ def test_custom_material_blocks_rejects_ambiguous_input(change, message):
         custom_material_blocks(_GOLEM_INPUT.replace(*change), block_count=3)
 
 
+def test_custom_material_blocks_resolves_block_names_of_the_mesh():
+    """block = rock1 refers to the mesh's own block names (MeshResults.block_names)."""
+    named = _GOLEM_INPUT.replace("block = 1\n", "block = 'basement'\n").replace("old_block = '2 3'", "old_block = 'rock1 3'")
+    blocks = custom_material_blocks(named, block_count=3, block_names=["basement", "rock1", "fault", "boundary_xmin"])
+    assert {i: m.name for i, m in blocks.items()} == {0: "lower", 1: "upper", 2: "frac"}
+    with pytest.raises(ValueError, match="unresolved block 'basement'"):
+        custom_material_blocks(named.replace("old_block = 'rock1 3'", "old_block = '2 3'"), block_count=3)
+
+
 _SFEPY_INPUT = """
 scale = 2.0
 regions = {
@@ -322,3 +317,18 @@ def test_custom_sfepy_group_properties_links_materials_through_equations():
     assert parsed.group_values[1] == {"porosity": 0.3}
     assert parsed.conflicts == {(1, "k")}
     assert parsed.unlinked == {"extra"}
+
+
+def test_property_view_draws_a_damage_zone_as_its_own_mesh(model2_zone_structural_result, model2_zone_implicit_mesh):
+    """A single semi-transparent grid shows only its outer surface; with one mesh per material the
+    boundaries of a damage zone inside the model are drawn too."""
+    zone = model2_zone_structural_result.structural_frame.get_damage_zone("fault")
+    builder = SfepyHydrothermalProblemBuilder(
+        mesh_results=model2_zone_implicit_mesh, geomodel_result=model2_zone_structural_result,
+        rock_properties={zone.name: RockUnitProperties(name=zone.name, permeability=1e-19)},
+        linear_solver="iterative")
+    actors = _scalar_actors(plot_builder_materials(builder, show_plotter=False, property_name="permeability"),
+                            "permeability")
+    zone_actors = [values for values, _ in actors if np.all(values == 1e-19)]
+    assert len(zone_actors) == 1
+    assert len(actors) == len(builder.mat_id_to_lithology)

@@ -33,16 +33,18 @@ is one component accepting either, rather than two separate Run components.
 import importlib.util
 import logging
 import re
-from typing import Dict, List, Optional, Set, Tuple, Union
+from typing import Dict, List, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
-import pyvista as pv
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 from pydantic.dataclasses import dataclass
 
 from py_api_wbgeo.nodesapi import wbgeo_type
-from core.object_components import MeshResults, StructuralModelResults, SimulationResults, MeshType
-from core.structural_modeling_components.structural_objects.grids.grid_classes import OctreeGrid
+from core.object_components import MeshResults, MeshStructuralUnits, StructuralModelResults, SimulationResults, MeshType
+from core.meshing_components.mesh_units import (
+    damage_zone_faults, mesh_extent, mesh_structural_units, rock_unit_names,
+    faults_without_damage_zones as mesh_faults_without_damage_zones,
+)
 from core.structural_modeling_components.structural_objects.structural_objects import FaultMeshType
 from core import workbench_palette as palette
 
@@ -336,9 +338,36 @@ def extract_referenced_groups(input_file_contents: str) -> Set[int]:
     return {int(m) for m in _CELLS_OF_GROUP_RE.findall(input_file_contents)}
 
 
-def check_custom_sfepy_regions(
-    input_file_contents: str, mesh_results: MeshResults, extra_valid_groups: Set[int] = frozenset(),
-) -> None:
+_CELLS_OF_NAMED_GROUP_RE = re.compile(r"(cells\s+of\s+group\s+)([A-Za-z_][A-Za-z0-9_.\-]*)")
+
+
+def resolve_group_names(input_file_contents: str, mesh_results: MeshResults) -> str:
+    """
+    The custom SfePy file with every 'cells of group <name>' replaced by the
+    group number SfePy uses ('cells of group 2'). Names are the block names of
+    the mesh's volume blocks (MeshResults.block_names), e.g. 'cells of group
+    rock1'. Text-based, like extract_referenced_groups; files that only use
+    numbers are returned unchanged.
+
+    Raises ValueError for a name that is not a volume block of the mesh.
+    """
+    names = mesh_results.block_names or []
+    group_of_name = {names[mat_id]: mat_id for mat_id in map_mat_id_to_lithology(mesh_results) if mat_id < len(names)}
+
+    def replace(match):
+        name = match.group(2)
+        if name not in group_of_name:
+            known = ", ".join(group_of_name) or "none (the mesh has no block names; use group numbers)"
+            raise ValueError(
+                f"Custom SfePy input file refers to 'cells of group {name}', but the mesh has no rock "
+                f"unit block of that name. Rock unit blocks of the mesh: {known}."
+            )
+        return f"{match.group(1)}{group_of_name[name]}"
+
+    return _CELLS_OF_NAMED_GROUP_RE.sub(replace, input_file_contents)
+
+
+def check_custom_sfepy_regions(input_file_contents: str, mesh_results: MeshResults) -> None:
     """
     Raises if a custom SfePy input file's text references a
     'cells of group N' that doesn't exist on mesh_results, via
@@ -349,18 +378,12 @@ def check_custom_sfepy_regions(
     is a semantic rock-unit id, and one lithology can span multiple
     mat_ids when e.g. a fault splits it into disconnected mesh blocks.
 
-    extra_valid_groups: additional group ids to accept beyond real
-    lithologies -- e.g. SfepyCustomBuilder.fault_group_id, an id
-    injected at run time (not present in mesh_results.cell_data at all)
-    for a "damage zone" of cells reassigned away from their host
-    lithology (see compute_fault_zone_cell_mask).
-
     Logs a warning (does not raise) if mesh_results has a group the file
     never references -- may be intentional (e.g. a group deliberately
     left unsolved), so not treated as an error.
     """
-    valid = set(map_mat_id_to_lithology(mesh_results).keys()) | set(extra_valid_groups)
-    referenced = extract_referenced_groups(input_file_contents)
+    valid = set(map_mat_id_to_lithology(mesh_results).keys())
+    referenced = extract_referenced_groups(resolve_group_names(input_file_contents, mesh_results))
     unknown = referenced - valid
     if unknown:
         raise ValueError(
@@ -380,21 +403,15 @@ def check_custom_sfepy_regions(
 
 def enumerate_rock_units(geomodel_result: StructuralModelResults) -> List[Tuple[int, str]]:
     """
-    Ordered (lithology_id, formation_name), oldest(1)->youngest(N), plus
-    basement(0). A module-level function (not just a method on
+    Ordered (lithology_id, name): basement (0), the formations oldest (1) to
+    youngest (N), then the fault damage zones (N+1, ..., named
+    ``<fault>_damage_zone``), which are rock units of their own. A
+    module-level function (not just a method on
     SfepyHydrothermalProblemBuilder) so it can also be used to enumerate rock
     unit names for a smart-options form before a builder is constructed
     (see simulation_workbench_components.py).
     """
-    frame = geomodel_result.structural_frame
-    units: List[Tuple[int, str]] = [(0, "basement")]
-    # structural_groups/elements are stored youngest->oldest
-    for group in reversed(frame.structural_groups):
-        for elem in reversed(group.structural_elements):
-            if elem.id is not None:
-                units.append((elem.id, elem.name))
-    units.sort(key=lambda t: t[0])
-    return units
+    return [(unit.id, unit.name) for unit in geomodel_result.structural_frame.lithology_units()]
 
 
 def lithology_to_group_idx(geomodel_result: StructuralModelResults) -> Dict[int, int]:
@@ -402,15 +419,8 @@ def lithology_to_group_idx(geomodel_result: StructuralModelResults) -> Dict[int,
     Lithology id -> the index into structural_frame.structural_groups it
     belongs to, in the *same* convention frame.fault_activity/
     effective_domain_components_for_group() (general.py) use: index 0 =
-    youngest group. Basement (lithology 0) deliberately excluded -- it
-    isn't part of any group, and is handled separately in
-    compute_fault_zone_cell_mask() (treated as always fault-affected,
-    since it sits below/outside every group a fault's activity could
-    possibly be restricted to).
-
-    Standalone module-level function so it's reusable by anything that
-    wants a fault-zone cell mask without going through
-    SfepyHydrothermalProblemBuilder (e.g. SfepyCustomBuilder).
+    youngest group. Basement (lithology 0) and fault damage zones are not
+    part of any group and are left out.
     """
     frame = geomodel_result.structural_frame
     mapping: Dict[int, int] = {}
@@ -421,96 +431,40 @@ def lithology_to_group_idx(geomodel_result: StructuralModelResults) -> Dict[int,
     return mapping
 
 
-def compute_fault_zone_cell_mask(
-    mesh_results: MeshResults, geomodel_result: StructuralModelResults, fault_zone_n_voxels: int = 1,
-) -> Optional[np.ndarray]:
+def faults_without_damage_zones(geomodel_result: StructuralModelResults) -> List[str]:
     """
-    Boolean array, one entry per mesh cell (concatenated in
-    mesh_results.elements block order), True where that cell lies in the
-    damage zone of a fault: its centroid within ``fault_zone_n_voxels + 0.5``
-    structural grid cells of the fault's UNMASKED surface mesh.
+    Names of the faults of the structural model that have no damage zone.
 
-    Geometric, from the faults' surface meshes, so it works for structural
-    models on a RegularGrid and an OctreeGrid and for every mesh type. The
-    distance is VTK's exact point-to-surface distance, measured per axis in
-    cells of the structural grid (finest cells on an OctreeGrid). The half
-    cell makes the zone of a fault parallel to a grid plane exactly the one
-    of the former voxel version (the voxel layers on both sides of the
-    surface, dilated by fault_zone_n_voxels); unlike that version, an oblique
-    fault's zone is not widened by the voxel staircase.
-
-    A fault only counts for cells in groups it affects (fault_activity, 0 =
-    youngest group; basement, unknown and non-volume blocks always count):
-    the structural modeling component supports faults that don't cut every
-    group (e.g. model9), and the cells of a group the fault doesn't reach
-    must stay out of its zone.
-
-    None if there are no faults in this structural model at all, or if the
-    resulting mask is empty (e.g. fault_activity restricts every fault away
-    from every group) -- both logged as a warning rather than an error,
-    since a caller's config might be reused across faulted/unfaulted models.
-
-    Standalone module-level function (not just a method on
-    SfepyHydrothermalProblemBuilder) so it's reusable by any caller wanting the
-    same "damage zone" cell selection without SfepyHydrothermalProblemBuilder's
-    other machinery -- e.g. SfepyCustomBuilder, which only needs the cell
-    selection itself and leaves what to *do* with it to the custom file.
+    SfePy has no fault elements: a fault only affects a SfePy simulation as
+    its damage zone, a rock unit of its own. Faults without a damage zone are
+    not considered.
     """
     frame = geomodel_result.structural_frame
-    fault_frame = getattr(frame, "fault_frame", None)
-    if fault_frame is None or not fault_frame.fault_elements:
+    if frame.fault_frame is None:
+        return []
+    with_zone = {zone.fault_name for zone in frame.damage_zones}
+    return [fault.name for fault in frame.fault_frame.fault_elements if fault.name not in with_zone]
+
+
+def warn_faults_not_considered(units: Optional[MeshStructuralUnits]) -> None:
+    """Log a warning naming the faults a SfePy simulation does not consider (those without a damage zone).
+
+    units: the mesh's rock units and faults (mesh_structural_units).
+    """
+    if units is None:
+        return
+    missing = mesh_faults_without_damage_zones(units)
+    if missing:
         logger.warning(
-            "fault_zone_n_voxels was given but this structural model has no "
-            "faults (structural_frame.fault_frame is empty/None) -- ignoring."
+            "SfePy has no fault elements: fault(s) %s have no damage zone and are NOT considered in this "
+            "simulation. To include a fault, give it a damage zone in the structural model "
+            "(damage zone margin in Compute Structural Model, or StructuralFrame.set_fault_damage_zone).",
+            ", ".join(missing),
         )
-        return None
-    grid = frame.grid
-    cell_size = np.asarray(grid.finest_spacing if isinstance(grid, OctreeGrid) else grid.spacing, dtype=np.float64)
-
-    # Cell centroids (in structural-cell units) and each cell's group, in
-    # fault_activity's convention (0 = youngest; basement, unknown and
-    # non-volume blocks get the sentinel n_groups: always affected).
-    n_groups = len(frame.structural_groups)
-    lith_to_group = lithology_to_group_idx(geomodel_result)
-    block_ids = (mesh_results.cell_data or {}).get("block_id")
-    centroids, cell_groups = [], []
-    for i, block in enumerate(mesh_results.elements):
-        centroids.append(np.asarray(mesh_results.nodes)[block.data].mean(axis=1))
-        lith = np.asarray(block_ids[i]) if block_ids is not None else np.full(len(block.data), -1)
-        cell_groups.append(np.array([lith_to_group.get(int(l), n_groups) for l in lith], dtype=int))
-    if not centroids:
-        return None
-    centroids = np.concatenate(centroids) / cell_size
-    cell_groups = np.concatenate(cell_groups)
-
-    fault_activity = frame.fault_activity or {}
-    cell_mask = np.zeros(len(centroids), dtype=bool)
-    for fault in fault_frame.fault_elements:
-        vertices = fault.vertices.get(FaultMeshType.UNMASKED)
-        faces = fault.edges.get(FaultMeshType.UNMASKED)
-        if vertices is None or faces is None or len(vertices) == 0 or len(faces) == 0:
-            continue
-        active = cell_groups >= fault_activity.get(fault.name, 0)  # groups the fault affects
-        if not active.any():
-            continue
-        faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
-        surface = pv.PolyData(np.asarray(vertices, dtype=np.float64) / cell_size,
-                              np.column_stack([np.full(len(faces), 3), faces]).ravel())
-        distance = np.abs(pv.PolyData(centroids[active]).compute_implicit_distance(surface)["implicit_distance"])
-        cell_mask[np.flatnonzero(active)[distance <= fault_zone_n_voxels + 0.5]] = True
-
-    if not cell_mask.any():
-        logger.warning(
-            "fault_zone_n_voxels was given but no mesh cells fell within "
-            "fault_zone_n_voxels=%d of any *active* fault surface -- ignoring.",
-            fault_zone_n_voxels,
-        )
-        return None
-    return cell_mask
 
 
 def default_diffusion_timescale(
-    geomodel_result: StructuralModelResults,
+    extent: Sequence[float],
     rock_properties: Dict[str, RockUnitProperties],
     fluid: FluidProperties,
 ) -> float:
@@ -520,14 +474,14 @@ def default_diffusion_timescale(
     SfePy and GOLEM hydrothermal builders, so the default scales with the
     model instead of being a fixed constant.
 
-    L is the smallest extent of the structural model's grid and alpha the
+    L is the smallest side of extent (xmin, xmax, ymin, ymax, zmin, zmax; the
+    mesh's) and alpha the
     mean effective thermal diffusivity of the rock units. For SfePy it also
     keeps the heat equation's transient term (~rho_c_eff/dt) and diffusive
     term (~k_eff/L^2) at comparable magnitude in the assembled matrix; a much
     shorter end time makes the transient term dominate by many orders of
     magnitude, which defeats simple preconditioning.
     """
-    extent = geomodel_result.structural_frame.grid.extent
     length_scale = min(extent[1] - extent[0], extent[3] - extent[2], extent[5] - extent[4])
     alphas = [
         props.effective_conductivity(fluid) / props.effective_heat_capacity(fluid)
@@ -580,46 +534,23 @@ class SfepyHydrothermalProblemBuilder:
     converge -- use implicit or unstructured meshing for faulted models
     instead).
 
-    Limited fault support: pass `fault_zone_properties` (a `RockUnitProperties`)
-    to give cells near any fault their own separate material, instead of
-    silently treating them as ordinary lithology. Off by default (None).
-    Faults aren't tagged anywhere on `MeshResults` for implicit/structured
-    meshes (only a per-block lithology id); only unstructured meshing
-    explicitly meshes fault surfaces, and SfePy itself has no fault/interface element
-    either (only per-region material constants, same as lithology already
-    uses) -- so this represents a fault as a "damage zone" band of cells
-    around its surface (mesh cells whose centroid lies within
-    `fault_zone_n_voxels + 0.5` cells of the *structural model's* grid from
-    the fault's surface mesh, see compute_fault_zone_cell_mask -- works on
-    both grids and every mesh type), a standard, simpler proxy for fault hydraulics
-    (gouge seal or fracture-enhanced conduit) than an exact geometric split.
-    All faults in the structural model are combined into one shared "fault
-    zone" material region (`Omega_fault`) -- not per-fault -- deliberately
-    the smallest useful increment, not a complete fault model. Respects
-    `structural_frame.fault_activity` though: the structural modeling
-    component supports *finite* faults that don't cut every stratigraphic
-    group (model9 is the clearest example; a single fault can also be
-    restricted this way via `set_fault_activity_by_index`/`_by_group`), and
-    a fault's raw `get_domain_mask()` doesn't know about that restriction at
-    all (it's a purely geometric scalar_field > scalar_value quantity) --
-    so the fault-zone trace is masked, per fault, to only the grid cells
-    whose lithology's stratigraphic group that fault is actually active for
-    (`group_idx >= fault_activity[name]`, the same rule
-    `effective_domain_components_for_group` in general.py uses for the real
-    lith_block computation; basement is always treated as active, since it
-    sits below/outside every group). Setting `fault_zone_properties`
-    identical to the surrounding rock's properties is a no-op on the
-    result (useful for isolating a suspected fault-zone effect by
-    comparison).
+    Faults: SfePy has no fault elements, so a fault is represented by its
+    damage zone, a rock unit of its own set in the structural model
+    (``StructuralFrame.set_fault_damage_zone`` or the damage zone margin of
+    Compute Structural Model). The zone is a lithology like any other: it gets
+    its own entry in ``rock_properties`` (named ``<fault>_damage_zone``) and its
+    own region. Faults without a damage zone are not considered; the builder
+    logs a warning naming them. With damage zones the pressure stage uses
+    algebraic multigrid (PETSc), which copes with their permeability contrast.
     """
 
     mesh_results: MeshResults
-    geomodel_result: StructuralModelResults
+    # Optional and only for meshes made before MeshResults.structural_units
+    # existed: rock units and faults come from the mesh.
+    geomodel_result: Optional[StructuralModelResults] = None
     rock_properties: Optional[Dict[str, RockUnitProperties]] = None
     fluid: Optional[FluidProperties] = None
     include_flow: bool = True
-    fault_zone_properties: Optional[RockUnitProperties] = None
-    fault_zone_n_voxels: int = 1
     start_time: float = 0.0
     # None: the model's thermal diffusion timescale (default_diffusion_timescale).
     end_time: Optional[float] = None
@@ -668,33 +599,14 @@ class SfepyHydrothermalProblemBuilder:
         if self.fluid.rho_c_fluid <= 0.0:
             raise ValueError("fluid.rho_c_fluid must be > 0")
 
-        self.rock_units: List[Tuple[int, str]] = self._enumerate_rock_units()
+        self.structural_units = mesh_structural_units(self.mesh_results, self.geomodel_result)
+        self.rock_units: List[Tuple[int, str]] = rock_unit_names(self.structural_units)
         self.rock_properties: Dict[str, RockUnitProperties] = self._fill_defaults(self.rock_properties or {})
         self.mat_id_to_lithology: Dict[int, int] = self._map_mat_id_to_lithology()
 
-        # Limited fault support: opt-in via fault_zone_properties. Faults
-        # aren't tagged anywhere on MeshResults for the mesh types that
-        # actually work here (implicit/structured only carry lith_block).
-        # So instead of a geometrically-exact fault surface, this treats a
-        # fault as a "damage zone" band of cells around its surface
-        # (n_voxels of the *structural model's* grid either side) and gives them
-        # their own separate material -- a standard, simpler proxy for
-        # fault-zone hydraulics (gouge seal or fracture-enhanced conduit)
-        # than an exact geometric split, and the only mesh-type-agnostic
-        # option since SfePy itself has no fault/interface element either,
-        # only per-region material constants.
-        self.fault_zone_cell_mask: Optional[np.ndarray] = None
-        if self.fault_zone_properties is not None:
-            self.fault_zone_cell_mask = self._compute_fault_zone_cell_mask()
-
-        # The extra SfePy/Exodus material group id for the fault zone --
-        # just needs to be an id that doesn't collide with any real lithology
-        # mat_id (self.mat_id_to_lithology's keys); len(mesh_results.elements)
-        # safely exceeds all of those (lithology mat_ids are always a
-        # contiguous 0..N-1 prefix -- see _map_mat_id_to_lithology).
-        self.fault_group_id: Optional[int] = (
-            len(self.mesh_results.elements) if self.fault_zone_cell_mask is not None else None
-        )
+        # Faults act only through their damage zones (rock units of their own).
+        self.has_damage_zones: bool = bool(damage_zone_faults(self.structural_units))
+        warn_faults_not_considered(self.structural_units)
 
         if self.num_steps < 1:
             raise ValueError("num_steps must be >= 1")
@@ -704,7 +616,7 @@ class SfepyHydrothermalProblemBuilder:
         # own conditioning.
         if self.end_time is None:
             self.end_time = self.start_time + default_diffusion_timescale(
-                self.geomodel_result, self.rock_properties, self.fluid
+                mesh_extent(self.mesh_results), self.rock_properties, self.fluid
             )
         if self.end_time <= self.start_time:
             raise ValueError("end_time must be greater than start_time")
@@ -712,9 +624,6 @@ class SfepyHydrothermalProblemBuilder:
     # ------------------------------------------------------------------
     # Rock unit / lithology bookkeeping
     # ------------------------------------------------------------------
-
-    def _enumerate_rock_units(self) -> List[Tuple[int, str]]:
-        return enumerate_rock_units(self.geomodel_result)
 
     def _fill_defaults(self, given: Dict[str, RockUnitProperties]) -> Dict[str, RockUnitProperties]:
         """Fill in `RockUnitProperties(name=<unit>)` defaults for any rock unit in
@@ -729,21 +638,10 @@ class SfepyHydrothermalProblemBuilder:
     def _map_mat_id_to_lithology(self) -> Dict[int, int]:
         return map_mat_id_to_lithology(self.mesh_results)
 
-    # ------------------------------------------------------------------
-    # Fault zone (limited support -- see the class docstring)
-    # ------------------------------------------------------------------
-
-    def _lithology_to_group_idx(self) -> Dict[int, int]:
-        return lithology_to_group_idx(self.geomodel_result)
-
-    def _compute_fault_zone_cell_mask(self) -> Optional[np.ndarray]:
-        return compute_fault_zone_cell_mask(self.mesh_results, self.geomodel_result, self.fault_zone_n_voxels)
-
     def compute_cell_materials(self) -> np.ndarray:
         """
-        Per-mesh-cell material name (a lithology's name, or
-        fault_zone_properties.name for cells reassigned to the fault zone),
-        one entry per cell, concatenated in mesh_results.elements block
+        Per-mesh-cell material name (the name of its lithology, damage zones
+        included), one entry per cell, concatenated in mesh_results.elements block
         order -- the exact material each cell will actually be solved with
         (same per-cell partition _run_sfepy_input_file() uses to tag each
         cell's mat_id, just resolved to a human name instead of a group id).
@@ -754,16 +652,9 @@ class SfepyHydrothermalProblemBuilder:
         core.simulation_components.simulation_visualization.material_preview.
         """
         names = []
-        offset = 0
         for mat_id, lith_id in self.mat_id_to_lithology.items():
-            block = self.mesh_results.elements[mat_id]
-            n = len(block.data)
-            block_names = np.full(n, self._lithology_name(lith_id), dtype=object)
-            if self.fault_zone_cell_mask is not None:
-                block_mask = self.fault_zone_cell_mask[offset:offset + n]
-                block_names[block_mask] = self.fault_zone_properties.name
-            names.append(block_names)
-            offset += n
+            n = len(self.mesh_results.elements[mat_id].data)
+            names.append(np.full(n, self._lithology_name(lith_id), dtype=object))
         return np.concatenate(names) if names else np.array([], dtype=object)
 
     def _lithology_name(self, lith_id: int) -> str:
@@ -771,7 +662,7 @@ class SfepyHydrothermalProblemBuilder:
         for lid, name in self.rock_units:
             if lid == lith_id:
                 return name
-        raise ValueError(f"Lithology id {lith_id} not found in structural model")
+        raise ValueError(f"Lithology id {lith_id} is not a rock unit of the mesh")
 
 
     # ------------------------------------------------------------------
@@ -782,15 +673,12 @@ class SfepyHydrothermalProblemBuilder:
         """
         SfePy `regions` dict body (as literal source lines), shared by both the
         pressure and heat input files: the whole-domain 'Omega', one 'Omega{mat_id}'
-        per real lithology, 'Omega_fault' if a fault zone is active, and the
-        vertex-based 'Gamma_Top'/'Gamma_Bottom' boundary regions (from
+        per real lithology (damage zones included), and the vertex-based 'Gamma_Top'/'Gamma_Bottom' boundary regions (from
         mesh_results.point_sets, not Exodus side-sets).
         """
         lines = ["    'Omega': 'all',"]
         for mat_id in self.mat_id_to_lithology:
             lines.append(f"    'Omega{mat_id}': 'cells of group {mat_id}',")
-        if self.fault_group_id is not None:
-            lines.append(f"    'Omega_fault': 'cells of group {self.fault_group_id}',")
         top_ids = list(map(int, self.mesh_results.point_sets["top"]))
         bottom_ids = list(map(int, self.mesh_results.point_sets["bottom"]))
         lines.append(f"    'Gamma_Bottom': ('vertex {','.join(map(str, bottom_ids))}', 'vertex'),")
@@ -800,8 +688,8 @@ class SfepyHydrothermalProblemBuilder:
     def _solver_blocks(self, stage: str = "heat") -> Tuple[str, str]:
         """Return solver source for a pressure or heat stage.
 
-        Faulted pressure diffusion is symmetric but may contain permeability
-        jumps of many orders of magnitude.  PETSc ASM/ILU can then fail during
+        Pressure diffusion with damage zones is symmetric but may contain
+        permeability jumps of many orders of magnitude.  PETSc ASM/ILU can then fail during
         preconditioner setup with a zero pivot, before KSP performs an
         iteration.  Use algebraic multigrid for that one stage only; retain
         the established solver verbatim for heat and all non-faulted models.
@@ -814,7 +702,7 @@ class SfepyHydrothermalProblemBuilder:
                 "        'ksp_monitor': '',\n"
                 if self.print_linear_residuals else ""
             )
-            if stage == "pressure" and self.fault_group_id is not None:
+            if stage == "pressure" and self.has_damage_zones:
                 return "", f"""    'ls': ('ls.petsc', {{
         'method': 'fgmres',
         'precond': 'gamg',
@@ -953,12 +841,6 @@ options = {{
             material_lines.append(f"    'm{mat_id}': ({{'perm_over_mu': {perm_over_mu_tensor!r}}},),")
             flow_terms.append(f"dw_diffusion.i.Omega{mat_id}(m{mat_id}.perm_over_mu, q, p)")
 
-        if self.fault_group_id is not None:
-            perm_over_mu = self.fault_zone_properties.permeability / self.fluid.mu
-            perm_over_mu_tensor = [[perm_over_mu if i == j else 0.0 for j in range(3)] for i in range(3)]
-            material_lines.append(f"    'm_fault': ({{'perm_over_mu': {perm_over_mu_tensor!r}}},),")
-            flow_terms.append("dw_diffusion.i.Omega_fault(m_fault.perm_over_mu, q, p)")
-
         flow_eq = "\n  + ".join(flow_terms) + "\n  = 0"
         precond_fn_def, ls_block = self._solver_blocks(stage="pressure")
 
@@ -1009,7 +891,7 @@ equations = {{
     'flow': """{flow_eq}""",
 }}
 {self._newton_ts_options_blocks(
-    ls_block, use_relative_tolerance=self.fault_group_id is not None
+    ls_block, use_relative_tolerance=self.has_damage_zones
 )}'''
         with open(output_path, "w") as f:
             f.write(content)
@@ -1023,14 +905,8 @@ equations = {{
         """
         Compute the element-centred Darcy velocity
         v = -(permeability/mu) * grad(p), split
-        by mesh block (mat_id) so each region gets its own array. If a fault
-        zone is active, cells within it are pulled out of their host
-        block's array into a separate `self.fault_group_id`-keyed array --
-        matching exactly how _run_sfepy_input_file() reassigns those same
-        cells' mat_id when building the mesh (same per-block boolean-mask
-        split, concatenated in the same block order, so the resulting
-        arrays line up with SfePy's own per-region cell enumeration, which
-        preserves each cell's relative/global order when filtering by group).
+        by mesh block (mat_id) so each region gets its own array, in SfePy's
+        own per-region cell order.
 
         Relies on mesh_results.elements' block order surviving through
         SfePy's mesh conversion and back out through the VTK it writes (the
@@ -1065,34 +941,11 @@ equations = {{
                     for a, b in zip(dx, dp)
                 ])
 
-        fault_perm_over_mu = (
-            self.fault_zone_properties.permeability / self.fluid.mu
-            if self.fault_group_id is not None else None
-        )
-
         velocities: Dict[int, np.ndarray] = {}
-        fault_chunks = []
-        offset = 0
         for mat_id, lith_id in self.mat_id_to_lithology.items():
             block = self.mesh_results.elements[mat_id]
-            n = len(block.data)
-            grad_p = element_gradient(block.data)
             props = self.rock_properties[self._lithology_name(lith_id)]
-            perm_over_mu = props.permeability / self.fluid.mu
-            block_velocity = -perm_over_mu * grad_p
-
-            if self.fault_zone_cell_mask is not None:
-                block_fault_mask = self.fault_zone_cell_mask[offset:offset + n]
-                velocities[mat_id] = block_velocity[~block_fault_mask]
-                fault_chunks.append(-fault_perm_over_mu * grad_p[block_fault_mask])
-            else:
-                velocities[mat_id] = block_velocity
-            offset += n
-
-        if self.fault_group_id is not None:
-            velocities[self.fault_group_id] = (
-                np.concatenate(fault_chunks) if fault_chunks else np.empty((0, 3))
-            )
+            velocities[mat_id] = -(props.permeability / self.fluid.mu) * element_gradient(block.data)
         return velocities
 
     # ------------------------------------------------------------------
@@ -1116,15 +969,9 @@ equations = {{
         equation_scale = 1.0 / self.fluid.rho_c_fluid
 
         # (region_name, group_id_for_material/velocity_names, k_eff, rho_c_eff)
-        # -- one per real lithology (mat_id_to_lithology's keys, not every
-        # raw mesh_results.elements index -- see that method's docstring for
-        # why), plus the fault zone group (if active) using
-        # fault_zone_properties directly instead of a lithology lookup.
-        # group_id for the fault zone is self.fault_group_id, matching the
-        # numeric keys compute_darcy_velocity()/run_simulation_sfepy()'s
-        # npz-saving loop already use for it -- everything downstream
-        # (material/velocity function naming) stays a single, uniform loop
-        # either way.
+        # -- one per real lithology, damage zones included
+        # (mat_id_to_lithology's keys, not every raw mesh_results.elements
+        # index -- see that method's docstring for why).
         groups: List[Tuple[str, int, float, float]] = []
         for mat_id, lith_id in self.mat_id_to_lithology.items():
             props = self.rock_properties[self._lithology_name(lith_id)]
@@ -1132,13 +979,6 @@ equations = {{
                 f"Omega{mat_id}", mat_id,
                 props.effective_conductivity(self.fluid), props.effective_heat_capacity(self.fluid),
             ))
-        if self.fault_group_id is not None:
-            props = self.fault_zone_properties
-            groups.append((
-                "Omega_fault", self.fault_group_id,
-                props.effective_conductivity(self.fluid), props.effective_heat_capacity(self.fluid),
-            ))
-
         for region_name, gid, k_eff, rho_c_eff in groups:
             scaled_k_eff = equation_scale * k_eff
             scaled_rho_c_eff = equation_scale * rho_c_eff
@@ -1309,23 +1149,17 @@ class SfepyCustomBuilder:
     well/source (dim < 2) block is rejected outright at construction (see
     check_mesh_has_no_engineering_objects) -- not supported yet.
 
-    fault_zone_n_voxels: optional opt-in for a "damage zone" cell
-    selection, the same mechanism SfepyHydrothermalProblemBuilder uses (see
-    compute_fault_zone_cell_mask) -- a band of cells around each
-    active fault's surface gets reassigned its own group id
-    (self.fault_group_id), referenceable from the custom file as
-    'cells of group {fault_group_id}' (e.g. as its own 'Omega_fault'
-    region). Unlike SfepyHydrothermalProblemBuilder, no material/equation is
-    auto-generated for this group -- the custom file's author decides
-    what to do with it; this only provides the cell selection. Requires
-    geomodel_result (raises if not given). None (default) leaves the
-    mesh's real lithology groups as the only ones available, exactly like
-    today.
+    Faults: a fault's damage zone (set in the structural model) is a
+    lithology with its own mesh group, referenced like any other group.
+    Faults without a damage zone are not part of the SfePy mesh; a warning
+    names them (from MeshResults.structural_units).
+
+    geomodel_result is optional and only used for meshes made before
+    MeshResults.structural_units existed.
     """
     input_file_contents: str
     mesh_results: MeshResults
     geomodel_result: Optional[StructuralModelResults] = None
-    fault_zone_n_voxels: Optional[int] = None
     print_linear_residuals: bool = False
 
     def __post_init__(self):
@@ -1335,27 +1169,12 @@ class SfepyCustomBuilder:
         self.mesh_type = self.mesh_results.mesh_type
         self.mat_id_to_lithology = map_mat_id_to_lithology(self.mesh_results)
 
-        self.fault_zone_cell_mask: Optional[np.ndarray] = None
-        self.fault_group_id: Optional[int] = None
-        if self.fault_zone_n_voxels is not None:
-            if self.geomodel_result is None:
-                raise ValueError(
-                    "fault_zone_n_voxels was given but geomodel_result is None -- "
-                    "computing the fault-zone cell mask needs the structural model."
-                )
-            self.fault_zone_cell_mask = compute_fault_zone_cell_mask(
-                self.mesh_results, self.geomodel_result, self.fault_zone_n_voxels,
-            )
-            if self.fault_zone_cell_mask is not None:
-                self.fault_group_id = len(self.mesh_results.elements)
-
-        check_custom_sfepy_regions(
-            self.input_file_contents, self.mesh_results,
-            extra_valid_groups={self.fault_group_id} if self.fault_group_id is not None else set(),
-        )
-        if self.geomodel_result is not None:
-            n_referenced = len(extract_referenced_groups(self.input_file_contents))
-            n_lithologies = len(enumerate_rock_units(self.geomodel_result))
+        check_custom_sfepy_regions(self.input_file_contents, self.mesh_results)
+        self.structural_units = mesh_structural_units(self.mesh_results, self.geomodel_result)
+        warn_faults_not_considered(self.structural_units)
+        if self.structural_units.rock_units:
+            n_referenced = len(extract_referenced_groups(self.resolved_input_file_contents()))
+            n_lithologies = len(self.structural_units.rock_units)
             if n_referenced < n_lithologies:
                 logger.warning(
                     "File references %d group(s) via 'cells of group N' but the "
@@ -1364,6 +1183,11 @@ class SfepyCustomBuilder:
                     "fault), otherwise the file may be missing coverage.",
                     n_referenced, n_lithologies,
                 )
+
+
+    def resolved_input_file_contents(self) -> str:
+        """The file as SfePy runs it: 'cells of group <name>' replaced by group numbers."""
+        return resolve_group_names(self.input_file_contents, self.mesh_results)
 
 
 def is_custom_sfepy_builder(problem: Union[SfepyHydrothermalProblemBuilder, SfepyCustomBuilder]) -> bool:

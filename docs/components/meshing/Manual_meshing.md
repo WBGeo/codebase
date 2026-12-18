@@ -162,6 +162,12 @@ Octree Grid, with the same parameters: the surfaces come from the
 lithology of each volume is looked up in the structural model (on an
 Octree Grid, at the resolution of the finest octree cells).
 
+Fault damage zones (see the
+[structural modeling manual](../structural_modeling/Manual_structural_modeling.md))
+become volumes of their own, bounded by the zone's boundary surfaces; the fault
+surface stays a 2D fault block inside the zone (the fault core). The implicit mesh
+takes the zones from the lithology block like any other rock unit.
+
 #### Engineering objects
 
 All engineering objects below are optional, loaded from CSV files, and
@@ -1028,6 +1034,15 @@ Each meshing method returns a `MeshResults` object:
     mesh: `implicit`, `structured`, `unstructured` or `octree_informed`.
     The simulation components read it to choose the matching export and
     run path.
+-   **`block_names`** *(optional)* --- one unique name per element block:
+    the rock unit, fault, well (`well_1`, ...) or boundary
+    (`boundary_xmin`, ...). Written to Exodus files, so custom simulation
+    files can refer to blocks by name (see "Mesh block names" in the
+    simulation manual).
+-   **`structural_units`** *(optional)* --- the rock units of the
+    structural model (names, colours, structural groups, damage zones and
+    their faults) and its faults, so the simulation builders need only the
+    mesh.
 -   **`mesh`** --- a PyVista `MultiBlock` view of the same data, built
     on first access. Block 0 is the basement (lithology 0); subsequent
     blocks follow oldest to youngest.

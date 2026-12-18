@@ -22,7 +22,8 @@ import numpy as np
 import pyvista as pv
 
 from core.meshing_components.mesh_format.vtk.VTK_format import VTKInputs
-from core.object_components import MeshResults, StructuralModelResults
+from core.object_components import MeshResults, MeshStructuralUnits
+from core.meshing_components.mesh_units import mesh_structural_units, rock_unit_names, structural_units_from_model
 from core.simulation_components.simulation_packages.golem.golem_input_parser import custom_material_blocks
 from core.simulation_components.simulation_packages.golem.golem_model_builder import (
     GolemCustomBuilder,
@@ -34,7 +35,6 @@ from core.simulation_components.simulation_packages.sfepy.sfepy_input_parser imp
 from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import (
     SfepyCustomBuilder,
     SfepyHydrothermalProblemBuilder,
-    enumerate_rock_units,
     is_custom_sfepy_builder,
 )
 
@@ -49,10 +49,6 @@ _CATEGORY_COLORS = {"fault": _FAULT_COLOR, "fracture": "#ff1744", "well": "#ffd6
 # small features stay visible against a single reservoir volume.
 _FALLBACK_ROCK_COLORS = ["#d9e2e8", "#4e79a7", "#59a14f", "#b07aa1", "#76b7b2", "#edc948", "#9c755f"]
 _CATEGORY_HEADERS = {"fault": "Faults", "fracture": "Fractures", "well": "Wells"}
-
-# SfepyCustomBuilder's damage zone is only a cell selection, without a
-# properties object that could carry a name.
-_CUSTOM_SFEPY_FAULT_ZONE_NAME = "fault_zone"
 
 # Requested names that mean a fluid property when no material property of
 # that name exists ("viscosity" -> "fluid.viscosity").
@@ -100,7 +96,8 @@ class _MaterialLayout:
     grid: pv.UnstructuredGrid
     cell_material: np.ndarray
     materials: List[_Material]
-    geomodel_result: Optional[StructuralModelResults] = None
+    # Rock units (names, colours, groups) of the structural model behind the mesh.
+    units: Optional[MeshStructuralUnits] = None
     property_errors: Dict[str, str] = field(default_factory=dict)
 
 
@@ -167,35 +164,15 @@ def _volume_cells(offsets, block_indices) -> np.ndarray:
     return np.concatenate(ranges) if ranges else np.empty(0, dtype=np.int64)
 
 
-def _volume_fault_mask(raw_mask, n_total: int, volume_cells: np.ndarray) -> np.ndarray:
-    """Damage-zone mask over the volume cells (accepts a mask over all mesh cells too)."""
-    mask = np.asarray(raw_mask, dtype=bool).reshape(-1)
-    if mask.size == volume_cells.size:
-        return mask
-    if mask.size == n_total:
-        return mask[volume_cells]
-    raise ValueError(
-        f"Unexpected SfePy damage-zone mask length {mask.size}; expected "
-        f"{n_total} mesh cells or {volume_cells.size} volume cells."
-    )
-
-
-# ----------------------------------------------------------------------
-# Builder -> layout
-# ----------------------------------------------------------------------
-
 def _sfepy_layout(builder) -> _MaterialLayout:
     """Generated or custom SfePy problem: per-cell materials of the volume groups."""
     is_custom = is_custom_sfepy_builder(builder)
-    if builder.geomodel_result is None:
-        raise ValueError(
-            "plot_builder_materials needs builder.geomodel_result to resolve lithology "
-            "names and colors -- construct the SfepyCustomBuilder with geomodel_result set."
-        )
     mesh = builder.mesh_results
+    units = mesh_structural_units(mesh, builder.geomodel_result)
     grid, offsets = _mesh_grid(mesh)
     # SfePy's material groups are the volume blocks in mat_id_to_lithology
-    # order; compute_cell_materials() and fault_zone_cell_mask use that order.
+    # order; compute_cell_materials() uses that order. Fault damage zones are
+    # lithologies like the others.
     volume_blocks = list(builder.mat_id_to_lithology)
     volume_cells = _volume_cells(offsets, volume_blocks)
     cell_material = np.full(grid.n_cells, -1, dtype=np.int64)
@@ -204,18 +181,14 @@ def _sfepy_layout(builder) -> _MaterialLayout:
 
     if not is_custom:
         fluid = _fluid_properties(_numeric_properties(builder.fluid))
-        fault = builder.fault_zone_properties
         names = np.asarray(builder.compute_cell_materials(), dtype=object)
         for name in dict.fromkeys(names.tolist()):
-            if fault is not None and name == fault.name:
-                material = _Material(name, "fault", None, {**_numeric_properties(fault), **fluid})
-            else:
-                material = _Material(name, "rock", name,
-                                     {**_numeric_properties(builder.rock_properties.get(name)), **fluid})
+            material = _Material(name, "rock", name,
+                                 {**_numeric_properties(builder.rock_properties.get(name)), **fluid})
             cell_material[volume_cells[names == name]] = len(materials)
             materials.append(material)
     else:
-        parsed = custom_sfepy_group_properties(builder.input_file_contents)
+        parsed = custom_sfepy_group_properties(builder.resolved_input_file_contents())
         for group_id, coefficient in parsed.conflicts:
             errors[coefficient] = f"Conflicting {coefficient!r} values in SfePy group {group_id}."
         for coefficient in parsed.unlinked:
@@ -223,19 +196,13 @@ def _sfepy_layout(builder) -> _MaterialLayout:
                 f"{coefficient!r} exists in custom SfePy materials, but no material containing "
                 "it can be linked to a 'cells of group N' region through the equations."
             ))
-        lith_names = dict(enumerate_rock_units(builder.geomodel_result))
+        lith_names = dict(rock_unit_names(units))
         for mat_id, lith_id in builder.mat_id_to_lithology.items():
-            name = lith_names[lith_id]
+            name = lith_names.get(lith_id, f"lithology_{lith_id}")
             cell_material[np.arange(*offsets[mat_id])] = len(materials)
             materials.append(_Material(name, "rock", name, dict(parsed.group_values.get(mat_id, {}))))
-        if builder.fault_zone_cell_mask is not None and builder.fault_group_id is not None:
-            fault_mask = _volume_fault_mask(builder.fault_zone_cell_mask, grid.n_cells, volume_cells)
-            if np.any(fault_mask):
-                cell_material[volume_cells[fault_mask]] = len(materials)
-                materials.append(_Material(_CUSTOM_SFEPY_FAULT_ZONE_NAME, "fault", None,
-                                           dict(parsed.group_values.get(builder.fault_group_id, {}))))
 
-    return _MaterialLayout("SfePy", grid, cell_material, materials, builder.geomodel_result, errors)
+    return _MaterialLayout("SfePy", grid, cell_material, materials, units, errors)
 
 
 def _golem_hydrothermal_layout(builder: GolemHydrothermalProblemBuilder) -> _MaterialLayout:
@@ -253,26 +220,27 @@ def _golem_hydrothermal_layout(builder: GolemHydrothermalProblemBuilder) -> _Mat
         props = builder._fault_property(ordinal)
         cell_material[np.arange(*offsets[index])] = len(materials)
         materials.append(_Material(props.name, "fault", None, {**_numeric_properties(props), **fluid}))
-    return _MaterialLayout("GOLEM", grid, cell_material, materials, builder.geomodel_result)
+    return _MaterialLayout("GOLEM", grid, cell_material, materials, builder.structural_units)
 
 
 def _custom_golem_layout(builder: GolemCustomBuilder) -> _MaterialLayout:
     """Custom GOLEM input: the material each [Materials] subsection assigns to its blocks.
 
     Blocks are classified by dimension (3D rock, 2D fault, lower-dimensional
-    well). With a structural model and the mesh's block_id mapping, each 3D
-    block also gets its lithology, for structural colours and legend groups.
+    well). With the mesh's block_id mapping, each 3D block also gets its
+    lithology, for structural colours and legend groups.
     """
     meshes = builder.referenced_meshes()
     if not meshes:
         raise ValueError("Custom GOLEM preview requires a WBGeo MeshResults object, not an external mesh file.")
     mesh = next(iter(meshes.values()))
     grid, offsets = _mesh_grid(mesh)
-    assigned = custom_material_blocks(builder.input_file_contents, len(mesh.elements))
+    assigned = custom_material_blocks(builder.input_file_contents, len(mesh.elements), mesh.block_names)
 
+    units = mesh_structural_units(mesh, builder.geomodel_result)
     lithology_of_block: Dict[int, str] = {}
-    if builder.geomodel_result is not None and mesh.cell_data and "block_id" in mesh.cell_data:
-        names = dict(enumerate_rock_units(builder.geomodel_result))
+    if mesh.cell_data and "block_id" in mesh.cell_data:
+        names = dict(rock_unit_names(units))
         try:
             lithology_of_block = {index: names[lith_id] for index, lith_id in _block_lithology_ids(mesh).items()
                                   if lith_id in names}
@@ -289,7 +257,7 @@ def _custom_golem_layout(builder: GolemCustomBuilder) -> _MaterialLayout:
         properties = {**material.values, **_custom_golem_fluid_properties(material.values)}
         cell_material[np.arange(*offsets[index])] = len(materials)
         materials.append(_Material(label, category, lithology, properties))
-    return _MaterialLayout("GOLEM", grid, cell_material, materials, builder.geomodel_result)
+    return _MaterialLayout("GOLEM", grid, cell_material, materials, units)
 
 
 def _simple_reservoir_layout(builder: GolemSimpleReservoirBuilder) -> _MaterialLayout:
@@ -330,7 +298,8 @@ def _simple_reservoir_layout(builder: GolemSimpleReservoirBuilder) -> _MaterialL
         for block_id in block_ids:
             cell_material[np.arange(*offsets[block_id - 1])] = len(materials)
         materials.append(_Material(label, category, None, values))
-    return _MaterialLayout("GOLEM", grid, cell_material, materials, builder.geomodel_result)
+    return _MaterialLayout("GOLEM", grid, cell_material, materials,
+                           structural_units_from_model(builder.geomodel_result))
 
 
 def _material_layout(builder) -> _MaterialLayout:
@@ -356,18 +325,16 @@ def _material_layout(builder) -> _MaterialLayout:
 # Colours, legend, plotting (shared by both simulators)
 # ----------------------------------------------------------------------
 
-def _structural_colors(geomodel_result: Optional[StructuralModelResults]) -> Dict[str, str]:
+def _structural_colors(units: Optional[MeshStructuralUnits]) -> Dict[str, str]:
     colors = {"basement": _BASEMENT_COLOR}
-    frame = getattr(geomodel_result, "structural_frame", None)
-    if frame is not None:
-        for group in frame.structural_groups:
-            for elem in group.structural_elements:
-                colors[elem.name] = elem.color
+    for unit in (units.rock_units if units is not None else []):
+        if unit.color is not None and unit.name != "basement":
+            colors[unit.name] = unit.color
     return colors
 
 
 def _material_colors(layout: _MaterialLayout) -> List[str]:
-    structural = _structural_colors(layout.geomodel_result)
+    structural = _structural_colors(layout.units)
     fallback: Dict[str, str] = {}
     colors = []
     for material in layout.materials:
@@ -385,22 +352,26 @@ def _material_colors(layout: _MaterialLayout) -> List[str]:
 def _legend_labels(layout: _MaterialLayout, colors: List[str], present: set) -> List[Tuple[str, str]]:
     """Legend rows grouped like plot_structural_model_3D's legend.
 
-    Faults first, then the structural groups in their stored order (youngest
-    at the top), basement, rock materials without a lithology, fractures and
-    wells. Each group has a header row followed by "• name" rows.
+    Faults first, then the fault damage zones, the structural groups in their
+    stored order (youngest at the top), basement, rock materials without a
+    lithology, fractures and wells. Each group has a header row followed by
+    "• name" rows.
     """
     sections: Dict[str, List[Tuple[str, str]]] = {}
     group_of = {}
-    frame = getattr(layout.geomodel_result, "structural_frame", None)
-    group_order = []
-    if frame is not None:
-        for group in frame.structural_groups:
-            group_order.append(group.name)
-            for elem in group.structural_elements:
-                group_of[elem.name] = group.name
-        element_order = [elem.name for group in frame.structural_groups for elem in group.structural_elements]
-    else:
-        element_order = []
+    units = layout.units
+    group_order = list(units.groups) if units is not None else []
+    rock_units = list(units.rock_units) if units is not None else []
+    # Formations by group (youngest group first), youngest formation first (highest id); zones before them.
+    formations = [unit.name for group in group_order
+                  for unit in reversed(rock_units) if unit.group == group]
+    zones = [unit.name for unit in rock_units if unit.fault is not None]
+    for unit in rock_units:
+        if unit.group is not None:
+            group_of[unit.name] = unit.group
+    for name in zones:
+        group_of[name] = "Damage zones"
+    element_order = zones + formations
 
     def rank(index):
         material = layout.materials[index]
@@ -422,7 +393,7 @@ def _legend_labels(layout: _MaterialLayout, colors: List[str], present: set) -> 
         if row not in sections.setdefault(header, []):
             sections[header].append(row)
 
-    order = ["Faults"] + group_order + ["Basement", "Materials", "Fractures", "Wells"]
+    order = ["Faults", "Damage zones"] + group_order + ["Basement", "Materials", "Fractures", "Wells"]
     labels: List[Tuple[str, str]] = []
     for header in order:
         if header in sections:
@@ -491,22 +462,24 @@ def _plot_property(layout: _MaterialLayout, property_name: str, *, style: str, s
     if not valid.any():
         raise ValueError(f"No mesh cells have a numeric value for {name!r}.")
 
+    # One actor per material on a shared colour range: a single semi-transparent grid would
+    # show only its outer surface, hiding interior boundaries such as those of fault damage
+    # zones. Faults, fractures and wells are drawn nearly opaque.
+    clim = (float(values[valid].min()), float(values[valid].max()))
     plotter = pv.Plotter(off_screen=not show_plotter)
-    part = layout.grid.extract_cells(np.flatnonzero(valid))
-    part.cell_data[name] = values[valid]
-    plotter.add_mesh(part, scalars=name, cmap=cmap, style=style, show_edges=show_edges,
-                     opacity=opacity, scalar_bar_args={"title": name})
-    # A single semi-transparent grid shows interior faults, fractures and
-    # wells only where they reach the outer surface. Draw them again as a
-    # separate, nearly opaque actor on the same colour range.
-    feature = np.array([m.category != "rock" for m in layout.materials] + [False])[layout.cell_material]
-    feature_cells = np.flatnonzero(feature & valid)
-    if feature_cells.size:
-        features = layout.grid.extract_cells(feature_cells)
-        features.cell_data[name] = values[feature_cells]
-        plotter.add_mesh(features, scalars=name, cmap=cmap, style=style, show_edges=False,
-                         clim=(float(values[valid].min()), float(values[valid].max())),
-                         opacity=min(1.0, max(opacity, 0.9)), show_scalar_bar=False)
+    first = True
+    for index, material in enumerate(layout.materials):
+        cells = np.flatnonzero((layout.cell_material == index) & valid)
+        if cells.size == 0:
+            continue
+        part = layout.grid.extract_cells(cells)
+        part.cell_data[name] = values[cells]
+        rock = material.category == "rock"
+        plotter.add_mesh(part, scalars=name, cmap=cmap, clim=clim, style=style,
+                         show_edges=show_edges if rock else False,
+                         opacity=opacity if rock else min(1.0, max(opacity, 0.9)),
+                         show_scalar_bar=first, scalar_bar_args={"title": name})
+        first = False
     return _finish(plotter, show_plotter)
 
 
