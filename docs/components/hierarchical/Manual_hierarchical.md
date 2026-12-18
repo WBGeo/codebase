@@ -405,7 +405,7 @@ The viewer uses two PyVista subplots, one for each hierarchy level. Blocks are g
 
 Use `volume_opacity` below 1 to make internal geometry easier to see. `link_views` controls whether the two cameras move together.
 
-The corresponding Workbench inspector is **Inspect Hierarchical Meshes 3D**, implemented by `inspect_hierarchical_meshes_3d(mesh1, mesh2, geomodel_result)`.
+This viewer is available in scripts only. In the Workbench, inspect each mesh with its own mesh inspectors.
 
 ### ParaView visualisation (only in codebase)
 

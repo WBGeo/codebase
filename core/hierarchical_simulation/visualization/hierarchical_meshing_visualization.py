@@ -12,7 +12,6 @@ import numpy as np
 import pyvista as pv
 
 from core.object_components import MeshResults, StructuralModelResults
-from py_api_wbgeo.nodesapi import wbgeo_component, wbgeo_inspector
 
 
 # =============================================================================
@@ -744,34 +743,3 @@ def plot_hierarchical_meshes_3d(
         plotter.show()
 
     return plotter
-
-
-# =============================================================================
-# WBGeo inspector
-# =============================================================================
-
-@wbgeo_component(
-    identifier="wbgeo::inspect_hierarchical_meshes_3d",
-    title="Inspect Hierarchical Meshes 3D",
-    description=(
-        "Interactive visualization of the bigger and smaller hierarchical "
-        "meshes with individual block visibility controls."
-    ),
-)
-@wbgeo_inspector()
-def inspect_hierarchical_meshes_3d(
-    mesh1: MeshResults,
-    mesh2: MeshResults,
-    geomodel_result: StructuralModelResults,
-):
-
-    return plot_hierarchical_meshes_3d(
-        mesh1=mesh1,
-        mesh2=mesh2,
-        geomodel_result=geomodel_result,
-        show_plotter=True,
-        link_views=True,
-        volume_opacity=1.0,
-        show_block_controls=True,
-        enable_inspection=True,
-    )
