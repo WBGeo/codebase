@@ -712,8 +712,6 @@ plus the mesh and the following additional parameters:
 
 -   **`input_file_contents`**: Complete text of the custom GOLEM/MOOSE
     `.i` file.
--   **`input_file_path`** *(optional)*: Path of the original `.i` file
-    (not used; accepted for older scripts).
 -   **`mesh_results`** or **`mesh_file`**: The WBGeo mesh, or the path
     of an existing Exodus mesh file (see the table below).
 -   **`auxiliary_files_dir`** *(optional)*: Directory containing auxiliary
@@ -769,7 +767,6 @@ reservoir_auxiliary_files_dir = (
 
 model_transient = GolemCustomBuilder(
     input_file_contents=reservoir_input_trans,
-    input_file_path=reservoir_input_trans_path,
     auxiliary_files_dir=reservoir_auxiliary_files_dir,
     mesh_file=cwd
     + "/Groß_Schoenebeck/"

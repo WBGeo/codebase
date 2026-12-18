@@ -145,9 +145,6 @@ class GolemCustomBuilder:
     """
 
     input_file_contents: str
-    # Path of the original .i file. Not used any more (it located the copy
-    # with hierarchy samplers); kept so that existing scripts keep working.
-    input_file_path: Optional[str] = None
     # Optional directory containing auxiliary files referenced by the GOLEM input.
     # The runner stages this directory as `files/` beside wbgeo.i in Docker.
     auxiliary_files_dir: Optional[str] = None
