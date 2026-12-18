@@ -47,6 +47,8 @@ from core.simulation_components.simulation_visualization.simulation_visualizatio
     plot_variable_along_line, plot_variable_time_series,
 )
 from core import workbench_palette as palette
+from core.simulation_components.earlier_results import (
+    EarlierResultsUse, EarlierResultsUseType, earlier_values_for_mesh, pre_check_mesh_inside_earlier_results)
 
 AnnotatedPoint = typing.Annotated[Tuple[float, float, float], AnnotatedScriptType(identifier='wbgeo::mesh:point', name='Point', controlled='Tuple|X|Y|Z', color=palette.PARAMETER)]
 
@@ -246,6 +248,15 @@ SmartGolemHydrothermalOptions = typing.Annotated[
 ]
 
 
+def _earlier_values(mesh_results: MeshResults, earlier_results: Optional[SimulationResults],
+                    use: str, time: Optional[float]):
+    """Values of an earlier simulation at the mesh's nodes, or None if none is connected."""
+    if earlier_results is None:
+        return None
+    pre_check_mesh_inside_earlier_results(mesh_results, earlier_results)
+    return earlier_values_for_mesh(earlier_results, mesh_results, use=use, time=time)
+
+
 @wbgeo_component(
     description="Builds the SfePy hydrothermal problem definition (rock/fluid "
                 "properties, boundary conditions, and solver settings) from a "
@@ -261,7 +272,8 @@ SmartGolemHydrothermalOptions = typing.Annotated[
     positionInGroup=990,
     identifier='wbgeo::simulation_build_hydrothermal_problem',
     return_name='hydrothermal_problem',
-    input_checks=[check_mesh_has_known_type, check_mesh_has_lithology_mapping],
+    input_checks=[check_mesh_has_known_type, check_mesh_has_lithology_mapping,
+                  pre_check_mesh_inside_earlier_results],
 )
 def build_hydrothermal_problem(
     mesh_results: MeshResults,
@@ -285,6 +297,9 @@ def build_hydrothermal_problem(
     linear_solver_eps_r: float = 1e-8,
     initial_temperature: Optional[float] = None,
     print_linear_residuals: bool = False,
+    earlier_results: Optional[SimulationResults] = None,
+    earlier_results_use: EarlierResultsUseType = EarlierResultsUse.INITIAL_AND_BOUNDARY.value,
+    earlier_results_time: Optional[float] = None,
 ) -> SfepyProblem:
     """
     :param mesh_results: The mesh to solve on (implicit, structured, or unstructured).
@@ -309,6 +324,13 @@ def build_hydrothermal_problem(
     :param linear_solver: "direct" or "iterative" (see SfepyHydrothermalProblemBuilder.LINEAR_SOLVERS).
     :param linear_solver_i_max: Max iterations for the iterative linear solver.
     :param linear_solver_eps_r: Relative residual tolerance for the iterative linear solver.
+    :param earlier_results: Optional results of an earlier simulation whose model contains
+        this mesh (e.g. a coarser regional model). Its pressure and temperature are evaluated
+        at this mesh's nodes and used as fixed values on all six faces (instead of the top/bottom values above) and/or as the initial state.
+    :param earlier_results_use: Use the earlier values as "initial_and_boundary" values,
+        "initial_only" or "boundary_only".
+    :param earlier_results_time: Time step of the earlier results to use (s); leave empty
+        for the last one.
     :return: The problem definition, wrapped in the shared SfepyProblem envelope so it can
         connect into the same Run SfePy Simulation component as Build SfePy Custom Problem's output.
 
@@ -350,6 +372,7 @@ def build_hydrothermal_problem(
         linear_solver=linear_solver,
         linear_solver_i_max=linear_solver_i_max,
         linear_solver_eps_r=linear_solver_eps_r,
+        earlier_values=_earlier_values(mesh_results, earlier_results, earlier_results_use, earlier_results_time),
     ))
 
 
@@ -371,7 +394,8 @@ def build_hydrothermal_problem(
     positionInGroup=980,
     identifier='wbgeo::simulation_build_custom_sfepy_problem',
     return_name='sfepy_problem',
-    input_checks=[check_mesh_has_known_type, check_mesh_has_lithology_mapping, check_mesh_has_no_engineering_objects],
+    input_checks=[check_mesh_has_known_type, check_mesh_has_lithology_mapping, check_mesh_has_no_engineering_objects,
+                  pre_check_mesh_inside_earlier_results],
     # Explicit override, kept defensively even after switching input_file
     # away from BasicallyABufferedFile (see below): the framework appeared
     # to auto-infer is_object_type=True (a "loading component", presented
@@ -388,6 +412,9 @@ def build_custom_sfepy_problem(
     mesh_results: MeshResults,
     geomodel_result: Optional[StructuralModelResults] = None,
     fault_zone_n_voxels: Optional[int] = None,
+    earlier_results: Optional[SimulationResults] = None,
+    earlier_results_use: EarlierResultsUseType = EarlierResultsUse.INITIAL_AND_BOUNDARY.value,
+    earlier_results_time: Optional[float] = None,
 ) -> SfepyProblem:
     """
     :param input_file: Path (relative to the codebase root, e.g.
@@ -406,6 +433,13 @@ def build_custom_sfepy_problem(
         uses, referenceable from the custom file as 'cells of group N'. No material/equation
         is auto-generated for it; that's entirely up to the custom file. None (default)
         leaves only the mesh's real lithology groups available, exactly like today.
+    :param earlier_results: Optional results of an earlier simulation whose model contains
+        this mesh (e.g. a coarser regional model). Its pressure and temperature are evaluated
+        at this mesh's nodes; the custom file reads them from the .npz file named in the environment variable WBGEO_EARLIER_VALUES_FILE.
+    :param earlier_results_use: Use the earlier values as "initial_and_boundary" values,
+        "initial_only" or "boundary_only".
+    :param earlier_results_time: Time step of the earlier results to use (s); leave empty
+        for the last one.
     :return: The custom problem definition, wrapped in the shared SfepyProblem envelope so it
         can connect into the same Run SfePy Simulation component as Build SfePy Hydrothermal Problem's
         output. Not restricted to hydrothermal physics -- the file can define any SfePy
@@ -441,6 +475,7 @@ def build_custom_sfepy_problem(
     return SfepyProblem(custom=SfepyCustomBuilder(
         input_file_contents=content, mesh_results=mesh_results, geomodel_result=geomodel_result,
         fault_zone_n_voxels=fault_zone_n_voxels,
+        earlier_values=_earlier_values(mesh_results, earlier_results, earlier_results_use, earlier_results_time),
     ))
 
 
@@ -484,7 +519,8 @@ def run_simulation(problem: SfepyProblem) -> SimulationResults:
     positionInGroup=970,
     identifier='wbgeo::simulation_build_golem_hydrothermal_problem',
     return_name='golem_problem',
-    input_checks=[check_mesh_has_known_type, check_mesh_has_lithology_mapping],
+    input_checks=[check_mesh_has_known_type, check_mesh_has_lithology_mapping,
+                  pre_check_mesh_inside_earlier_results],
 )
 def build_golem_hydrothermal_problem(
     mesh_results: MeshResults,
@@ -501,6 +537,9 @@ def build_golem_hydrothermal_problem(
     num_steps: int = 3,
     output_interval: int = 1,
     print_linear_residuals: bool = False,
+    earlier_results: Optional[SimulationResults] = None,
+    earlier_results_use: EarlierResultsUseType = EarlierResultsUse.INITIAL_AND_BOUNDARY.value,
+    earlier_results_time: Optional[float] = None,
 ) -> GolemProblem:
     """
     :param mesh_results: The WBGeo mesh to solve on (implicit, structured, or unstructured).
@@ -520,6 +559,13 @@ def build_golem_hydrothermal_problem(
     :param num_steps: Number of uniform time steps between start_time and end_time.
     :param output_interval: Write results every output_interval time steps.
     :param print_linear_residuals: Include GOLEM's linear residuals in the solver output.
+    :param earlier_results: Optional results of an earlier simulation whose model contains
+        this mesh (e.g. a coarser regional model). Its pressure and temperature are evaluated
+        at this mesh's nodes and used as fixed values on all six faces (instead of the top/bottom values above) and/or as the initial state.
+    :param earlier_results_use: Use the earlier values as "initial_and_boundary" values,
+        "initial_only" or "boundary_only".
+    :param earlier_results_time: Time step of the earlier results to use (s); leave empty
+        for the last one.
     :return: GOLEM problem envelope for Run GOLEM Simulation.
     """
     check_mesh_has_known_type(mesh_results)
@@ -546,6 +592,7 @@ def build_golem_hydrothermal_problem(
         num_steps=num_steps,
         output_interval=output_interval,
         print_linear_residuals=print_linear_residuals,
+        earlier_values=_earlier_values(mesh_results, earlier_results, earlier_results_use, earlier_results_time),
     ))
 
 
@@ -731,7 +778,7 @@ def build_golem_simple_reservoir_problem(
     positionInGroup=960,
     identifier='wbgeo::simulation_build_custom_golem_problem',
     return_name='golem_problem',
-    input_checks=[check_mesh_has_known_type],
+    input_checks=[check_mesh_has_known_type, pre_check_mesh_inside_earlier_results],
     is_object_type=False,
 )
 def build_custom_golem_problem(
@@ -739,6 +786,9 @@ def build_custom_golem_problem(
     mesh_results: MeshResults,
     geomodel_result: Optional[StructuralModelResults] = None,
     print_linear_residuals: bool = True,
+    earlier_results: Optional[SimulationResults] = None,
+    earlier_results_use: EarlierResultsUseType = EarlierResultsUse.INITIAL_AND_BOUNDARY.value,
+    earlier_results_time: Optional[float] = None,
 ) -> GolemProblem:
     """
     :param input_file: Path (relative to the codebase root) to a complete GOLEM/MOOSE input
@@ -747,6 +797,13 @@ def build_custom_golem_problem(
     :param mesh_results: The WBGeo mesh to solve on (implicit, structured, or unstructured).
     :param geomodel_result: Optional structural model associated with the mesh.
     :param print_linear_residuals: Include GOLEM's linear residuals in the solver output.
+    :param earlier_results: Optional results of an earlier simulation whose model contains
+        this mesh (e.g. a coarser regional model). Its pressure and temperature are evaluated
+        at this mesh's nodes; the custom input reads them from files/BC_<face>.csv and files/IC_<pressure|temperature>.csv (columns x, y, z, pore_pressure, temperature).
+    :param earlier_results_use: Use the earlier values as "initial_and_boundary" values,
+        "initial_only" or "boundary_only".
+    :param earlier_results_time: Time step of the earlier results to use (s); leave empty
+        for the last one.
     :return: GOLEM problem envelope for Run GOLEM Simulation.
     """
     check_mesh_has_known_type(mesh_results)
@@ -766,6 +823,7 @@ def build_custom_golem_problem(
         mesh_results=mesh_results,
         geomodel_result=geomodel_result,
         print_linear_residuals=print_linear_residuals,
+        earlier_values=_earlier_values(mesh_results, earlier_results, earlier_results_use, earlier_results_time),
     ))
 
 

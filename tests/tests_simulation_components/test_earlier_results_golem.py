@@ -163,3 +163,46 @@ def test_faulted_model2_coarse_to_fine_in_golem(model2_implicit_mesh, model2_fau
         np.testing.assert_allclose(fine.node_data_by_time[times[-1]][var][idx][bnd], want[bnd],
                                    rtol=1e-10, atol=1e-8)
     assert fine.earlier_results_source["solver"] == "golem"
+
+
+# -----------------------------------------------------------------------------
+# Workbench components (fast)
+# -----------------------------------------------------------------------------
+
+def _box_results(extent=(0, 1000, 0, 1000, 0, 1000)):
+    """An 'earlier simulation' on a box: linear pressure and temperature."""
+    import pyvista as pv
+    from core.object_components import SimulationResults
+    x0, x1, y0, y1, z0, z1 = extent
+    grid = pv.ImageData(dimensions=(5, 4, 6), spacing=((x1 - x0) / 4, (y1 - y0) / 3, (z1 - z0) / 5),
+                        origin=(x0, y0, z0)).cast_to_unstructured_grid()
+    pts = np.asarray(grid.points, dtype=float)
+    res = SimulationResults(solver="golem")
+    res.nodes_by_time[1.0] = pts
+    res.cells_by_time[1.0] = np.asarray(grid.cells)
+    res.celltypes_by_time[1.0] = np.asarray(grid.celltypes)
+    res.node_data_by_time[1.0] = {"pore_pressure": 1e6 - 1e3 * pts[:, 2], "temperature": 60 - 0.05 * pts[:, 2]}
+    return res
+
+
+def test_builder_components_pass_the_earlier_values_on(model1_implicit_mesh, model1_structural_result):
+    from core.simulation_components import simulation_workbench_components as wb
+    earlier = _box_results()
+    golem = wb.build_golem_hydrothermal_problem(model1_implicit_mesh, model1_structural_result, end_time=1e9,
+                                                earlier_results=earlier, earlier_results_use="boundary_only")
+    values = golem.inner().earlier_values
+    assert values.use == "boundary_only" and values.source_time == 1.0
+    z = np.asarray(model1_implicit_mesh.nodes)[:, 2]
+    np.testing.assert_allclose(values.values["temperature"], 60 - 0.05 * z, atol=1e-9)
+
+    sfepy = wb.build_hydrothermal_problem(model1_implicit_mesh, model1_structural_result, earlier_results=earlier)
+    assert sfepy.inner().earlier_values.for_initial
+    assert wb.build_hydrothermal_problem(model1_implicit_mesh, model1_structural_result).inner().earlier_values is None
+
+
+def test_builder_component_refuses_a_mesh_outside_the_earlier_model(model1_implicit_mesh, model1_structural_result):
+    from core.simulation_components import simulation_workbench_components as wb
+    small = _box_results(extent=(0, 500, 0, 1000, 0, 1000))
+    with pytest.raises(ValueError, match="outside the earlier simulation's model"):
+        wb.build_golem_hydrothermal_problem(model1_implicit_mesh, model1_structural_result, end_time=1e9,
+                                            earlier_results=small)
