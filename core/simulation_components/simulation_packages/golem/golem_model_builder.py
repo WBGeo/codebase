@@ -28,6 +28,7 @@ from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder im
     RockUnitProperties,
     default_diffusion_timescale,
     enumerate_rock_units,
+    warn_default_rock_properties,
 )
 from py_api_wbgeo.nodesapi import wbgeo_type
 from core.simulation_components.simulation_packages.golem.golem_input_parser import (
@@ -359,7 +360,8 @@ class GolemHydrothermalProblemBuilder:
 
         self.fluid = self.fluid or FluidProperties()
         self.rock_units = enumerate_rock_units(self.geomodel_result)
-        self.rock_properties = dict(self.rock_properties or {})
+        given_rock_properties = dict(self.rock_properties or {})
+        self.rock_properties = dict(given_rock_properties)
         for _, name in self.rock_units:
             self.rock_properties.setdefault(name, RockUnitProperties(name=name))
 
@@ -396,6 +398,8 @@ class GolemHydrothermalProblemBuilder:
         ]
         if unsupported:
             raise ValueError(f"Unsupported GOLEM material blocks: {unsupported}")
+        mesh_formations = [self._rock_name(self.block_lithology[b]) for b in self.volume_blocks]
+        warn_default_rock_properties(given_rock_properties, mesh_formations)
 
         if isinstance(self.fault_properties, GolemFaultProperties):
             supplied_fault_properties = {
@@ -434,6 +438,7 @@ class GolemHydrothermalProblemBuilder:
         if self.earlier_values is not None:
             self.earlier_values.check_mesh(self.mesh_results)
             self._log_earlier_values_use()
+            self.earlier_values.warn_new_formations(mesh_formations)
 
     def _earlier(self, variable: str, purpose: str) -> bool:
         """True if the earlier values provide `variable` ("pore_pressure" /

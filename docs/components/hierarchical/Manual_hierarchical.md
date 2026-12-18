@@ -555,6 +555,12 @@ the file does not read, is an error.
 - The small model inherits the accuracy of the large one at its boundary. Where
   the large mesh does not resolve a feature (e.g. a thin thermal boundary layer
   or a fault zone), the small model's boundary values carry that error.
+- Only pressure and temperature are transferred, by position; the formations
+  and rock properties of the small model come from its own structural model
+  and builder settings. If the small model has a formation that the large one
+  did not have (e.g. from a finer structural model), the builder warns: the
+  transferred values were computed without that rock. The builders also warn
+  when a formation of the mesh has no rock properties and gets default values.
 - Earlier results must come from first-order volume elements (tetrahedra,
   hexahedra); quadratic elements are refused.
 

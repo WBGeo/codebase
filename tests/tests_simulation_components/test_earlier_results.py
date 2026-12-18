@@ -263,3 +263,39 @@ def test_simulation_results_keep_frame_and_source_in_json():
     back = ta.validate_json(ta.dump_json(earlier))
     np.testing.assert_allclose(back.mesh_world_to_frame, earlier.mesh_world_to_frame)
     assert back.earlier_results_source == {"solver": "golem", "time": "10.0"}
+
+
+def test_formations_of_the_earlier_simulation_are_stored_and_new_ones_reported(caplog):
+    earlier = earlier_from_grid(box_grid())
+    earlier.block_names = {1: "Sandstone", 2: "Shale"}
+    fine = mesh_from_grid(box_grid((4, 3, 3), (100, 900, 100, 700, 100, 500)))
+    v = earlier_values_for_mesh(earlier, fine)
+    assert v.source_formations == ["Sandstone", "Shale"]
+    back = EarlierSimulationValues.model_validate(json.loads(v.model_dump_json()))
+    assert back.source_formations == ["Sandstone", "Shale"]
+
+    with caplog.at_level("WARNING", logger="core.simulation_components.earlier_results"):
+        assert v.warn_new_formations(["Sandstone", "Shale"]) == []          # fewer or the same: fine
+        assert v.warn_new_formations(["Shale"]) == []
+        assert not caplog.records
+        assert v.warn_new_formations(["Sandstone", "Salt", "Shale"]) == ["Salt"]
+    assert "no formation named 'Salt'" in caplog.text
+    assert "initial and boundary values" in caplog.text
+
+    earlier.block_names = {}                                                # results without names: no check
+    assert earlier_values_for_mesh(earlier, fine).warn_new_formations(["Salt"]) == []
+
+
+def test_formations_without_rock_properties_are_reported(caplog):
+    from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import (
+        RockUnitProperties, warn_default_rock_properties)
+    logger_name = "core.simulation_components.simulation_packages.sfepy.sfepy_model_builder"
+    with caplog.at_level("INFO", logger=logger_name):
+        assert warn_default_rock_properties(None, ["A", "B"]) == ["A", "B"]
+    assert [r.levelname for r in caplog.records] == ["INFO"]
+    caplog.clear()
+    with caplog.at_level("INFO", logger=logger_name):
+        assert warn_default_rock_properties({"A": RockUnitProperties(name="A")}, ["A", "B", "B"]) == ["B"]
+        assert warn_default_rock_properties({"A": RockUnitProperties(name="A")}, ["A"]) == []
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    assert "No rock properties for 'B'" in caplog.text

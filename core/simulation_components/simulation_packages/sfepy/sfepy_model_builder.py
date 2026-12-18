@@ -379,6 +379,23 @@ def check_custom_sfepy_regions(
         )
 
 
+def warn_default_rock_properties(given: Optional[Dict[str, RockUnitProperties]],
+                                 formations: List[str]) -> List[str]:
+    """Report formations of the mesh that get default rock properties because
+    ``given`` has no entry for them: a warning if some properties were given
+    (a formation was probably forgotten or named differently), an info message
+    if none were. Returns these formations."""
+    given = given or {}
+    missing = [f for f in dict.fromkeys(formations) if f not in given]
+    if missing and given:
+        logger.warning("No rock properties for %s: default values are used. Add them to the rock "
+                       "properties if this is not intended (the names must match the structural model).",
+                       ", ".join(repr(f) for f in missing))
+    elif missing:
+        logger.info("No rock properties given: all formations use default values.")
+    return missing
+
+
 def enumerate_rock_units(geomodel_result: StructuralModelResults) -> List[Tuple[int, str]]:
     """
     Ordered (lithology_id, formation_name), oldest(1)->youngest(N), plus
@@ -676,7 +693,8 @@ class SfepyHydrothermalProblemBuilder:
             raise ValueError("fluid.rho_c_fluid must be > 0")
 
         self.rock_units: List[Tuple[int, str]] = self._enumerate_rock_units()
-        self.rock_properties: Dict[str, RockUnitProperties] = self._fill_defaults(self.rock_properties or {})
+        given_rock_properties = dict(self.rock_properties or {})
+        self.rock_properties: Dict[str, RockUnitProperties] = self._fill_defaults(given_rock_properties)
         self.mat_id_to_lithology: Dict[int, int] = self._map_mat_id_to_lithology()
 
         # Limited fault support: opt-in via fault_zone_properties. Faults
@@ -703,6 +721,8 @@ class SfepyHydrothermalProblemBuilder:
             len(self.mesh_results.elements) if self.fault_zone_cell_mask is not None else None
         )
         self.solved_mat_ids: List[int] = self._mat_ids_with_cells()
+        mesh_formations = [self._lithology_name(self.mat_id_to_lithology[m]) for m in self.solved_mat_ids]
+        warn_default_rock_properties(given_rock_properties, mesh_formations)
 
         if self.num_steps < 1:
             raise ValueError("num_steps must be >= 1")
@@ -720,6 +740,7 @@ class SfepyHydrothermalProblemBuilder:
         if self.earlier_values is not None:
             self.earlier_values.check_mesh(self.mesh_results)
             self._log_earlier_values_use()
+            self.earlier_values.warn_new_formations(mesh_formations)
 
     # ------------------------------------------------------------------
     # Initial / boundary values from an earlier simulation

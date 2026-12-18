@@ -49,7 +49,7 @@ Limits
 import logging
 import os
 from enum import StrEnum
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 import typing
@@ -113,6 +113,8 @@ class EarlierSimulationValues(BaseModel):
             mesh and were projected onto it.
         max_distance_outside: largest such distance (model units; measured to the
             clamped point in the element, so an upper bound of the true distance).
+        source_formations: names of the formations (and fault zones) of the
+            earlier simulation; empty if the results do not name them.
     """
     model_config = ConfigDict(frozen=True)
 
@@ -122,6 +124,7 @@ class EarlierSimulationValues(BaseModel):
     source_time: float = 0.0
     nodes_projected: int = 0
     max_distance_outside: float = 0.0
+    source_formations: List[str] = []
 
     @property
     def for_initial(self) -> bool:
@@ -130,6 +133,23 @@ class EarlierSimulationValues(BaseModel):
     @property
     def for_boundary(self) -> bool:
         return self.use in (EarlierResultsUse.INITIAL_AND_BOUNDARY, EarlierResultsUse.BOUNDARY_ONLY)
+
+    def warn_new_formations(self, formations: Iterable[str]) -> List[str]:
+        """Warn about formations of the new model that the earlier simulation
+        did not have: its values (in particular the boundary values) were
+        computed without them. Returns these formations."""
+        if not self.source_formations:
+            return []
+        new = sorted(set(formations) - set(self.source_formations))
+        if new:
+            logger.warning(
+                "The earlier simulation has no formation named %s: its %s were computed without "
+                "this rock. Check whether that matters, especially where the formation reaches "
+                "the boundary of this model.",
+                ", ".join(repr(n) for n in new),
+                {EarlierResultsUse.INITIAL_ONLY: "initial values",
+                 EarlierResultsUse.BOUNDARY_ONLY: "boundary values"}.get(self.use, "initial and boundary values"))
+        return new
 
     def solver_values(self, solver: str) -> Dict[str, np.ndarray]:
         """The values under the variable names of ``solver``."""
@@ -220,7 +240,8 @@ def earlier_values_for_mesh(
                 " and ".join(sorted(values)), solver, t, len(points), use.value)
     return EarlierSimulationValues(
         use=use, values=values, source_solver=solver, source_time=float(t),
-        nodes_projected=int(n_projected), max_distance_outside=float(max_dist))
+        nodes_projected=int(n_projected), max_distance_outside=float(max_dist),
+        source_formations=sorted({str(n) for n in (earlier_results.block_names or {}).values()}))
 
 
 def select_time(results: SimulationResults, time: Optional[float]) -> float:
