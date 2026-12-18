@@ -145,12 +145,35 @@ class EarlierSimulationValues(BaseModel):
         }
 
     def check_mesh(self, mesh_results: MeshResults) -> None:
+        """The values belong to this mesh, and boundary values have all six faces."""
         n = len(mesh_results.nodes)
         for name, arr in self.values.items():
             if len(arr) != n:
                 raise ValueError(
                     f"The earlier simulation's {name} values were computed for a mesh with {len(arr)} "
                     f"nodes, but this mesh has {n}. Connect the earlier results again.")
+        if self.for_boundary:
+            sets = mesh_results.point_sets or {}
+            missing = [f for f in BOUNDARY_FACES if len(sets.get(f, [])) == 0]
+            if missing:
+                raise ValueError(
+                    "Boundary values from an earlier simulation need the mesh's six boundary faces, "
+                    f"but these are missing: {', '.join(missing)}.")
+
+    def boundary_node_ids(self, mesh_results: MeshResults) -> np.ndarray:
+        """Ids of the nodes on any of the six faces (sorted, unique)."""
+        sets = mesh_results.point_sets or {}
+        return np.unique(np.concatenate([np.asarray(sets.get(f, []), dtype=np.int64) for f in BOUNDARY_FACES]))
+
+    def save_npz(self, path: str, mesh_results: MeshResults, solver: str) -> str:
+        """Write the values for a solver input file: node coordinates ("coors"),
+        one array per variable under the solver's names, the node ids of each
+        face ("face_left", ...) and what the values are for ("use")."""
+        sets = mesh_results.point_sets or {}
+        faces = {f"face_{f}": np.asarray(sets.get(f, []), dtype=np.int64) for f in BOUNDARY_FACES}
+        np.savez(path, coors=np.asarray(mesh_results.nodes, dtype=float), use=np.array(self.use.value),
+                 **self.solver_values(solver), **faces)
+        return path
 
 
 # -----------------------------------------------------------------------------
