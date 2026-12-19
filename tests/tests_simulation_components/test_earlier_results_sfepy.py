@@ -159,6 +159,44 @@ def test_model1_coarse_to_fine(model1_implicit_mesh, model1_structural_result):
     _check_fine_run(fine, fine_mesh, values, coarse)
 
 
+@pytest.fixture(scope="module")
+def model1_coarse_octree_run(model1_octree_informed_mesh):
+    """A coarse SfePy run on the octree-informed mesh of model 1: unlike the
+    implicit mesh (which ends at the outermost grid points), it covers the
+    whole model extent, so every mesher's mesh of model 1 lies inside it."""
+    return run_simulation_sfepy(SfepyHydrothermalProblemBuilder(
+        mesh_results=model1_octree_informed_mesh, linear_solver="direct", end_time=5e9, num_steps=2))
+
+
+def _model1_fine_mesh(kind, request):
+    if kind == "implicit":
+        return request.getfixturevalue("model1_implicit_mesh")
+    sm = request.getfixturevalue("model1_structural_result")
+    if kind == "structured":
+        from core.meshing_components.explicit.structured.mesh_data import create_structured_mesh_data
+        return create_structured_mesh_data(sm, refinement_data=(4, 4, 4))
+    if kind == "unstructured":
+        from core.meshing_components.explicit.unstructured.mesh_data import create_unstructured_mesh_data
+        return create_unstructured_mesh_data(geomodel_result=sm, mesh_size=150, curve_mesh_size=50, tolerance=50)
+    from core.meshing_components.implicit.octree_informed import create_octree_informed_structured_mesh
+    return create_octree_informed_structured_mesh(
+        request.getfixturevalue("model1_octree_structural_result"), n_cells_x=10, n_cells_y=10, n_cells_z=10)
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+@pytest.mark.parametrize("kind", ["implicit", "structured", "unstructured", "octree_informed"])
+def test_every_mesher_takes_values_from_an_earlier_run(kind, model1_coarse_octree_run, request):
+    """Smoke test: values from a coarse run on one mesh type reach a fine run
+    on each mesher's mesh (hexahedra of all three hexahedral meshers, linear
+    tetrahedra plus boundary triangles of the unstructured one)."""
+    fine_mesh = _model1_fine_mesh(kind, request)
+    values = earlier_values_for_mesh(model1_coarse_octree_run, fine_mesh)
+    fine = run_simulation_sfepy(SfepyHydrothermalProblemBuilder(
+        mesh_results=fine_mesh, earlier_values=values, linear_solver="direct", end_time=5e9, num_steps=2))
+    _check_fine_run(fine, fine_mesh, values, model1_coarse_octree_run)
+
+
 @pytest.mark.integration
 @pytest.mark.slow
 def test_faulted_model2_coarse_to_fine_with_fault_zone(model2_zone_implicit_mesh, build_model2_structural_result):
