@@ -34,14 +34,15 @@ from core.simulation_components.simulation_packages.golem.golem_input_parser imp
 )
 from core import workbench_palette as palette
 
-#: Mesh types GOLEM builders accept (the single place to extend). The
-#: octree-informed mesh is exported like the implicit mesh (hexahedra, one
-#: block per lithology, no boundary blocks).
+#: Mesh types GOLEM builders accept (the single place to extend). Both
+#: octree mesh types use the volume-only Exodus path with named node sets.
+#: Direct mixed meshes can have multiple topology blocks per lithology.
 GOLEM_SUPPORTED_MESH_TYPES = frozenset({
     MeshType.IMPLICIT,
     MeshType.STRUCTURED,
     MeshType.UNSTRUCTURED,
     MeshType.OCTREE_INFORMED,
+    MeshType.OCTREE,
 })
 
 
@@ -295,16 +296,46 @@ class GolemCustomBuilder:
         return output_path
 
 
-# Nonlinear convergence of the hydrothermal builder. MOOSE's own test is
-# relative to each step's initial residual (nl_rel_tol 1e-8) and has
-# practically no absolute floor. A step that starts near steady state then
-# asks for a residual below the solver's noise floor (~1e-9 with the inexact
-# Eisenstat-Walker solves on explicit meshes), Newton stagnates and MOOSE
-# halves dt indefinitely. The absolute tolerance sits above that floor and far
-# below any initial residual of a real step; dtmin bounds the cutbacks of a
-# genuine failure to about ten halvings.
-NL_ABS_TOL = 1e-8
+# Bound time step cutbacks as before. Nonlinear SNES convergence tolerances
+# are migrated to MOOSE's Executioner; DefaultNonlinearConvergence owns them.
 DTMIN_FRACTION = 1000.0
+
+_SNES_EXECUTIONER_OPTIONS = {
+    "-snes_atol": "nl_abs_tol",
+    "-snes_rtol": "nl_rel_tol",
+    "-snes_stol": "nl_rel_step_tol",
+    "-snes_max_it": "nl_max_its",
+    "-snes_max_funcs": "nl_max_funcs",
+}
+
+
+def _split_petsc_convergence_options(
+    option_names: str, option_values: str,
+) -> Tuple[str, str, str]:
+    """Move SNES convergence controls to native MOOSE Executioner parameters.
+
+    The remaining option/value pairs (KSP, SNES type and line search) retain
+    their original order and values. The reservoir's public PETSc option
+    strings still accept historical inputs and migrate them when rendered.
+    """
+    names, values = option_names.split(), option_values.split()
+    if len(names) != len(values):
+        raise ValueError("PETSc option names and values must have equal lengths")
+    keep_names, keep_values = [], []
+    convergence: Dict[str, str] = {}
+    for name, value in zip(names, values):
+        parameter = _SNES_EXECUTIONER_OPTIONS.get(name)
+        if parameter is None:
+            keep_names.append(name)
+            keep_values.append(value)
+        else:
+            if parameter in convergence and convergence[parameter] != value:
+                raise ValueError(f"Conflicting PETSc convergence values for {name}")
+            convergence[parameter] = value
+    executioner = "".join(
+        f"  {name} = {value}\n" for name, value in convergence.items()
+    )
+    return " ".join(keep_names), " ".join(keep_values), executioner
 
 
 @wbgeo_type(name="GOLEM Hydrothermal Problem", color=palette.SIMULATION_BUILDER,
@@ -318,7 +349,9 @@ class GolemHydrothermalProblemBuilder:
     Three-dimensional blocks are rock units. Any exported two-dimensional
     material blocks are faults and receive ``material_type = frac``. For an
     unstructured mesh, WBGeo's six trailing exterior-boundary blocks are not
-    materials and are excluded before detecting faults.
+    materials and are excluded before detecting faults. SUPG thermal
+    stabilization is enabled by default for all meshes. Set use_supg=False
+    for the original unstabilized formulation only on fault-free meshes.
     """
 
     mesh_results: MeshResults
@@ -348,6 +381,9 @@ class GolemHydrothermalProblemBuilder:
     num_steps: int = 3
     output_interval: int = 1
     print_linear_residuals: bool = False
+    # Stabilize thermal advection for all generated hydrothermal meshes.
+    # Fault-bearing meshes always retain their established SUPG formulation.
+    use_supg: bool = True
 
     def __post_init__(self) -> None:
         if self.mesh_results.mesh_type not in GOLEM_SUPPORTED_MESH_TYPES:
@@ -397,7 +433,7 @@ class GolemHydrothermalProblemBuilder:
 
         # Only unstructured WBGeo meshes append six 2D exterior-boundary
         # blocks. Fault blocks precede them and remain exported subdomains.
-        # Implicit and structured meshes use all their element blocks.
+        # Implicit, structured and both octree mesh types use all their blocks.
         if self.mesh_results.mesh_type == MeshType.UNSTRUCTURED:
             self.material_block_count = len(self.mesh_results.elements) - 6
         else:
@@ -467,7 +503,21 @@ class GolemHydrothermalProblemBuilder:
     @staticmethod
     def _material(name: str, block_id: int, props: RockUnitProperties,
                   fluid: FluidProperties, fracture: bool = False,
-                  use_supg: bool = False) -> str:
+                  use_supg: bool = False,
+                  block_ids: Optional[List[int]] = None,
+                  material_name: Optional[str] = None) -> str:
+        # Keep the first physical block ID as the suffix for all constant
+        # property user objects. The regular builder still emits the same
+        # singleton material name, block restriction and user object names.
+        ids = [block_id] if block_ids is None else list(block_ids)
+        if not ids or ids[0] != block_id or len(set(ids)) != len(ids):
+            raise ValueError("Material blocks must be unique and start with block_id")
+        if fracture and len(ids) != 1:
+            raise ValueError("Fault material blocks must be assigned individually")
+        block_expression = str(block_id) if len(ids) == 1 else (
+            "'" + " ".join(str(i) for i in ids) + "'"
+        )
+        section_name = material_name or f"block_{block_id}"
         fracture_lines = ""
         if fracture:
             fracture_lines = (
@@ -475,9 +525,9 @@ class GolemHydrothermalProblemBuilder:
                 f"\n    fracture_aperture_uo = fracture_aperture_{block_id}"
             )
         material_type = "GolemMaterialTHSUPG" if use_supg else "GolemMaterialTH"
-        return f"""  [./block_{block_id}]
+        return f"""  [./{section_name}]
     type = {material_type}
-    block = {block_id}{fracture_lines}
+    block = {block_expression}{fracture_lines}
     porosity_initial = {props.porosity!r}
     porosity_uo = porosity_{block_id}
     permeability_initial = {props.permeability!r}
@@ -548,11 +598,28 @@ class GolemHydrothermalProblemBuilder:
     execute_on = 'INITIAL'
   [../]{aperture_object}"""
 
+    def _volume_material_sections(self, use_supg: bool) -> Tuple[List[str], List[str]]:
+        """Build the original one-material-per-volume-block definitions."""
+        materials = []
+        property_user_objects = []
+        for block_index in self.volume_blocks:
+            # Exodus numbers physical element blocks from 1.
+            mesh_block_id = block_index + 1
+            lith_id = self.block_lithology[block_index]
+            props = self.rock_properties[self._rock_name(lith_id)]
+            materials.append(self._material(
+                props.name, mesh_block_id, props, self.fluid,
+                use_supg=use_supg,
+            ))
+            property_user_objects.append(
+                self._property_user_objects(mesh_block_id, props, self.fluid)
+            )
+        return materials, property_user_objects
+
     def build_input_file(self, output_path: str) -> str:
-        # Keep the proven no-fault formulation byte-for-byte equivalent. The
-        # fracture formulation is enabled only when actual 2D element blocks
-        # are present in the exported mesh.
-        has_faults = bool(self.fault_blocks)
+        # SUPG is enabled by default even without faults. A fault-bearing
+        # mesh always uses the established stabilized fracture formulation.
+        use_supg = bool(self.use_supg or self.fault_blocks)
         # One solver strategy for every mesh type: GOLEM's reference HTM
         # strategy, reduced to the H-T system. Eisenstat-Walker chooses the
         # inner KSP tolerance for each Newton iteration, pressure uses one AMG
@@ -571,6 +638,9 @@ class GolemHydrothermalProblemBuilder:
             "fgmres 1.0e-12 50 newtonls basic "
             "1.0e-04 0 100"
         )
+        coupled_options, coupled_solver, nonlinear_executioner = (
+            _split_petsc_convergence_options(coupled_options, coupled_solver)
+        )
         pressure_options = "-ksp_type -pc_type -pc_hypre_type"
         pressure_solver = "preonly hypre boomeramg"
         temperature_options = (
@@ -588,19 +658,9 @@ class GolemHydrothermalProblemBuilder:
     input = input_mesh
   []"""
 
-        materials = []
-        property_user_objects = []
-        for block_index in self.volume_blocks:
-            # mesh_results.elements is zero-based, but the Exodus writer and
-            # therefore GOLEM expose element block IDs starting at 1.
-            mesh_block_id = block_index + 1
-            lith_id = self.block_lithology[block_index]
-            props = self.rock_properties[self._rock_name(lith_id)]
-            materials.append(self._material(
-                props.name, mesh_block_id, props, self.fluid,
-                use_supg=has_faults,
-            ))
-            property_user_objects.append( self._property_user_objects(mesh_block_id, props, self.fluid) )
+        materials, property_user_objects = self._volume_material_sections(
+            use_supg=use_supg,
+        )
         for ordinal, block_index in enumerate(self.fault_blocks):
             mesh_block_id = block_index + 1
             props = self._fault_property(ordinal)
@@ -652,11 +712,11 @@ class GolemHydrothermalProblemBuilder:
         else:
             functions_block = ""
 
-        supg_global = "  supg_uo = supg\n" if has_faults else ""
+        supg_global = "  supg_uo = supg\n" if use_supg else ""
         temperature_time_kernel = (
-            "GolemKernelTimeTSUPG" if has_faults else "GolemKernelTimeT"
+            "GolemKernelTimeTSUPG" if use_supg else "GolemKernelTimeT"
         )
-        if has_faults:
+        if use_supg:
             temperature_diffusion_kernel = """  [./TKernel]
     type = GolemKernelT
     variable = temperature
@@ -829,7 +889,7 @@ class GolemHydrothermalProblemBuilder:
   dt = {self.dt!r}
   dtmin = {self.dt / DTMIN_FRACTION!r}
   num_steps = {self.num_steps!r}
-  nl_abs_tol = {NL_ABS_TOL!r}
+{nonlinear_executioner.rstrip()}
 []
 
 [Outputs]
@@ -849,6 +909,10 @@ class GolemHydrothermalProblemBuilder:
         with open(output_path, "w", encoding="utf-8") as stream:
             stream.write(content)
         return output_path
+
+
+
+
 @wbgeo_type(name="GOLEM Simple Reservoir", color=palette.SIMULATION_BUILDER,
             identifier="GolemSimpleReservoirBuilder")
 @dataclass
@@ -875,6 +939,8 @@ class GolemSimpleReservoirBuilder:
     two internally-created 2D planes remain synthetic fractures. Exported 1D
     material blocks are wells.
     WBGeo's six trailing exterior-boundary blocks are excluded from materials.
+    All thermal material blocks and time/advection kernels use SUPG
+    stabilization, with a separate thermal diffusion kernel.
     """
 
     # ------------------------------------------------------------------
@@ -1605,6 +1671,12 @@ reservoir_refinement = Refinement(
         geological_fault_blocks = self._block_text(self.geological_fault_blocks)
         fracture_blocks = self._block_text(self.fracture_blocks)
         well_blocks = self._block_text(self.well_blocks)
+        coupled_names, coupled_values, nonlinear_executioner = (
+            _split_petsc_convergence_options(
+                self.coupled_petsc_options_iname,
+                self.coupled_petsc_options_value,
+            )
+        )
 
         geological_fault_material = ""
         if self.geological_fault_blocks:
@@ -1932,8 +2004,8 @@ reservoir_refinement = Refinement(
     [HT]
       splitting = 'H T'
       splitting_type = additive
-      petsc_options_iname = '{self.coupled_petsc_options_iname}'
-      petsc_options_value = '{self.coupled_petsc_options_value}'
+      petsc_options_iname = '{coupled_names}'
+      petsc_options_value = '{coupled_values}'
     []
     [H]
       vars = pore_pressure
@@ -1955,6 +2027,7 @@ reservoir_refinement = Refinement(
   end_time = {self.end_time!r}
   automatic_scaling = {str(self.automatic_scaling).lower()}
   compute_scaling_once = {str(self.compute_scaling_once).lower()}
+{nonlinear_executioner.rstrip()}
   [TimeStepper]
     type = TimeSequenceStepper
     time_sequence = '{time_sequence}'

@@ -858,23 +858,35 @@ def test_run_simulation_golem_stages_external_mesh_file_without_export(
 # Three-mode runner regression tests (no actual GOLEM, Docker or SSH required)
 # -----------------------------------------------------------------------------
 
+@pytest.mark.parametrize("mode", ["regular", "hex", "tet", "mix"])
 def test_direct_golem_modes_execute_and_copy_results(
-    monkeypatch, model1_implicit_mesh, model1_structural_result, tmp_path
+    monkeypatch, model1_implicit_mesh, model1_structural_result, model1_octree_structural_result,
+    custom_octree_input, tmp_path, mode
 ):
-    builder = GolemHydrothermalProblemBuilder(
-        mesh_results=model1_implicit_mesh,
-        geomodel_result=model1_structural_result,
-        num_steps=1,
-    )
+    from core.meshing_components.implicit.implic_octree import create_octree_mesh
+    from core.meshing_components.mesh_format.exodus.Exo_format import MeshType as ExodusMeshType
+    if mode == "regular":
+        mesh, geomodel = model1_implicit_mesh, model1_structural_result
+    else:
+        geomodel = model1_octree_structural_result
+        mesh = create_octree_mesh(geomodel, mesh_type=mode, min_angle_degrees=20, max_aspect_ratio=2)
+    if mode == "mix":
+        content, _ = custom_octree_input(mesh, geomodel)
+        builder = GolemCustomBuilder(input_file_contents=content, mesh_results=mesh, geomodel_result=geomodel)
+    else:
+        builder = GolemHydrothermalProblemBuilder(mesh_results=mesh, geomodel_result=geomodel, num_steps=1)
     binary = tmp_path / "golem-opt"
     binary.write_text("#!/bin/sh\nexit 0\n")
     binary.chmod(0o755)
 
 
-    monkeypatch.setattr(
-        golem_run, "export_mesh_results_to_exodus",
-        lambda mesh, type: io.BytesIO(b"fake-exodus"),
-    )
+    exported = []
+    def fake_export(actual_mesh, type):
+        assert actual_mesh is mesh
+        assert type == ExodusMeshType.IMPLICIT
+        exported.append(type)
+        return io.BytesIO(b"fake-exodus")
+    monkeypatch.setattr(golem_run, "export_mesh_results_to_exodus", fake_export)
     commands = []
 
     def fake_run(command, **kwargs):
@@ -887,7 +899,7 @@ def test_direct_golem_modes_execute_and_copy_results(
 
     monkeypatch.setattr(golem_run.subprocess, "run", fake_run)
     result = SimulationResults()
-    result.nodes_by_time[0.0] = model1_implicit_mesh.nodes
+    result.nodes_by_time[0.0] = mesh.nodes
     seen = {}
 
     def fake_loader(run_info):
@@ -903,6 +915,10 @@ def test_direct_golem_modes_execute_and_copy_results(
       golem_binary=str(binary)
     )
     assert returned is result
+    assert len(exported) == 1
+    generated = result.input_files["wbgeo.i"]
+    assert "${GOLEM_MESH_FILE}" not in generated
+    assert "GolemKernelTHSUPG" in generated
     assert (output / "wbgeo.e").read_bytes() == b"result"
     assert (output / "diagnostic.csv").is_file()
     assert (output / "golem_stdout.txt").read_text() == "native stdout"

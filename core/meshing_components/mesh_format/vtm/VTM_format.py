@@ -1,162 +1,152 @@
+"""VTM export grouping mixed 3D elements by their original geological ID."""
 import io
+import os
+import tempfile
+import zipfile
+from collections import defaultdict
+from typing import Dict, List, Optional
+
+import meshio
 import numpy as np
 import pyvista as pv
-import meshio
-from typing import List, Optional, Dict
-from numpy.typing import NDArray
 from core.object_components import MeshResults
 from py_api_wbgeo.nodesapi import BasicallyABufferedFile
+from core.meshing_components.mesh_format.vtu.VTU_format import _normalized_cell_data
+from core.meshing_components.mesh_format.vtk.VTK_format import (
+    MESHIO_TO_VTK,
+    VTKInputs,
+)
+
+
+_VOLUME_TYPES = {
+    "tetra", "tetra10", "hexahedron", "hexahedron20", "wedge", "pyramid",
+}
+
+
 class VTMInputs:
-    """
-    Class for constructing and exporting VTK MultiBlock (.vtm) meshes.
+    """Build a MultiBlock dataset with one mixed grid per geological layer.
 
-    This class converts node and element information into a PyVista
-
-    Each cell group (cell block or surface ID) is exported as a separate
-    block in the MultiBlock dataset, making the output suitable for
-    visualization and post-processing in ParaView and PyVista.
+    For mixed 3D topology and supplied block_id arrays, group the volume
+    elements by their geological IDs. For older or single-topology meshes,
+    keep the previous one-grid-per-CellBlock layout. Lower-dimensional
+    fault/surface/engineering blocks always remain separate.
     """
+
     def __init__(
         self,
         nodes,
         elements: List[meshio.CellBlock],
         output_filename: Optional[str] = None,
+        cell_data: Optional[Dict] = None,
+        group_by_lithology: Optional[bool] = None,
     ) -> None:
-
-        # Normalize nodes to NumPy
         self.nodes = np.asarray(nodes, dtype=float)
-
         if self.nodes.ndim != 2 or self.nodes.shape[1] != 3:
             raise ValueError("nodes must be Nx3 coordinates.")
-
         if not isinstance(elements, list):
             raise TypeError("elements_array must be List[meshio.CellBlock]")
-
-        self.elements_block: List[meshio.CellBlock] = elements
-
-        self.output_filename: Optional[str] = output_filename
-
+        self.elements_block = elements
         self.elements = elements
-
-
+        self.output_filename = output_filename
+        self.cell_data = _normalized_cell_data(elements, cell_data)
+        has_labels = cell_data is not None and "block_id" in cell_data
+        volume_types = {b.type for b in elements if b.type in _VOLUME_TYPES and len(b.data)}
+        if group_by_lithology is None:
+            self.group_by_lithology = has_labels and len(volume_types) > 1
+        else:
+            if group_by_lithology and not has_labels:
+                raise ValueError("Grouping the mixed VTM mesh requires cell_data['block_id']")
+            self.group_by_lithology = group_by_lithology
 
     def _cell_block_type_to_vtk(self, meshio_type: str) -> int:
-        """
-        Map a meshio cell type to its corresponding VTK cell type ID.
-
-        Args:
-        meshio_type (str): Cell type string used by meshio (e.g. 'triangle', 'tetra').
-
-        Returns:
-        int: VTK cell type ID.
-
-        Raises:
-        ValueError: If the meshio cell type is not supported.
-        """
-        mapping: Dict[str, int] = {
-            "vertex": 1,         # VTK_VERTEX
-            "line": 3,           # VTK_LINE
-            "triangle": 5,       # VTK_TRIANGLE
-            "quad": 9,           # VTK_QUAD
-            "tetra": 10,         # VTK_TETRA
-            "hexahedron": 12,    # VTK_HEXAHEDRON
-            "wedge": 13,         # VTK_WEDGE
-            "pyramid": 14,       # VTK_PYRAMID
-        }
-
-        if meshio_type not in mapping:
+        if meshio_type not in MESHIO_TO_VTK:
             raise ValueError(f"Unsupported meshio cell type: {meshio_type}")
+        return int(MESHIO_TO_VTK[meshio_type])
 
-        return mapping[meshio_type]
-
+    def _grid(self, parts, compact=False):
+        """Assemble selected cells and their aligned data without remeshing."""
+        selected = [(self.elements[i].type, np.asarray(self.elements[i].data)[indices])
+                    for i, indices in parts]
+        data = {name: [arrays[i][indices] for i, indices in parts]
+                for name, arrays in self.cell_data.items()}
+        nodes = self.nodes
+        if compact and selected:
+            arrays = [conn for _, conn in selected]
+            if any(not np.issubdtype(conn.dtype, np.integer)
+                   or np.any(conn < 0) or np.any(conn >= len(nodes)) for conn in arrays):
+                raise ValueError("Invalid connectivity in geological layer")
+            # Remove unused points from each layer while preserving every
+            # cell and the shared connectivity within that layer.
+            used, inverse = np.unique(
+                np.concatenate([conn.ravel() for conn in arrays]), return_inverse=True
+            )
+            nodes = nodes[used]
+            offset = 0
+            remapped = []
+            for kind, conn in selected:
+                count = conn.size
+                remapped.append((kind, inverse[offset:offset + count].reshape(conn.shape)))
+                offset += count
+            selected = remapped
+        blocks = [meshio.CellBlock(kind, conn) for kind, conn in selected]
+        return VTKInputs(nodes, blocks, cell_data=data).create_mesh()
 
     def create_mesh(self) -> pv.MultiBlock:
-        """
-        Construct a PyVista MultiBlock mesh from the input nodes and elements.
+        multi_block = pv.MultiBlock()
 
-        Returns:
-            pv.MultiBlock: MultiBlock dataset containing one UnstructuredGrid per block.
-        """
-        multi_block: pv.MultiBlock = pv.MultiBlock()
+        if self.group_by_lithology:
+            by_layer = defaultdict(list)
+            other = []
+            for i, block in enumerate(self.elements):
+                self._cell_block_type_to_vtk(block.type)
+                if block.type in _VOLUME_TYPES:
+                    ids = self.cell_data["block_id"][i]
+                    for layer in np.unique(ids):
+                        by_layer[int(layer)].append((i, np.flatnonzero(ids == layer)))
+                else:
+                    other.append(i)
+            for layer, parts in sorted(by_layer.items()):
+                multi_block[f"Layer_{layer}"] = self._grid(parts, compact=True)
+            for i in other:
+                block = self.elements[i]
+                multi_block[f"Block_{i}_{block.type}"] = self._grid(
+                    [(i, np.arange(len(block.data)))]
+                )
+        else:
+            for i, block in enumerate(self.elements):
+                multi_block[f"Block_{i}_{block.type}"] = self._grid(
+                    [(i, np.arange(len(block.data)))]
+                )
 
-        for idx, cell_block in enumerate(self.elements_block):
-            vtk_cell_type: int = self._cell_block_type_to_vtk(cell_block.type)
-            cells_flat: List[int] = []
-            cell_types: List[int] = []
-
-            for cell in cell_block.data:
-                cells_flat.append(len(cell))
-                cells_flat.extend(cell)
-                cell_types.append(vtk_cell_type)
-
-            cells_flat: NDArray[np.int32] = np.array(cells_flat, dtype=np.int32)
-            cell_types: NDArray[np.uint8] = np.array(cell_types, dtype=np.uint8)
-            grid: pv.UnstructuredGrid = pv.UnstructuredGrid(cells_flat, cell_types, self.nodes)
-            multi_block[f"Block_{idx}_{cell_block.type}"] = grid
-
-        # Save MultiBlock properly (this writes .vtm + referenced .vtu files)
         if self.output_filename:
-            multi_block.save(self.output_filename)  # ✅ correct for MultiBlock
-
+            multi_block.save(self.output_filename)
         return multi_block
 
-
     def plot_mesh(self) -> None:
-        """
-        Visualize the exported VTM mesh using PyVista.
-
-        The method reads the `.vtm` file from disk and displays it
-        with edges enabled.
-
-        Raises:
-        ValueError: If no output filename was specified during initialization.
-        """
         if not self.output_filename:
             raise ValueError("No output filename specified for plot.")
-
-        mesh: pv.MultiBlock = pv.read(self.output_filename)
-        mesh.plot(show_edges=True)
+        pv.read(self.output_filename).plot(show_edges=True)
 
 
 def export_mesh_results_to_vtm(mesh: MeshResults) -> BasicallyABufferedFile:
-    """
-    Export the given MeshResults object as a VTK MultiBlock (.vtm) dataset
-    and package it in a ZIP archive, saving exactly like Exporters.export_vtm.
-
-    Args:
-        mesh (MeshResults): WBGeo mesh object containing 'nodes' and 'elements'.
-
-    Returns:
-        io.BytesIO: In-memory ZIP archive containing the `.vtm` file and all sub-files.
-    """
-    import tempfile
-    import zipfile
-    import os
-
+    """Export VTM and its referenced VTU files in the original ZIP layout."""
     if not hasattr(mesh, "nodes") or not hasattr(mesh, "elements"):
         raise ValueError("MeshResults must have 'nodes' and 'elements' attributes.")
-
-    # Build a meaningful filename
     mesh_name = getattr(mesh, "name", "mesh").replace(" ", "_")
 
     with tempfile.TemporaryDirectory() as tmp_dir:
-        # Full path for the .vtm file
         vtm_path = os.path.join(tmp_dir, f"{mesh_name}.vtm")
+        VTMInputs(
+            mesh.nodes, mesh.elements, output_filename=vtm_path,
+            cell_data=getattr(mesh, "cell_data", None),
+        ).create_mesh()
 
-        # Create MultiBlock and save to disk (this will save .vtm + referenced .vtu files automatically)
-        vtm_mesh = VTMInputs(mesh.nodes, mesh.elements, output_filename=vtm_path)
-        vtm_mesh.create_mesh()  # ✅ saves .vtm + sub-files automatically
-
-        # Create ZIP archive of the entire temporary folder
         zip_buffer = io.BytesIO()
         with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
             for root, _, files in os.walk(tmp_dir):
                 for file in files:
                     full_path = os.path.join(root, file)
-                    arcname = os.path.relpath(full_path, tmp_dir)
-                    zf.write(full_path, arcname)
-
+                    zf.write(full_path, os.path.relpath(full_path, tmp_dir))
         zip_buffer.seek(0)
         zip_buffer.filename = f"{mesh_name}.vtm.zip"
-
         return zip_buffer

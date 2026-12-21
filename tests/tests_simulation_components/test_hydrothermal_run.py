@@ -571,11 +571,11 @@ def test_run_simulation_sfepy_custom_builder_fault_zone_end_to_end(
     assert float(T.mean()) == pytest.approx(35.0, abs=1e-6)
 
 
-def test_sfepy_runs_on_an_octree_informed_mesh(model1_octree_structural_result, model1_octree_informed_mesh):
-    """A real (small) conduction run on the octree-informed mesh: hexahedra, temperatures within the BCs."""
+def test_sfepy_runs_on_a_pure_octree_mesh(model1_octree_structural_result, model1_octree_mesh):
+    """A small conduction run on each pure octree topology, with finite temperatures."""
     from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import (
         FluidProperties, SfepyHydrothermalProblemBuilder)
-    builder = SfepyHydrothermalProblemBuilder(mesh_results=model1_octree_informed_mesh,
+    builder = SfepyHydrothermalProblemBuilder(mesh_results=model1_octree_mesh,
                                          geomodel_result=model1_octree_structural_result, rock_properties={},
                                          fluid=FluidProperties(), include_flow=False, num_steps=1, linear_solver="iterative")
     result = run_simulation_sfepy(builder)
@@ -584,7 +584,8 @@ def test_sfepy_runs_on_an_octree_informed_mesh(model1_octree_structural_result, 
     assert np.isfinite(temperature).all()
     t0 = np.asarray(result.node_data_by_time[min(result.node_data_by_time)]["T"])
     assert t0.min() - 1e-6 <= temperature.min() and temperature.max() <= t0.max() + 1e-6
-    assert set(np.unique(result.celltypes_by_time[final]).tolist()) == {12}  # VTK hexahedra
+    expected = {"hexahedron": 12, "tetra": 10}[model1_octree_mesh.elements[0].type]
+    assert set(np.unique(result.celltypes_by_time[final]).tolist()) == {expected}
 
 
 def _tetra_result(solver):

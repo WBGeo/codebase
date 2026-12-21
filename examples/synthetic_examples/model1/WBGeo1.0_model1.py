@@ -21,8 +21,15 @@ Sections (same order as the Workbench components)
      4.2 Custom input file
   5. Alternative: the model on an Octree Grid (optional)
      5.1 Octree structural model
-     5.2 Meshing the octree model (octree-informed structured and explicit unstructured mesh)
-     5.3 Simulation on the octree-informed mesh
+     5.2 Meshing the octree model
+     5.2.1 Hexahedral mesh
+     5.2.2 Tetrahedral mesh
+     5.2.3 Mixed mesh
+     5.3 GOLEM hydrothermal simulations
+     5.3.1 Rock and fluid properties
+     5.3.2 Custom hydrothermal problem (mixed mesh)
+     5.3.3 Generated hydrothermal problem (hex mesh)
+     5.3.4 Generated hydrothermal problem (tet mesh)
 """
 
 # Uncomment the two lines below to enable detailed log output from all WBGeo components.
@@ -31,6 +38,7 @@ Sections (same order as the Workbench components)
 
 # Importing necessary libraries
 import pandas as pd
+import numpy as np
 import os
 
 from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid, OctreeGrid
@@ -50,7 +58,7 @@ from core.meshing_components.explicit.unstructured.refinement_mesh import (
     ExtraPlaneRefinement, GeneralRefinement)
 from core.meshing_components.meshing_visualization.meshing_visualization import plot_mesh_3d
 from core.meshing_components.implicit.export_implicit import create_implicit_structured_mesh
-from core.meshing_components.implicit.octree_informed import create_octree_informed_structured_mesh
+from core.meshing_components.implicit.implic_octree import create_octree_mesh
 from core.meshing_components.mesh_format.mesh_export import (
     export_mesh_results_to_exodus, export_mesh_results_to_vtu,
     export_mesh_results_to_vtk, export_mesh_results_to_feflow,
@@ -59,10 +67,12 @@ from core.meshing_components.mesh_format.mesh_export import (
     export_mesh_results_to_abaqus)
 
 from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import (
-    SfepyHydrothermalProblemBuilder, SfepyCustomBuilder, RockUnitProperties, FluidProperties)
+    SfepyHydrothermalProblemBuilder, SfepyCustomBuilder, RockUnitProperties, FluidProperties,
+    enumerate_rock_units)
 from core.simulation_components.simulation_packages.sfepy.sfepy_run import run_simulation_sfepy
 from core.simulation_components.simulation_packages.golem.golem_model_builder import (
-    GolemHydrothermalProblemBuilder, GolemCustomBuilder, GolemSimpleReservoirBuilder)
+    GolemHydrothermalProblemBuilder,
+    GolemCustomBuilder, GolemSimpleReservoirBuilder)
 from core.simulation_components.simulation_packages.golem.golem_run import run_simulation_golem
 from core.simulation_components.simulation_packages.simulation_export import export_simulation_results
 from core.simulation_components.simulation_visualization.simulation_visualization import (
@@ -261,61 +271,61 @@ golem_workspace = os.environ.get("GOLEM_PROJECT_DIR", "./projects")
 #%% 3.1 Rock and fluid properties
 
 # One entry per rock unit of the structural model (used by GOLEM and by the SfePy alternative in section 4)
-rock_properties = {
-    "basement": RockUnitProperties(
-        name="basement", porosity=0.10, permeability=1e-13,
-        thermal_conductivity=50, density=3000, heat_capacity=1300,
-    ),
-    "rock1": RockUnitProperties(
-        name="rock1", porosity=0.30, permeability=1e-11,
-        thermal_conductivity=10, density=1000, heat_capacity=800,
-    ),
-    "rock2": RockUnitProperties(
-        name="rock2", porosity=0.20, permeability=1e-12,
-        thermal_conductivity=20, density=2000, heat_capacity=1700,
-    ),
-}
-fluid = FluidProperties(
-    viscosity=1.0e-3,
-    thermal_conductivity=15,
-    density=2000,
-    heat_capacity=1200,
-)
+#rock_properties = {
+#    "basement": RockUnitProperties(
+#        name="basement", porosity=0.10, permeability=1e-13,
+#        thermal_conductivity=50, density=3000, heat_capacity=1300,
+#    ),
+#    "rock1": RockUnitProperties(
+#        name="rock1", porosity=0.30, permeability=1e-11,
+#        thermal_conductivity=10, density=1000, heat_capacity=800,
+#    ),
+#    "rock2": RockUnitProperties(
+#        name="rock2", porosity=0.20, permeability=1e-12,
+#        thermal_conductivity=20, density=2000, heat_capacity=1700,
+#    ),
+#}
+#fluid = FluidProperties(
+#    viscosity=1.0e-3,
+#    thermal_conductivity=15,
+#    density=2000,
+#    heat_capacity=1200,
+#)
 
 #%% 3.2 GOLEM: generated hydrothermal problem
 
-golem_problem = GolemHydrothermalProblemBuilder(
-    mesh_results=mesh_explicit_unstructured,
-    geomodel_result=structural_model_result,
-    rock_properties=rock_properties,
-    fluid=fluid,
-    p_top=0.0,
-    p_bottom=1.0e6,
-    t_top=10.0,
-    t_bottom=60.0,
-    end_time=5e11,
-    num_steps=3,
-)
+#golem_problem = GolemHydrothermalProblemBuilder(
+#    mesh_results=mesh_explicit_unstructured,
+#    geomodel_result=structural_model_result,
+#    rock_properties=rock_properties,
+#    fluid=fluid,
+#    p_top=0.0,
+#    p_bottom=1.0e6,
+#    t_top=10.0,
+#    t_bottom=60.0,
+#    end_time=5e11,
+#    num_steps=3,
+#)
 
 # Check the material assignment before running the solver
-plot_builder_materials(golem_problem)
+#plot_builder_materials(golem_problem)
 
 # Run the simulation (stream_output=True prints GOLEM's output while it runs)
-golem_results = run_simulation_golem(
-    problem=golem_problem,
-    image_name=golem_image,
-    workspace_dir=golem_workspace,
-    nproc=4,
-    stream_output=True,
-)
+#golem_results = run_simulation_golem(
+#    problem=golem_problem,
+#    image_name=golem_image,
+#    workspace_dir=golem_workspace,
+#    nproc=4,
+#    stream_output=True,
+#)
 
 # Plot the simulation results
-golem_final_time = max(golem_results.nodes_by_time.keys())
-plot_variable_at_a_time(golem_results, "T", time=0, cmap="coolwarm", show_edges=True)
-plot_variable_at_a_time(golem_results, "T", time=golem_final_time, cmap="coolwarm", show_edges=True)
-plot_variable_at_a_time(golem_results, "p", time=golem_final_time, cmap="coolwarm", show_edges=True)
-plot_cross_section_2D(golem_results, "T", origin=(500, 500, 500), normal=(0, 1, 0), cmap="coolwarm")
-plot_variable_time_series(golem_results, "T", point=(500, 500, 500))
+#golem_final_time = max(golem_results.nodes_by_time.keys())
+#plot_variable_at_a_time(golem_results, "T", time=0, cmap="coolwarm", show_edges=True)
+#plot_variable_at_a_time(golem_results, "T", time=golem_final_time, cmap="coolwarm", show_edges=True)
+#plot_variable_at_a_time(golem_results, "p", time=golem_final_time, cmap="coolwarm", show_edges=True)
+#plot_cross_section_2D(golem_results, "T", origin=(500, 500, 500), normal=(0, 1, 0), cmap="coolwarm")
+#plot_variable_time_series(golem_results, "T", point=(500, 500, 500))
 
 # Optional: Export the results (Exodus file, plus input files and solver output)
 # buf = export_simulation_results(golem_results, format="exodus")
@@ -325,25 +335,25 @@ plot_variable_time_series(golem_results, "T", point=(500, 500, 500))
 #%% 3.3 GOLEM: custom input file
 
 # Simulate with a hand-written GOLEM input file instead of the generated one (custom problem)
-with open(cwd + "/examples/synthetic_examples/model1/input_data/simulation_files/custom_hydrothermal.i",
-          encoding="utf-8") as f:
-    custom_golem_input = f.read()
-custom_golem_problem = GolemCustomBuilder(
-    input_file_contents=custom_golem_input,
-    mesh_results=mesh_explicit_unstructured,
-    geomodel_result=structural_model_result,
-)
-plot_builder_materials(custom_golem_problem, show_edges=True)
-plot_builder_materials(custom_golem_problem, property_name="porosity_initial")
-custom_golem_results = run_simulation_golem(
-    problem=custom_golem_problem,
-    image_name=golem_image,
-    workspace_dir=golem_workspace,
-    nproc=4,
-    stream_output=True,
-)
-custom_golem_final_time = max(custom_golem_results.nodes_by_time.keys())
-plot_cross_section_2D(custom_golem_results, "T", origin=(500, 500, 500), normal=(0, 1, 0), cmap="coolwarm")
+#with open(cwd + "/examples/synthetic_examples/model1/input_data/simulation_files/custom_hydrothermal.i",
+#          encoding="utf-8") as f:
+#    custom_golem_input = f.read()
+#custom_golem_problem = GolemCustomBuilder(
+#    input_file_contents=custom_golem_input,
+#    mesh_results=mesh_explicit_unstructured,
+#    geomodel_result=structural_model_result,
+#)
+#plot_builder_materials(custom_golem_problem, show_edges=True)
+#plot_builder_materials(custom_golem_problem, property_name="porosity_initial")
+#custom_golem_results = run_simulation_golem(
+#    problem=custom_golem_problem,
+#    image_name=golem_image,
+#    workspace_dir=golem_workspace,
+#    nproc=4,
+#    stream_output=True,
+#)
+#custom_golem_final_time = max(custom_golem_results.nodes_by_time.keys())
+#plot_cross_section_2D(custom_golem_results, "T", origin=(500, 500, 500), normal=(0, 1, 0), cmap="coolwarm")
 
 #%% 3.4 GOLEM: simple reservoir (optional)
 
@@ -496,82 +506,216 @@ plot_cross_section_2D(custom_golem_results, "T", origin=(500, 500, 500), normal=
 #%% 5. Alternative: the model on an Octree Grid (optional)
 # ==============================================================================
 
-# The same model on an adaptive OctreeGrid instead of a RegularGrid. The extent is split into
-# base blocks (level 0), and cells are halved down to max_level where the model changes (here
-# around the two surfaces). Finest cells: base_resolution * 2**max_level, here 64 x 64 x 64
-# (about 15.6 m). Octree models can be meshed with the octree-informed structured mesh and the
-# explicit unstructured mesh; the implicit and the explicit structured mesh need a RegularGrid.
-# Uncomment the section to run it. It reuses the input data of section 1.1 and the rock and
-# fluid properties of section 3.1.
-
 #%% 5.1 Octree structural model
 
-# Create an octree grid with the same extent
+# Create an octree grid with the same extent as the regular grid
 grid_octree = OctreeGrid(
-     extent=(0, 1000, 0, 1000, 0, 1000),
-     base_resolution=(2, 2, 2),  # base blocks of 500 m
-     max_level=5,
- )
+    extent=(0, 1000, 0, 1000, 0, 1000),
+    base_resolution=(2, 2, 2),
+    max_level=5,
+)
 
-# Build and compute the structural model on it (surfaces by dual contouring)
-frame_octree = general.build_structural_frame(input_data_elements=data_elements, grid=grid_octree)
+# Create a StructuralFrame
+frame_octree = general.build_structural_frame(input_data_elements=data_elements,
+                                              grid=grid_octree
+                                              )
+
+# Compute structural model result
 structural_model_result_octree = general.compute_structural_model(
-     frame_octree,
-     extract_meshes=True,
-     verbose=True,
- )
+    frame_octree,
+    extract_meshes=True,
+    verbose=True,
+)
 
-# Octree cells of the structural model per level
-structural_model_result_octree.structural_frame.detailed_report()
-
-# Plot the results; show_grid=True draws the outlines of the octree cells the section cuts
+# Optional: Plot the structural model
 # plot_structural_model_2D(structural_model_result_octree.structural_frame, show_grid=True)
 # plot_structural_model_3D(structural_model_result_octree.structural_frame, show_surface_meshes=True)
 
 #%% 5.2 Meshing the octree model
 
-# Octree-informed structured mesh: hexahedra laid out like a regular grid (n_x * n_y * n_z cells),
-# but each axis is spaced by the octree: fine where the octree is refined, coarse elsewhere.
-#   n_cells_x/y/z: cells per axis, 0 = half the finest octree resolution (here 32 x 32 x 32)
-#   alpha:         0 = uniform grid, 1 = follow the octree refinement only
-#   max_growth:    largest size ratio of neighbouring cells along an axis
-mesh_octree_informed = create_octree_informed_structured_mesh(
-     geomodel_result=structural_model_result_octree,
-     n_cells_x=0,
-     n_cells_y=0,
-     n_cells_z=0,
-     alpha=0.7,
-     max_growth=1.3,
- )
+#%% 5.2.1 Hexahedral mesh
+
+mesh_octree_hexahedra = create_octree_mesh(
+    geomodel_result=structural_model_result_octree,
+    mesh_type="hex",
+    max_aspect_ratio=2.0,
+    max_cells=2_000_000,
+)
+
+# Plot the mesh
+plot_mesh_3d(mesh_octree_hexahedra, structural_model_result_octree, show_plotter=True)
+
+# Export the mesh to Exodus
+buf = export_mesh_results_to_exodus(mesh_octree_hexahedra, type="imp")
+with open("octree_hex.exo", "wb") as f:
+    f.write(buf.getvalue())
+buf.close()
+
+#%% 5.2.2 Tetrahedral mesh
+
+mesh_octree_tetrahedra = create_octree_mesh(
+    geomodel_result=structural_model_result_octree,
+    mesh_type="tet",
+    min_angle_degrees=30.0,
+    max_cells=2_000_000,
+)
+
+# Plot the mesh
+plot_mesh_3d(mesh_octree_tetrahedra, structural_model_result_octree, show_plotter=True)
+
+# Export the mesh to Exodus
+buf = export_mesh_results_to_exodus(mesh_octree_tetrahedra, type="imp")
+with open("octree_tet.exo", "wb") as f:
+    f.write(buf.getvalue())
+buf.close()
+
+#%% 5.2.3 Mixed mesh
+
+mesh_octree_mixed = create_octree_mesh(
+    geomodel_result=structural_model_result_octree,
+    mesh_type="mix",
+    min_angle_degrees=30.0,
+    max_cells=2_000_000,
+)
 
 
-# Explicit unstructured mesh, the same call as for the RegularGrid model in section 2
-# mesh_explicit_unstructured_octree = create_unstructured_mesh_data(
-#     geomodel_result=structural_model_result_octree,
-#     mesh_size=30,
-#     curve_mesh_size=5,
-# )
+# Plot the mesh
+plot_mesh_3d(mesh_octree_mixed, structural_model_result_octree, show_plotter=True)
 
-# Plot the meshes
-# plot_mesh_3d(mesh_octree_informed, structural_model_result_octree, show_plotter=True)
-# plot_mesh_3d(mesh_explicit_unstructured_octree, structural_model_result_octree, show_plotter=True)
 
-#%% 5.3 Simulation on the octree-informed mesh
+# (Optional) The custom input expects basement (1-3), rock1 (4-6), rock2 (7-9).
+octree_lithology_names = dict(enumerate_rock_units(structural_model_result_octree))
+mixed_block_names = [octree_lithology_names[np.unique(ids).item()]
+                     for ids in mesh_octree_mixed.cell_data["block_id"]]
+# Export the mesh to Exodus
+buf = export_mesh_results_to_exodus(
+    mesh_octree_mixed,
+    type="imp",
+    group_by_lithology=True,
+    lithology_names=octree_lithology_names,
+)
+with open("octree_mix.exo", "wb") as f:
+    f.write(buf.getvalue())
+buf.close()
 
-# SfePy as in section 4.1 (see the note on linear_solver there); GOLEM takes the mesh the same way
-# (mesh_results=mesh_octree_informed in GolemHydrothermalProblemBuilder, section 3.2)
-# builder_octree = SfepyHydrothermalProblemBuilder(
-#     mesh_results=mesh_octree_informed,
-#     geomodel_result=structural_model_result_octree,
-#     rock_properties=rock_properties,
-#     fluid=fluid,
-#     include_flow=True,
-#     end_time=5e11,
-#     num_steps=3,
-# )
-# data_by_time_octree = run_simulation_sfepy(builder_octree, stream_output=True)
+
+
+#%% 5.3 GOLEM hydrothermal simulations
+
+#%% 5.3.1 Rock and fluid properties
+
+# The same rock and fluid properties as in section 3.1.
+octree_rock_properties = {
+    "basement": RockUnitProperties(
+        name="basement", porosity=0.10, permeability=1e-13,
+        thermal_conductivity=50, density=3000, heat_capacity=1300,
+    ),
+    "rock1": RockUnitProperties(
+        name="rock1", porosity=0.30, permeability=1e-11,
+        thermal_conductivity=10, density=1000, heat_capacity=800,
+    ),
+    "rock2": RockUnitProperties(
+        name="rock2", porosity=0.20, permeability=1e-12,
+        thermal_conductivity=20, density=2000, heat_capacity=1700,
+    ),
+}
+octree_fluid = FluidProperties(
+    viscosity=1.0e-3,
+    thermal_conductivity=15,
+    density=2000,
+    heat_capacity=1200,
+)
+
+octree_golem_workspace = os.path.join(golem_workspace, "octree_comparison")
+
+#%% 5.3.2 GOLEM: custom hydrothermal problem (mixed mesh)
+
+# Read the hand-written mixed mesh input with the GOLEM_MESH_FILE placeholder.
+# Put the .i file in examples/synthetic_examples/model1, or set GOLEM_MIXED_INPUT_FILE.
+mixed_golem_input_path = os.environ.get(
+    "GOLEM_MIXED_INPUT_FILE",
+    cwd + "/examples/synthetic_examples/model1/input_data/simulation_files/model1_mixed_octree_hydrothermal_SUPG.i",
+)
+with open(mixed_golem_input_path, encoding="utf-8") as f:
+    custom_golem_input = f.read()
+
+custom_golem_problem = GolemCustomBuilder(
+    input_file_contents=custom_golem_input,
+    input_file_path=mixed_golem_input_path,
+    mesh_results=mesh_octree_mixed,
+    geomodel_result=structural_model_result_octree,
+    print_linear_residuals=False,
+)
+
+# Run the simulation
+custom_golem_results = run_simulation_golem(
+    problem=custom_golem_problem,
+    image_name=golem_image,
+    workspace_dir=os.path.join(octree_golem_workspace, "mix"),
+    nproc=4,
+    stream_output=True,
+)
 
 # Plot the simulation results
-# final_time_octree = max(data_by_time_octree.nodes_by_time.keys())
-# plot_variable_at_a_time(data_by_time_octree, "T", time=final_time_octree, cmap="coolwarm", show_edges=True)
-# plot_cross_section_2D(data_by_time_octree, "T", origin=(500, 500, 500), normal=(0, 1, 0), cmap="coolwarm")
+custom_golem_final_time = max(custom_golem_results.nodes_by_time.keys(), key=float)
+plot_variable_at_a_time(custom_golem_results, "T", time=custom_golem_final_time, cmap="coolwarm", show_edges=True)
+plot_variable_at_a_time(custom_golem_results, "p", time=custom_golem_final_time, cmap="coolwarm", show_edges=True)
+
+#%% 5.3.3 GOLEM: generated hydrothermal problem (hex mesh)
+
+golem_problem_octree_hex = GolemHydrothermalProblemBuilder(
+    mesh_results=mesh_octree_hexahedra,
+    geomodel_result=structural_model_result_octree,
+    rock_properties=octree_rock_properties,
+    fluid=octree_fluid,
+    p_top=0.0,
+    p_bottom=1.0e6,
+    t_top=10.0,
+    t_bottom=60.0,
+    end_time=5e11,
+    num_steps=3,
+)
+
+# Run the simulation
+golem_results_octree_hex = run_simulation_golem(
+    problem=golem_problem_octree_hex,
+    image_name=golem_image,
+    workspace_dir=os.path.join(octree_golem_workspace, "hex"),
+    nproc=4,
+    stream_output=True,
+)
+
+# Plot the simulation results
+golem_final_time_octree_hex = max(golem_results_octree_hex.nodes_by_time.keys(), key=float)
+plot_variable_at_a_time(golem_results_octree_hex, "T", time=golem_final_time_octree_hex, cmap="coolwarm", show_edges=True)
+plot_variable_at_a_time(golem_results_octree_hex, "p", time=golem_final_time_octree_hex, cmap="coolwarm", show_edges=True)
+
+#%% 5.3.4 GOLEM: generated hydrothermal problem (tet mesh)
+
+golem_problem_octree_tet = GolemHydrothermalProblemBuilder(
+    mesh_results=mesh_octree_tetrahedra,
+    geomodel_result=structural_model_result_octree,
+    rock_properties=octree_rock_properties,
+    fluid=octree_fluid,
+    p_top=0.0,
+    p_bottom=1.0e6,
+    t_top=10.0,
+    t_bottom=60.0,
+    end_time=5e11,
+    num_steps=3,
+)
+
+# Run the simulation
+golem_results_octree_tet = run_simulation_golem(
+    problem=golem_problem_octree_tet,
+    image_name=golem_image,
+    workspace_dir=os.path.join(octree_golem_workspace, "tet"),
+    nproc=4,
+    stream_output=True,
+)
+
+# Plot the simulation results
+golem_final_time_octree_tet = max(golem_results_octree_tet.nodes_by_time.keys(), key=float)
+plot_variable_at_a_time(golem_results_octree_tet, "T", time=golem_final_time_octree_tet, cmap="coolwarm", show_edges=True)
+plot_variable_at_a_time(golem_results_octree_tet, "p", time=golem_final_time_octree_tet, cmap="coolwarm", show_edges=True)
+

@@ -314,8 +314,8 @@
     [HT]
       splitting = 'H T'
       splitting_type = additive
-      petsc_options_iname = '-ksp_type -ksp_rtol -ksp_max_it -snes_type -snes_linesearch_type -snes_atol -snes_rtol -snes_stol -snes_max_it'
-      petsc_options_value = 'fgmres 1e-12 100 newtonls basic 1e-10 1e-4 0 1000'
+      petsc_options_iname = '-ksp_type -ksp_rtol -ksp_max_it -snes_type -snes_linesearch_type'
+      petsc_options_value = 'fgmres 1e-12 100 newtonls basic'
     []
     [H]
       vars = pore_pressure
@@ -333,6 +333,10 @@
 [Executioner]
   type = Transient
   solve_type = NEWTON
+  nl_max_its = 1000
+  nl_rel_step_tol = 0
+  nl_rel_tol = 1e-4
+  nl_abs_tol = 1e-10
   start_time = 0.0
   end_time = 3153600014.0
   automatic_scaling = true

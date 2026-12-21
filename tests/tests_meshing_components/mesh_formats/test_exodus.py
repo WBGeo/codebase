@@ -276,11 +276,14 @@ class TestExodusTypeFor(unittest.TestCase):
         # Matches export_mesh_results_to_exodus's default for a MeshResults without provenance.
         self.assertEqual(exodus_type_for(self._mesh_with_type(None)), MeshType.UNSTRUCTURED)
 
+    def test_octree(self):
+        self.assertEqual(exodus_type_for(self._mesh_with_type(ObjectMeshType.OCTREE)), MeshType.IMPLICIT)
+
     def test_unknown_type_raises(self):
-        # A mesh type the exporter does not know (e.g. a future octree type) must not
+        # A mesh type the exporter does not know must not
         # silently be exported as unstructured.
         with self.assertRaises(ValueError):
-            exodus_type_for(SimpleNamespace(mesh_type="octree"))
+            exodus_type_for(SimpleNamespace(mesh_type="unknown_mesh_type"))
 
 
 if __name__ == "__main__":

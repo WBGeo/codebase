@@ -34,6 +34,7 @@ class TestExportMeshResultsExodus(unittest.TestCase):
     def test_dispatches_each_mesh_type_to_exodus(self):
         for origin, expected in (
             (MeshType.IMPLICIT, ExodusMeshType.IMPLICIT),
+            (MeshType.OCTREE, ExodusMeshType.IMPLICIT),
             (MeshType.STRUCTURED, ExodusMeshType.STRUCTURED),
             (MeshType.UNSTRUCTURED, ExodusMeshType.UNSTRUCTURED),
         ):

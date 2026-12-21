@@ -84,6 +84,12 @@ fault formulation. This makes the GOLEM route suitable when the
 explicitly meshed fault surface should participate in the numerical
 model.
 
+Direct octree meshes (`hex`, `tet` and `mix`) contain only 3D
+volume elements. Faults can affect the structural model and its
+lithology distribution, but no separate 2D fault-aperture material is
+exported. For explicit lower-dimensional fault flow in GOLEM, use an
+explicit unstructured mesh with fault element blocks.
+
 ### Solver execution
 
 SfePy and GOLEM also differ at execution time.
@@ -171,7 +177,7 @@ The component accepts the following parameters:
 In the codebase, the mesh and structural model are provided through two
 additional parameters:
 -   **`mesh_results`**: The mesh to solve on (implicit, structured,
-    unstructured, or octree-informed structured).
+    unstructured, or a pure hexahedral or pure tetrahedral octree mesh).
 -   **`geomodel_result`**: The structural model.
 
 Example call in the codebase:
@@ -252,7 +258,8 @@ In the codebase, the mesh and structural model are provided through two
 additional parameters:
 
 -   **`mesh_results`**: The mesh to solve on. Meshes containing wells or
-    sources are rejected --- not supported by this component.
+    sources are rejected --- not supported by this component. For an
+    octree mesh, only pure hex or pure tet topology is supported.
 -   **`geomodel_result`**: The structural model.
 
 In the codebase, the properties configured through **`options`** in the
@@ -314,10 +321,18 @@ Important inputs and controls in Workbench include:
 -   **`print_linear_residuals`**: Include GOLEM's linear residuals in
     the solver output. Default `False`.
 
+In the codebase, the hydrothermal builder also exposes `use_supg`
+(default `True`), enabling streamline-upwind/Petrov--Galerkin (SUPG)
+stabilization for thermal transport. Fault-bearing meshes retain the
+stabilized formulation. The builder writes nonlinear convergence
+controls to the native MOOSE `[Executioner]` block rather than setting
+conflicting PETSc SNES tolerances.
+
 In the codebase, the mesh and structural model are provided through two
 additional parameters:
 -   **`mesh_results`**: Mesh used by GOLEM (implicit, structured,
-    unstructured, or octree-informed structured).
+    unstructured, or an octree mesh in `"hex"` or `"tet"` mode).
+    For `"mix"`, use the custom GOLEM workflow described below.
 -   **`geomodel_result`**: Structural model.
 In the codebase, the properties configured through **`options`** in the
 Workbench are provided through three separate parameters:
@@ -341,7 +356,7 @@ fluid = FluidProperties(
     viscosity=1.0e-3,
     thermal_conductivity=0.6,
     density=1000,
-    fluid_modulus = 2.2e9
+    heat_capacity=4186.0,
 )
 
 fault_zone_properties = RockUnitProperties(
@@ -356,7 +371,6 @@ golem_fault_properties = GolemFaultProperties(
     thermal_conductivity=fault_zone_properties.thermal_conductivity,
     density=fault_zone_properties.density,
     heat_capacity=fault_zone_properties.heat_capacity,
-    fluid_modulus=fault_zone_properties.fluid_modulus,
     aperture=40,
 )
 
@@ -555,6 +569,12 @@ The following advanced inputs expose the solver configuration:
     **`temperature_petsc_options_value`**: PETSc options for the
     temperature field solve.
 
+The generated simple reservoir input uses SUPG thermal stabilization.
+When rendering the input, the builder moves any SNES convergence
+controls supplied in the coupled option/value lists into the native
+MOOSE `[Executioner]` parameters, preserving their numerical values.
+Linear KSP and preconditioner settings remain in `[Preconditioning]`.
+
 #### Output and diagnostic controls
 
 -   **`print_linear_residuals`** *(optional)*: Print linear residual
@@ -748,6 +768,28 @@ In the input `.i` file, the paths relative to the GOLEM working directory should
 files/injection_flowrate.csv
 files/frac_aperture.csv
 ```
+
+### Octree mesh simulations
+
+For structural models on an Octree Grid, use the
+`create_octree_mesh()` component described in the
+meshing manual (Octree mesh).
+
+The three mesh modes share the `MeshResults.mesh_type` value `octree`,
+but their element topologies differ:
+
+| Mesh mode | SfePy hydrothermal / custom | GOLEM hydrothermal (generated) | GOLEM custom |
+| --- | --- | --- | --- |
+| `"hex"` | Supported | Supported | Supported |
+| `"tet"` | Supported | Supported | Supported |
+| `"mix"` | Not supported | Not the supported workflow | Supported (required) |
+
+**Mixed octree meshes must use the custom GOLEM workflow.** Use
+`GolemCustomBuilder` with a complete `.i` input. SfePy's octree path supports
+pure hexahedral or pure tetrahedral meshes, not mixed-topology meshes
+with pyramidal transitions. The simple reservoir builder remains an
+explicit unstructured-mesh workflow and does not create octree meshes.
+
 
 ### 2. Run the simulation
 

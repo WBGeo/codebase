@@ -202,8 +202,10 @@ MESH_TYPE_CODES = {
     MeshType.IMPLICIT: "imp",
     MeshType.STRUCTURED: "str",
     MeshType.UNSTRUCTURED: "unstr",
-    # Hexahedra with block ids, like the implicit mesh: same export and run path.
+    # Both octree types have volume-only blocks and named node sets.
+    # SfePy topology restrictions are enforced by check_mesh_has_known_type.
     MeshType.OCTREE_INFORMED: "imp",
+    MeshType.OCTREE: "imp",
 }
 
 
@@ -211,7 +213,10 @@ def check_mesh_has_known_type(mesh_results: MeshResults) -> None:
     """
     Pre-check: mesh_results must carry its own provenance (mesh_type),
     normally set automatically by create_implicit_structured_mesh/
-    create_structured_mesh_data/create_unstructured_mesh_data. Used both as
+    create_structured_mesh_data/create_unstructured_mesh_data/
+    create_octree_informed_structured_mesh/create_octree_mesh. For octree
+    meshes, also check that the volume topology is supported by the current
+    SfePy conversion/solver path (pure hexahedra or pure tetrahedra). Used as
     a Workbench input_checks pre-check (build_hydrothermal_problem) and
     internally in SfepyHydrothermalProblemBuilder.__post_init__ -- pre-checks can
     be skipped by a caller (see docs/developers/components.md), so it's
@@ -222,10 +227,22 @@ def check_mesh_has_known_type(mesh_results: MeshResults) -> None:
             "mesh_results.mesh_type is None -- SfepyHydrothermalProblemBuilder needs to know "
             "which meshing component produced this mesh (create_implicit_structured_mesh, "
             "create_structured_mesh_data, create_unstructured_mesh_data or "
-            "create_octree_informed_structured_mesh), which normally "
+            "create_octree_informed_structured_mesh or create_octree_mesh), which normally "
             "set this automatically. If mesh_results was constructed manually (e.g. in a "
             "test), set mesh_type explicitly to one of MeshType's members."
         )
+
+    # Check both tags for compatibility with direct octree meshes saved
+    # before OCTREE was introduced. The Medit/SfePy path is not a supported
+    # solver path for the hex/tet/pyramid transition mesh.
+    if mesh_results.mesh_type in (MeshType.OCTREE, MeshType.OCTREE_INFORMED):
+        kinds = {block.type for block in mesh_results.elements if len(block.data)}
+        if kinds and kinds not in ({"hexahedron"}, {"tetra"}):
+            raise ValueError(
+                "SfePy requires a pure hexahedral or pure tetrahedral octree mesh; "
+                f"found {', '.join(sorted(kinds))}. Use GOLEM for mixed octree "
+                "meshes, or select mesh_type='hex' or 'tet' in create_octree_mesh."
+            )
 
 
 def check_mesh_has_lithology_mapping(mesh_results: MeshResults) -> None:
@@ -567,14 +584,18 @@ class SfepyHydrothermalProblemBuilder:
     then reduce exactly to `k_solid`/`rho_c_solid`.
 
     `mesh_type` (which meshing component produced `mesh_results` -- one of
-    `MeshType.IMPLICIT`/`STRUCTURED`/`UNSTRUCTURED`) is read directly from
+    `MeshType.IMPLICIT`, `STRUCTURED`, `UNSTRUCTURED`, `OCTREE_INFORMED`
+    or `OCTREE`) is read directly from
     `mesh_results.mesh_type`, set automatically by
     create_implicit_structured_mesh/create_structured_mesh_data/
-    create_unstructured_mesh_data -- not a separate constructor argument,
+    create_unstructured_mesh_data/create_octree_informed_structured_mesh/
+    create_octree_mesh -- not a separate constructor argument,
     since that would just be a second place the same fact could go stale or
     disagree with the actual mesh. Raises clearly if `mesh_results.mesh_type`
     is `None` (e.g. a manually-constructed `MeshResults` in a test that never
-    set it). All three mesh types work end-to-end for unfaulted models; a
+    set it). Octree meshes must use pure hexahedra or pure tetrahedra in
+    the current SfePy solver path. For unfaulted models, the existing
+    implicit, structured and unstructured paths are unchanged; a
     structured mesh paired with a faulted structural model is not supported
     (blocked at the meshing stage, since that combination does not reliably
     converge -- use implicit or unstructured meshing for faulted models

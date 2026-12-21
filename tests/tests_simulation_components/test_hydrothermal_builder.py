@@ -569,27 +569,44 @@ def test_fault_zone_pressure_input_file_includes_fault_material(
 
 
 # ---------------------------------------------------------------------------
-# Octree-informed structured mesh (structural model on an OctreeGrid)
+# Direct octree meshes
 # ---------------------------------------------------------------------------
 
-def test_octree_informed_mesh_takes_the_implicit_hexahedral_path(model1_octree_structural_result,
-                                                                 model1_octree_informed_mesh):
+def test_octree_mesh_uses_the_volume_only_path(model1_octree_structural_result, model1_octree_mesh):
     from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import MESH_TYPE_CODES
-    assert model1_octree_informed_mesh.mesh_type == MeshType.OCTREE_INFORMED
-    assert MESH_TYPE_CODES[MeshType.OCTREE_INFORMED] == "imp"
-    builder = SfepyHydrothermalProblemBuilder(mesh_results=model1_octree_informed_mesh,
-                                         geomodel_result=model1_octree_structural_result,
-                                         rock_properties={}, fluid=FluidProperties(), include_flow=False, num_steps=1, linear_solver="iterative")
+    mesh = model1_octree_mesh
+    assert mesh.mesh_type == MeshType.OCTREE
+    assert MESH_TYPE_CODES[MeshType.OCTREE] == "imp"
+    builder = SfepyHydrothermalProblemBuilder(
+        mesh_results=mesh, geomodel_result=model1_octree_structural_result,
+        rock_properties={}, fluid=FluidProperties(), include_flow=False, num_steps=1, linear_solver="iterative")
     assert builder.fault_zone_cell_mask is None
-    assert len(builder.compute_cell_materials()) == 6 * 6 * 6
+    assert len(builder.compute_cell_materials()) == sum(len(b.data) for b in mesh.elements)
 
 
-def test_fault_zone_on_an_octree_model(model2_octree_structural_result, model2_octree_informed_mesh):
-    """The geometric fault zone works on an OctreeGrid model and the octree-informed mesh."""
-    builder = SfepyHydrothermalProblemBuilder(mesh_results=model2_octree_informed_mesh,
-                                         geomodel_result=model2_octree_structural_result, rock_properties={},
-                                         fluid=FluidProperties(), include_flow=False, num_steps=1, linear_solver="iterative",
-                                         fault_zone_properties=_FAULT_ZONE_PROPS, fault_zone_n_voxels=1)
+def test_sfepy_rejects_mixed_octree_topology(model1_implicit_mesh, model1_structural_result):
+    # Explicit fixture guarantees two topology types even if an octree is
+    # fully refined and its mixed-mode output happens to contain only hexes.
+    from meshio import CellBlock
+    mesh = model1_implicit_mesh.model_copy(update={
+        "mesh_type": MeshType.OCTREE,
+        "elements": [CellBlock("hexahedron", np.array([[0, 1, 2, 3, 4, 5, 6, 7]])),
+                     CellBlock("pyramid", np.array([[0, 1, 2, 3, 4]]))],
+        "cell_data": {"block_id": [np.array([0]), np.array([1])]},
+    })
+    with pytest.raises(ValueError, match="pure hexahedral or pure tetrahedral octree mesh"):
+        check_mesh_has_known_type(mesh)
+    with pytest.raises(ValueError, match="pure hexahedral or pure tetrahedral octree mesh"):
+        SfepyHydrothermalProblemBuilder(mesh_results=mesh, geomodel_result=model1_structural_result,
+                                        linear_solver="iterative")
+
+
+def test_fault_zone_on_an_octree_model(model2_octree_structural_result, model2_octree_mesh):
+    """The volume-based fault zone also works for direct pure octree meshes."""
+    builder = SfepyHydrothermalProblemBuilder(
+        mesh_results=model2_octree_mesh, geomodel_result=model2_octree_structural_result,
+        rock_properties={}, fluid=FluidProperties(), include_flow=False, num_steps=1, linear_solver="iterative",
+        fault_zone_properties=_FAULT_ZONE_PROPS, fault_zone_n_voxels=1)
     mask = builder.fault_zone_cell_mask
     assert mask is not None and 0 < mask.sum() < len(mask)
     assert (builder.compute_cell_materials() == _FAULT_ZONE_PROPS.name).sum() == mask.sum()

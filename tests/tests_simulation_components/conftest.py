@@ -7,7 +7,7 @@ from core.object_components import InputData_StructuralElements, InputData_Fault
 from core.structural_modeling_components import general, general_faults
 from core.structural_modeling_components.structural_objects.grids.grid_classes import OctreeGrid, RegularGrid
 from core.meshing_components.implicit.export_implicit import create_implicit_structured_mesh
-from core.meshing_components.implicit.octree_informed import create_octree_informed_structured_mesh
+from core.meshing_components.implicit.implic_octree import create_octree_mesh
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MODEL1_DATA_DIR = os.path.join(REPO_ROOT, "examples/synthetic_examples/model1/input_data/geological_data")
@@ -104,11 +104,17 @@ def model1_octree_structural_result():
     return general.compute_structural_model(frame, extract_meshes=False, verbose=False)
 
 
+@pytest.fixture(scope="module", params=["hex", "tet"])
+def model1_octree_mesh(request, model1_octree_structural_result):
+    """Pure conforming octree meshes accepted by both simulation backends."""
+    return create_octree_mesh(model1_octree_structural_result, mesh_type=request.param,
+                              min_angle_degrees=20, max_aspect_ratio=2)
+
+
 @pytest.fixture(scope="module")
-def model1_octree_informed_mesh(model1_octree_structural_result):
-    """Octree-informed structured mesh of model1_octree_structural_result (6 x 6 x 6 hexahedra)."""
-    return create_octree_informed_structured_mesh(model1_octree_structural_result, n_cells_x=6, n_cells_y=6,
-                                                  n_cells_z=6)
+def model1_octree_mixed_mesh(model1_octree_structural_result):
+    """Direct mixed mesh of the actual structural model."""
+    return create_octree_mesh(model1_octree_structural_result, mesh_type="mix", min_angle_degrees=20)
 
 
 @pytest.fixture(scope="module")
@@ -118,7 +124,54 @@ def model2_octree_structural_result():
         grid=OctreeGrid(extent=(0, 2500, 0, 1000, 0, 1000), base_resolution=(5, 2, 2), max_level=2))
 
 
+@pytest.fixture(scope="module", params=["hex", "tet"])
+def model2_octree_mesh(request, model2_octree_structural_result):
+    return create_octree_mesh(model2_octree_structural_result, mesh_type=request.param,
+                              min_angle_degrees=15, max_aspect_ratio=2)
+
+
 @pytest.fixture(scope="module")
-def model2_octree_informed_mesh(model2_octree_structural_result):
-    """Octree-informed structured mesh of model2_octree_structural_result (half the finest resolution)."""
-    return create_octree_informed_structured_mesh(model2_octree_structural_result)
+def model2_octree_mixed_mesh(model2_octree_structural_result):
+    return create_octree_mesh(model2_octree_structural_result, mesh_type="mix", min_angle_degrees=20)
+
+
+@pytest.fixture
+def custom_octree_input():
+    """Minimal hand-written input for validation/staging tests, not a solver benchmark.
+
+    Build the material restrictions from actual mesh blocks. No mixed-specific
+    builder is needed. The real GOLEM engine and property UOs are not exercised
+    by these tests.
+    """
+    import numpy as np
+    from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import enumerate_rock_units
+
+    def make(mesh, geomodel_result):
+        names = dict(enumerate_rock_units(geomodel_result))
+        groups = {}
+        for i, ids in enumerate(mesh.cell_data["block_id"], start=1):
+            name = names[int(np.unique(ids).item())]
+            groups.setdefault(name, []).append(i)
+        materials = "".join(
+            f"  [{name}]\n    type = GolemMaterialTHSUPG\n    block = '{' '.join(map(str, ids))}'\n  []\n"
+            for name, ids in groups.items()
+        )
+        content = (
+            "[Mesh]\n  [input_mesh]\n    type = FileMeshGenerator\n"
+            "    file = ${GOLEM_MESH_FILE}\n  []\n[]\n"
+            "[GlobalParams]\n  supg_uo = supg\n[]\n"
+            "[Variables]\n  [pore_pressure]\n  []\n  [temperature]\n  []\n[]\n"
+            "[Kernels]\n  [H]\n    type = GolemKernelH\n    variable = pore_pressure\n  []\n"
+            "  [mass]\n    type = GolemKernelTimeTSUPG\n    variable = temperature\n  []\n"
+            "  [diffusion]\n    type = GolemKernelT\n    variable = temperature\n  []\n"
+            "  [advection]\n    type = GolemKernelTHSUPG\n    variable = temperature\n  []\n[]\n"
+            "[BCs]\n  [top]\n    type = DirichletBC\n    variable = temperature\n"
+            "    boundary = top\n    value = 10\n  []\n[]\n"
+            "[Materials]\n" + materials + "[]\n"
+            "[UserObjects]\n  [supg]\n    type = GolemSUPG\n    execute_on = INITIAL\n  []\n[]\n"
+            "[Executioner]\n  type = Transient\n  nl_abs_tol = 1e-4\n  nl_max_its = 100\n[]\n"
+            "[Outputs]\n[]\n"
+        )
+        return content, groups
+
+    return make

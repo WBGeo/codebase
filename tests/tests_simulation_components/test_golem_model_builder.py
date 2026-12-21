@@ -1,3 +1,5 @@
+import re
+
 import numpy as np
 import pytest
 from meshio import CellBlock
@@ -124,7 +126,7 @@ def test_custom_golem_builder_rejects_unknown_mesh_type(model1_implicit_mesh):
         "[]\n"
         "[Outputs]\n[]\n"
     )
-    with pytest.raises(ValueError, match="implicit, octree_informed, structured, unstructured"):
+    with pytest.raises(ValueError, match="implicit, octree, structured, unstructured"):
         GolemCustomBuilder(input_file_contents=content, mesh_results=mesh)
 
 
@@ -223,6 +225,8 @@ def test_hydrothermal_builder_generates_valid_input(
     assert "fgmres asm ilu 1 1.0e-04 500" in generated
     assert "1.0e-12 20" not in generated
 
+    _assert_supg(generated)
+
     # Test the validator on a real builder product.
     validate_golem_input(
         generated, model1_implicit_mesh, model1_implicit_mesh.mesh_type
@@ -319,7 +323,10 @@ def test_hydrothermal_builder_executioner_has_absolute_tolerance_and_dtmin(
     generated = path.read_text()
     executioner = generated.split("[Executioner]", 1)[1].split("[]", 1)[0]
 
-    assert "nl_abs_tol = 1e-08" in executioner
+    assert "nl_abs_tol = 1.0e-04" in executioner
+    assert "nl_rel_step_tol = 0" in executioner
+    assert "nl_max_its = 100" in executioner
+    _assert_no_petsc_convergence_options(generated)
     assert "dt = 1000.0" in executioner
     assert "dtmin = 1.0" in executioner
 
@@ -351,6 +358,7 @@ def test_hydrothermal_builder_fault_input_uses_frac_and_supg(
         mesh_results=mesh,
         geomodel_result=model1_structural_result,
         fault_properties=GolemFaultProperties(name="fault", aperture=0.02),
+        use_supg=False,  # fault kernels must stay stabilized
     )
     path = tmp_path / "faulted.i"
     builder.build_input_file(str(path))
@@ -418,6 +426,11 @@ def test_simple_reservoir_builder_scales_classifies_and_generates_input_without_
     assert "block = '3 4'" in generated
     assert "block = '5'" in generated
     assert "time_sequence = '10 20 50'" in generated
+    _assert_supg(generated)
+    _assert_no_petsc_convergence_options(generated)
+    executioner = generated.split("[Executioner]", 1)[1].split("[Outputs]", 1)[0]
+    for setting in ("nl_abs_tol = 1e-10", "nl_rel_tol = 1e-4", "nl_rel_step_tol = 0", "nl_max_its = 1000"):
+        assert setting in executioner
     assert "file = ${GOLEM_MESH_FILE}" in generated
 
     validate_golem_input(generated, fake_mesh, MeshType.UNSTRUCTURED)
@@ -625,49 +638,135 @@ def test_hydrothermal_unstructured_gradient_keeps_structural_extent(
 
 
 # -----------------------------------------------------------------------------
-# Octree-informed structured mesh (hexahedra, one block per lithology, like the
-# implicit mesh)
+# Direct octree meshes, SUPG and native MOOSE convergence controls
 # -----------------------------------------------------------------------------
 
-def test_hydrothermal_builder_accepts_octree_informed_mesh(
-    model1_octree_informed_mesh, model1_octree_structural_result, tmp_path
+def _assert_no_petsc_convergence_options(content):
+    forbidden = {"-snes_atol", "-snes_rtol", "-snes_stol", "-snes_max_it", "-snes_max_funcs"}
+    for names in re.findall(r"(?m)^\s*petsc_options_iname = '([^']+)'", content):
+        assert forbidden.isdisjoint(names.split())
+    for names, values in re.findall(
+        r"(?m)^\s*petsc_options_iname = '([^']+)'\s*\n\s*petsc_options_value = '([^']+)'", content
+    ):
+        assert len(names.split()) == len(values.split())
+
+
+def _assert_supg(content):
+    for line in ("supg_uo = supg", "type = GolemSUPG", "type = GolemMaterialTHSUPG",
+                 "type = GolemKernelTimeTSUPG", "type = GolemKernelTHSUPG", "type = GolemKernelT"):
+        assert line + "\n" in content
+    assert "type = GolemMaterialTH\n" not in content
+
+
+def test_petsc_converter_keeps_solver_options_and_migrates_all_values():
+    names, values, controls = golem_builder._split_petsc_convergence_options(
+        "-ksp_type -ksp_rtol -snes_atol -snes_rtol -snes_stol -snes_max_it -snes_max_funcs -snes_type",
+        "fgmres 1e-12 1e-10 1e-4 0 1000 5000 newtonls",
+    )
+    assert names == "-ksp_type -ksp_rtol -snes_type"
+    assert values == "fgmres 1e-12 newtonls"
+    assert dict(line.strip().split(" = ") for line in controls.splitlines()) == {
+        "nl_abs_tol": "1e-10", "nl_rel_tol": "1e-4", "nl_rel_step_tol": "0",
+        "nl_max_its": "1000", "nl_max_funcs": "5000",
+    }
+    with pytest.raises(ValueError, match="equal lengths"):
+        golem_builder._split_petsc_convergence_options("-ksp_type -snes_atol", "fgmres")
+    with pytest.raises(ValueError, match="Conflicting"):
+        golem_builder._split_petsc_convergence_options("-snes_atol -snes_atol", "1e-8 1e-4")
+
+
+@pytest.mark.parametrize("use_supg", [True, False])
+def test_hydrothermal_supg_switch_without_faults(model1_implicit_mesh, model1_structural_result, tmp_path, use_supg):
+    builder = GolemHydrothermalProblemBuilder(
+        mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result, use_supg=use_supg)
+    path = tmp_path / "supg.i"
+    builder.build_input_file(str(path))
+    content = path.read_text()
+    if use_supg:
+        _assert_supg(content)
+    else:
+        assert "type = GolemMaterialTH\n" in content
+        assert "type = GolemKernelTimeT\n" in content
+        assert "type = GolemKernelTH\n" in content
+        assert "supg_uo" not in content
+    _assert_no_petsc_convergence_options(content)
+
+
+def test_hydrothermal_builder_accepts_pure_octree_mesh(
+    model1_octree_mesh, model1_octree_structural_result, tmp_path,
 ):
-    mesh = model1_octree_informed_mesh
+    mesh = model1_octree_mesh
     builder = GolemHydrothermalProblemBuilder(
         mesh_results=mesh, geomodel_result=model1_octree_structural_result, num_steps=1,
     )
-    # All element blocks are material blocks (no trailing boundary blocks).
+    assert mesh.mesh_type == MeshType.OCTREE
     assert builder.material_block_count == len(mesh.elements)
     assert builder.volume_blocks == list(range(len(mesh.elements)))
-    # The temperature gradient is anchored to the mesh nodes.
+    assert not builder.fault_blocks
     nodes = np.asarray(mesh.nodes, dtype=float)
     assert builder.z_bottom == pytest.approx(nodes[:, 2].min())
     assert builder.z_top == pytest.approx(nodes[:, 2].max())
-
     path = tmp_path / "octree.i"
     builder.build_input_file(str(path))
-    validate_golem_input(path.read_text(), mesh, mesh.mesh_type)
+    content = path.read_text()
+    validate_golem_input(content, mesh, mesh.mesh_type)
+    _assert_supg(content)
+    _assert_no_petsc_convergence_options(content)
+    assert set(map(int, re.findall(r"(?m)^    block = (\d+)$", content))) == set(range(1, len(mesh.elements)+1))
 
 
-def test_custom_golem_builder_accepts_octree_informed_mesh(model1_octree_informed_mesh):
+def test_custom_golem_builder_accepts_pure_octree_mesh(model1_octree_mesh):
     builder = GolemCustomBuilder(
         input_file_contents=_custom_golem_input("${GOLEM_MESH_FILE}"),
-        mesh_results=model1_octree_informed_mesh,
+        mesh_results=model1_octree_mesh,
     )
-    assert builder.referenced_meshes() == {"${GOLEM_MESH_FILE}": model1_octree_informed_mesh}
+    assert builder.referenced_meshes() == {"${GOLEM_MESH_FILE}": model1_octree_mesh}
 
 
-def test_octree_informed_mesh_exports_to_exodus_for_golem(model1_octree_informed_mesh, tmp_path):
-    """GOLEM writes its mesh with exodus_type_for(): the octree-informed mesh takes the
-    implicit path, with one hexahedral element block per mesh block."""
-    import meshio
-    from core.meshing_components.mesh_format.exodus.Exo_format import (
-        MeshType as ExodusMeshType, exodus_type_for, export_mesh_results_to_exodus,
-    )
-    mesh = model1_octree_informed_mesh
-    assert exodus_type_for(mesh) == ExodusMeshType.IMPLICIT
-    path = tmp_path / "octree.e"
-    path.write_bytes(export_mesh_results_to_exodus(mesh, type=exodus_type_for(mesh)).getvalue())
-    exported = meshio.read(path)
-    assert [block.type for block in exported.cells] == ["hexahedron"] * len(mesh.elements)
-    assert sum(len(block.data) for block in exported.cells) == sum(len(b.data) for b in mesh.elements)
+def test_mixed_octree_custom_input_assigns_all_physical_blocks(
+    model1_octree_mixed_mesh, model1_octree_structural_result, custom_octree_input, tmp_path
+):
+    mesh = model1_octree_mixed_mesh
+    content, groups = custom_octree_input(mesh, model1_octree_structural_result)
+    builder = GolemCustomBuilder(input_file_contents=content, mesh_results=mesh,
+                                 geomodel_result=model1_octree_structural_result)
+    path = tmp_path / "mixed.i"
+    builder.build_input_file(str(path))
+    generated = path.read_text()
+    validate_golem_input(generated, mesh, MeshType.OCTREE)
+    assert builder.referenced_meshes()["${GOLEM_MESH_FILE}"] is mesh
+    assert "material_type = FRAC" not in generated
+    assert sorted(i for group in groups.values() for i in group) == list(range(1, len(mesh.elements)+1))
+    # Material assignments are grouped by geological label, not a hard-coded
+    # assumption of 3 blocks for every geological unit.
+    for name, ids in groups.items():
+        assert f"[{name}]\n    type = GolemMaterialTHSUPG\n    block = '{' '.join(map(str, ids))}'" in generated
+
+
+def test_mixed_octree_validator_rejects_missing_and_non_exportable_block(
+    model1_octree_mixed_mesh, model1_octree_structural_result, custom_octree_input,
+):
+    mesh = model1_octree_mixed_mesh
+    content, groups = custom_octree_input(mesh, model1_octree_structural_result)
+    first = next(iter(groups.values()))
+    expression = " ".join(map(str, first))
+    missing = content.replace(f"block = '{expression}'", "block = '" + " ".join(map(str, first[1:])) + "'", 1)
+    # An empty restriction is not a valid single material assignment; remove
+    # the whole line in the one-block case so this tests missing coverage.
+    if len(first) == 1:
+        missing = content.replace(f"    block = '{expression}'\n", "", 1)
+    with pytest.raises(ValueError, match="no material assignment"):
+        validate_golem_input(missing, mesh, MeshType.OCTREE)
+    extra = content.replace(f"block = '{expression}'", f"block = '{expression} {len(mesh.elements)+1}'", 1)
+    with pytest.raises(ValueError, match="non-exportable mesh block ids"):
+        validate_golem_input(extra, mesh, MeshType.OCTREE)
+
+
+def test_model2_mixed_octree_custom_input_covers_five_lithologies_without_fault_block(
+    model2_octree_mixed_mesh, model2_octree_structural_result, custom_octree_input
+):
+    mesh = model2_octree_mixed_mesh
+    content, groups = custom_octree_input(mesh, model2_octree_structural_result)
+    assert set(groups) == {"basement", "rock1", "rock2", "rock3", "rock4"}
+    assert all(block.dim == 3 for block in mesh.elements)
+    validate_golem_input(content, mesh, MeshType.OCTREE)
