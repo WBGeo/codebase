@@ -39,7 +39,11 @@ Limits
 - First-order volume elements only (linear tetrahedra and hexahedra); lower-
   dimensional elements of the earlier mesh (2D fault or 1D well elements of
   GOLEM) are ignored, quadratic elements are refused.
-- Only nodal values (pressure, temperature) are transferred; no fluxes.
+- Only scalar nodal values are transferred (all of them, or the ones selected
+  with ``variables``); no fluxes. Pressure and temperature get common names,
+  so they pass between solvers (GOLEM ``pore_pressure`` = SfePy ``p``); other
+  variables keep the earlier solver's names. The generated builders use only
+  pressure and temperature; custom inputs get every transferred variable.
 - Interpolating to nodes is not conservative: the heat content of the initial
   state can differ slightly from the earlier model's.
 - The coupling is one-way: the earlier values do not know the finer geology
@@ -87,6 +91,51 @@ _TO_COMMON = {
 }
 #: WBGeo variable name -> solver variable name, per solver.
 SOLVER_VARIABLE_NAMES = {solver: {v: k for k, v in names.items()} for solver, names in _TO_COMMON.items()}
+#: The variables the generated problems (hydrothermal builders) can use.
+COMMON_VARIABLES: Tuple[str, ...] = ("pressure", "temperature")
+
+
+def to_solver_names(values: Dict[str, np.ndarray], solver: str) -> Dict[str, np.ndarray]:
+    """Values under the variable names of ``solver``: pressure and temperature
+    renamed, every other variable unchanged. Pressure and temperature first."""
+    names = SOLVER_VARIABLE_NAMES.get(solver, {})
+    order = [k for k in COMMON_VARIABLES if k in values] + sorted(k for k in values if k not in COMMON_VARIABLES)
+    return {names.get(k, k): np.asarray(values[k], dtype=float) for k in order}
+
+
+def available_variables(results: SimulationResults, time: Optional[float] = None) -> List[str]:
+    """Scalar nodal variables of ``results`` (solver names) that can be transferred."""
+    node_data = results.node_data_by_time[select_time(results, time)]
+    return sorted(k for k, v in node_data.items() if np.ndim(v) == 1)
+
+
+def _select_fields(results: SimulationResults, t: float,
+                   variables: Optional[Iterable[str]]) -> Dict[str, np.ndarray]:
+    """Nodal fields of ``results`` at time ``t``, under common names (pressure,
+    temperature) or the solver's own. ``variables`` (solver or common names;
+    None or empty: all scalar variables) selects some."""
+    to_common = _TO_COMMON.get(results.solver or "", {})
+    node_data = results.node_data_by_time[t]
+    scalar = {k: v for k, v in node_data.items() if np.ndim(v) == 1}
+    skipped = sorted(set(node_data) - set(scalar))
+    by_name = {}
+    for k in scalar:
+        by_name[k] = k
+        by_name.setdefault(to_common.get(k, k), k)
+    wanted = [v.strip() for v in (variables or []) if v and v.strip()]
+    if wanted:
+        unknown = [v for v in wanted if v not in by_name]
+        if unknown:
+            raise ValueError(
+                f"The earlier simulation has no scalar nodal variable {', '.join(repr(u) for u in unknown)}; "
+                f"available: {', '.join(sorted(scalar)) or 'none'}"
+                + (f" (not scalar: {', '.join(skipped)})" if skipped else "") + ".")
+        chosen = list(dict.fromkeys(by_name[v] for v in wanted))
+    else:
+        chosen = sorted(scalar)
+        if skipped:
+            logger.info("Not transferred (not scalar): %s.", ", ".join(skipped))
+    return {to_common.get(k, k): np.asarray(scalar[k], dtype=float) for k in chosen}
 
 #: Nodes this far outside the earlier mesh (relative to the length of its
 #: bounding-box diagonal) are projected onto it; further out is an error.
@@ -105,8 +154,10 @@ class EarlierSimulationValues(BaseModel):
 
     Attributes:
         use: initial values, boundary values or both.
-        values: WBGeo variable name ("pressure", "temperature") -> one value
-            per node of the problem's mesh, in the mesh's node order.
+        values: variable name -> one value per node of the problem's mesh, in
+            the mesh's node order. Pressure and temperature under their common
+            names ("pressure", "temperature"), other variables under the
+            earlier solver's names.
         source_solver: solver of the earlier simulation ("sfepy", "golem").
         source_time: time step of the earlier simulation the values come from.
         nodes_projected: number of nodes that lay slightly outside the earlier
@@ -152,9 +203,18 @@ class EarlierSimulationValues(BaseModel):
         return new
 
     def solver_values(self, solver: str) -> Dict[str, np.ndarray]:
-        """The values under the variable names of ``solver``."""
-        names = SOLVER_VARIABLE_NAMES[solver]
-        return {names[k]: np.asarray(v, dtype=float) for k, v in self.values.items() if k in names}
+        """All values under the variable names of ``solver`` (pressure and
+        temperature renamed, other variables unchanged)."""
+        return to_solver_names(self.values, solver)
+
+    def generated_problem_values(self, solver: str) -> Dict[str, np.ndarray]:
+        """Pressure and temperature only, under the names of ``solver``: what a
+        generated (hydrothermal) problem can use. Logs the other variables."""
+        unused = sorted(k for k in self.values if k not in COMMON_VARIABLES)
+        if unused:
+            logger.info("A generated problem uses only pressure and temperature; not used: %s.",
+                        ", ".join(unused))
+        return to_solver_names({k: v for k, v in self.values.items() if k in COMMON_VARIABLES}, solver)
 
     def source(self) -> Dict[str, str]:
         """Short provenance record for the results of the new simulation."""
@@ -207,6 +267,7 @@ def earlier_values_for_mesh(
     use: EarlierResultsUse = EarlierResultsUse.INITIAL_AND_BOUNDARY,
     time: Optional[float] = None,
     outside_tolerance: float = DEFAULT_OUTSIDE_TOLERANCE,
+    variables: Optional[Iterable[str]] = None,
 ) -> EarlierSimulationValues:
     """Evaluate an earlier simulation at every node of ``mesh_results``.
 
@@ -216,18 +277,20 @@ def earlier_values_for_mesh(
     :param time: Time step of the earlier simulation; None for the last one.
     :param outside_tolerance: Nodes up to this distance outside the earlier mesh,
         relative to its bounding-box diagonal, are projected onto it.
-    :return: The values per node, under WBGeo variable names.
+    :param variables: Nodal variables to transfer, by the earlier solver's names
+        (e.g. "pore_pressure", "T", "disp_x") or as "pressure" / "temperature".
+        None or empty: all scalar nodal variables.
+    :return: The values per node (pressure and temperature under their common
+        names, other variables under the earlier solver's names).
     """
     use = EarlierResultsUse(use)
     t = select_time(earlier_results, time)
     solver = earlier_results.solver
-    node_data = earlier_results.node_data_by_time[t]
-    to_common = _TO_COMMON.get(solver or "", {})
-    fields = {to_common[k]: np.asarray(v, dtype=float) for k, v in node_data.items() if k in to_common}
+    fields = _select_fields(earlier_results, t, variables)
     if not fields:
         raise ValueError(
-            f"The earlier simulation ({solver or 'unknown solver'}) has no pressure or temperature "
-            f"at its nodes (found: {sorted(node_data)}).")
+            f"The earlier simulation ({solver or 'unknown solver'}) has no scalar values at its nodes "
+            f"(found: {sorted(earlier_results.node_data_by_time[t])}).")
 
     interpolator = FEInterpolator(
         earlier_results.nodes_by_time[t], earlier_results.cells_by_time[t], earlier_results.celltypes_by_time[t])
@@ -292,6 +355,132 @@ def _frame(matrix) -> np.ndarray:
     if m.shape != (4, 4) or not np.isfinite(m).all():
         raise ValueError("A mesh frame must be a finite 4x4 matrix.")
     return m
+
+
+# -----------------------------------------------------------------------------
+# Preparing a hierarchical model without running it in WBGeo
+# -----------------------------------------------------------------------------
+
+def transfer_points(coarse_mesh: MeshResults, fine_mesh: MeshResults) -> Dict[str, object]:
+    """The points where a coarse simulation run outside WBGeo has to be sampled
+    to give the initial and boundary values of ``fine_mesh``: the fine mesh's
+    own nodes, in the coarse mesh's frame and in their own.
+
+    Sampling the coarse solution exactly there (e.g. with MOOSE's
+    PointValueSampler) gives the same values as the ``earlier_results`` input
+    of the builders. The result has the layout of the hierarchical mesh
+    exporters' ``boundary_nodes`` argument:
+
+    - "big_frame" / "small_frame": face -> rows [NodeID, X, Y, Z] of the fine
+      nodes on that face, in the coarse / fine frame (NodeID: fine node index);
+    - "inside_nodes": {"big_frame": ..., "small_frame": ...}: every fine node
+      (for the initial state), same columns;
+    - "transformation_parameters": the 4x4 world-to-frame matrices of both
+      meshes and "big_to_small_matrix" (coarse frame -> fine frame).
+    """
+    to_coarse = _frame(getattr(coarse_mesh, "hierarchy_world_to_frame", None))
+    to_fine = _frame(getattr(fine_mesh, "hierarchy_world_to_frame", None))
+    fine_nodes = np.asarray(fine_mesh.nodes, dtype=float)
+    fine_to_coarse = to_coarse @ np.linalg.inv(to_fine)
+    in_coarse = fine_nodes @ fine_to_coarse[:3, :3].T + fine_to_coarse[:3, 3]
+
+    coarse_nodes = np.asarray(coarse_mesh.nodes, dtype=float)
+    lo, hi = coarse_nodes.min(axis=0), coarse_nodes.max(axis=0)
+    tol = DEFAULT_OUTSIDE_TOLERANCE * float(np.linalg.norm(hi - lo))
+    outside = np.any((in_coarse < lo - tol) | (in_coarse > hi + tol), axis=1)
+    if outside.any():
+        raise ValueError(
+            f"{int(outside.sum())} of {len(in_coarse)} nodes of the fine mesh lie outside the coarse mesh "
+            f"(x {lo[0]:g}..{hi[0]:g}, y {lo[1]:g}..{hi[1]:g}, z {lo[2]:g}..{hi[2]:g} in its frame). "
+            "The fine mesh must lie inside the coarse one.")
+    sets = fine_mesh.point_sets or {}
+    missing = [f for f in BOUNDARY_FACES if len(sets.get(f, [])) == 0]
+    if missing:
+        raise ValueError(f"The fine mesh has no nodes on the faces {', '.join(missing)}.")
+
+    def rows(ids, xyz):
+        return np.column_stack([ids.astype(float), xyz[ids]])
+
+    big, small = {}, {}
+    for face in BOUNDARY_FACES:
+        ids = np.unique(np.asarray(sets[face], dtype=np.int64))
+        big[face], small[face] = rows(ids, in_coarse), rows(ids, fine_nodes)
+    every = np.arange(len(fine_nodes), dtype=np.int64)
+    return {
+        "big_frame": big,
+        "small_frame": small,
+        "inside_nodes": {"big_frame": rows(every, in_coarse), "small_frame": rows(every, fine_nodes)},
+        "transformation_parameters": {
+            "world_to_big_matrix": to_coarse.tolist(),
+            "world_to_small_matrix": to_fine.tolist(),
+            "big_to_small_matrix": (to_fine @ np.linalg.inv(to_coarse)).tolist(),
+        },
+    }
+
+
+_TRANSFER_POINTS_README = """\
+Points of the fine mesh where the coarse simulation is sampled
+==============================================================
+
+Sample the coarse solution at these points (e.g. with MOOSE's
+PointValueSampler, or by evaluating its finite-element solution) to get the
+initial and boundary values of the fine model.
+
+big_frame/    coordinates in the frame of the coarse mesh (sample here)
+small_frame/  the same points in the frame of the fine mesh
+  <face>_boundary_nodes.csv  nodes on one face of the fine mesh
+                             (left/right = x min/max, front/back = y min/max,
+                             bottom/top = z min/max)
+  inside_nodes.csv           every node of the fine mesh (initial state)
+Columns: NodeID (node index in the fine mesh), X, Y, Z.
+
+transformation_parameters.json  4x4 world-to-frame matrices of both meshes and
+                                big_to_small_matrix (coarse frame -> fine frame)
+"""
+
+
+def write_transfer_points(coarse_mesh: MeshResults, fine_mesh: MeshResults, directory: str) -> List[str]:
+    """Write ``transfer_points`` as CSV files (see the README.txt written with
+    them). Returns the written paths, relative to ``directory``."""
+    import json
+    points = transfer_points(coarse_mesh, fine_mesh)
+    written = []
+
+    def _write(relative, rows):
+        path = os.path.join(directory, relative)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        np.savetxt(path, rows, delimiter=",", header="NodeID,X,Y,Z", comments="",
+                   fmt=["%d", "%.17g", "%.17g", "%.17g"])
+        written.append(relative)
+
+    for frame in ("big_frame", "small_frame"):
+        for face, rows in points[frame].items():
+            _write(f"{frame}/{face}_boundary_nodes.csv", rows)
+        _write(f"{frame}/inside_nodes.csv", points["inside_nodes"][frame])
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, "transformation_parameters.json"), "w", encoding="utf-8") as handle:
+        json.dump(points["transformation_parameters"], handle, indent=4)
+    with open(os.path.join(directory, "README.txt"), "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(_TRANSFER_POINTS_README)
+    return written + ["transformation_parameters.json", "README.txt"]
+
+
+def write_earlier_values_files(
+    earlier_results: SimulationResults,
+    mesh_results: MeshResults,
+    directory: str,
+    use: EarlierResultsUse = EarlierResultsUse.INITIAL_AND_BOUNDARY,
+    time: Optional[float] = None,
+    variables: Optional[Iterable[str]] = None,
+) -> List[str]:
+    """Evaluate an earlier simulation at the nodes of ``mesh_results`` and write
+    the values as files, without building or running a problem: the same
+    ``BC_<face>.csv`` / ``IC_<variable>.csv`` files a custom GOLEM input gets
+    (see ``write_golem_csv_files``), e.g. for a fine model run outside WBGeo.
+    Variable names follow GOLEM (pore_pressure, temperature, others unchanged).
+    Returns the file names written."""
+    values = earlier_values_for_mesh(earlier_results, mesh_results, use=use, time=time, variables=variables)
+    return write_golem_csv_files(mesh_results, values.solver_values("golem"), directory, values.use)
 
 
 # -----------------------------------------------------------------------------
@@ -628,11 +817,14 @@ def write_golem_csv_files(mesh_results: MeshResults, values: Dict[str, np.ndarra
                           use: "EarlierResultsUse") -> List[str]:
     """Files for a custom GOLEM input, in the format of the hierarchical
     examples: BC_<face>.csv (x, y, z and every variable, nodes of one face)
-    and IC_<pressure|temperature>.csv (x, y, z, value; all nodes). The first
-    line is a "# x,y,z,..." header. Returns the file names written."""
+    and IC_<variable>.csv (x, y, z, value; all nodes; IC_pressure.csv for
+    pore_pressure). Columns in the order pore_pressure, temperature, then
+    the other variables by name. The first line is a "# x,y,z,..." header.
+    Returns the file names written."""
     os.makedirs(directory, exist_ok=True)
     nodes = np.asarray(mesh_results.nodes, dtype=float)
-    names = [n for n in ("pore_pressure", "temperature") if n in values]
+    first = [n for n in ("pore_pressure", "temperature") if n in values]
+    names = first + sorted(n for n in values if n not in first)
     written = []
 
     def _write(name, rows, columns):

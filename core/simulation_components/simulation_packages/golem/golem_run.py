@@ -23,7 +23,7 @@ from core.meshing_components.mesh_format.exodus.Exo_format import (
     exodus_type_for,
 )
 from core.meshing_components.block_names import block_name_ids
-from core.object_components import MeshType, SimulationResults
+from core.object_components import MeshResults, MeshType, SimulationResults
 from core.simulation_components.output_format.csv_tables import read_numeric_csv
 from core.simulation_components.output_format.exodus.unified_format_exodus import (
     load_exodus_results,
@@ -346,6 +346,42 @@ def _builder_block_names(problem) -> Dict[int, str]:
             for k, block_id in enumerate(block_ids, start=1):
                 names[block_id] = label if len(block_ids) == 1 else f"{label}_{k}"
     return names
+
+
+def load_golem_results(result_file: Union[str, os.PathLike],
+                       mesh_results: Optional[MeshResults] = None) -> SimulationResults:
+    """Load the Exodus output of a GOLEM (or other MOOSE) run made outside
+    WBGeo, e.g. on a cluster, as SimulationResults.
+
+    The results can then be used like those of Run GOLEM Simulation, in
+    particular as earlier results of a finer model.
+
+    :param result_file: The Exodus output file (.e). CSV files in its
+        directory are read as solver tables.
+    :param mesh_results: The WBGeo mesh the run used (exported from WBGeo).
+        Gives the mesh's frame, so a finer model inside it is placed
+        correctly, and block names the file does not carry. Leave it out only
+        if the mesh has no rotation or shift (no hierarchy frame).
+    """
+    path = Path(result_file).expanduser().resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"GOLEM result file not found: {path}")
+    results = load_exodus_results(str(path))
+    if not results.nodes_by_time:
+        raise ValueError(f"The Exodus file at {path} contained no readable time steps.")
+    results.solver = "golem"
+    results.solver_tables = _read_solver_tables(path.parent)
+    if mesh_results is not None:
+        frame = getattr(mesh_results, "hierarchy_world_to_frame", None)
+        results.mesh_world_to_frame = None if frame is None else np.asarray(frame, dtype=float)
+        # Exodus block ids are 1-based positions; names in the file take precedence.
+        names = {i + 1: name for i, name in enumerate(mesh_results.block_names or [])}
+        results.block_names = {**names, **results.block_names}
+        n_mesh, n_file = len(mesh_results.nodes), len(results.nodes_by_time[sorted(results.nodes_by_time)[-1]])
+        if n_mesh != n_file:
+            logger.warning("The GOLEM result has %d nodes, the given mesh %d: check that the run used this mesh.",
+                           n_file, n_mesh)
+    return results
 
 
 #: Where run_simulation_golem mounts the host workspace_dir inside the GOLEM container.

@@ -237,9 +237,9 @@ def test_time_selection_and_solver_variable_names():
     assert set(v.solver_values("golem")) == {"pore_pressure", "temperature"}
     assert set(v.solver_values("sfepy")) == {"p", "T"}
 
-    no_fields = earlier_from_grid(box_grid(), fields={"velocity_magnitude": linear})
-    with pytest.raises(ValueError, match="no pressure or temperature"):
-        earlier_values_for_mesh(no_fields, fine)
+    only_vectors = earlier_from_grid(box_grid(), fields={"velocity": lambda p: np.column_stack([p, p])})
+    with pytest.raises(ValueError, match="no scalar values"):
+        earlier_values_for_mesh(only_vectors, fine)
 
 
 def test_values_survive_a_json_round_trip_and_check_the_mesh():
@@ -299,3 +299,145 @@ def test_formations_without_rock_properties_are_reported(caplog):
         assert warn_default_rock_properties({"A": RockUnitProperties(name="A")}, ["A"]) == []
     assert [r.levelname for r in caplog.records] == ["WARNING"]
     assert "No rock properties for 'B'" in caplog.text
+
+
+# -----------------------------------------------------------------------------
+# Choice of variables
+# -----------------------------------------------------------------------------
+
+def _three_field_results(solver="golem"):
+    names = {"golem": ("pore_pressure", "temperature"), "sfepy": ("p", "T")}[solver]
+    return earlier_from_grid(box_grid(), solver=solver, fields={
+        names[0]: linear, names[1]: curved, "disp_x": trilinear,
+        "velocity": lambda p: np.column_stack([p[:, 0], p[:, 1], p[:, 2]])})
+
+
+def test_all_scalar_variables_are_transferred_and_can_be_selected(caplog):
+    import logging
+    from core.simulation_components.earlier_results import available_variables
+    earlier = _three_field_results()
+    fine = mesh_from_grid(box_grid((4, 3, 3), (100, 900, 100, 700, 100, 500)))
+    assert available_variables(earlier) == ["disp_x", "pore_pressure", "temperature"]
+
+    every = earlier_values_for_mesh(earlier, fine)          # vectors are not transferred
+    assert set(every.values) == {"pressure", "temperature", "disp_x"}
+    np.testing.assert_allclose(every.values["disp_x"], 2 * trilinear(np.asarray(fine.nodes)), atol=1e-8)
+    assert list(every.solver_values("golem")) == ["pore_pressure", "temperature", "disp_x"]
+    assert list(every.solver_values("sfepy")) == ["p", "T", "disp_x"]
+    with caplog.at_level(logging.INFO):
+        assert list(every.generated_problem_values("golem")) == ["pore_pressure", "temperature"]
+    assert "not used: disp_x" in caplog.text
+
+    # Solver names and common names select the same variable; order and duplicates do not matter.
+    for chosen in (["pore_pressure"], ["pressure"], [" pressure ", "pore_pressure"]):
+        assert set(earlier_values_for_mesh(earlier, fine, variables=chosen).values) == {"pressure"}
+    assert set(earlier_values_for_mesh(earlier, fine, variables=["disp_x", "temperature"]).values) \
+        == {"disp_x", "temperature"}
+    assert set(earlier_values_for_mesh(earlier, fine, variables=[]).values) == set(every.values)
+    assert set(earlier_values_for_mesh(_three_field_results("sfepy"), fine, variables=["T"]).values) \
+        == {"temperature"}
+
+    with pytest.raises(ValueError, match=r"no scalar nodal variable 'porosity'.*available: disp_x, "
+                                         r"pore_pressure, temperature \(not scalar: velocity\)"):
+        earlier_values_for_mesh(earlier, fine, variables=["porosity"])
+    with pytest.raises(ValueError, match="no scalar nodal variable 'velocity'"):
+        earlier_values_for_mesh(earlier, fine, variables=["velocity"])
+
+
+def test_golem_files_hold_every_transferred_variable(tmp_path):
+    from core.simulation_components.earlier_results import write_golem_csv_files
+    earlier = _three_field_results()
+    fine = mesh_from_grid(box_grid((4, 3, 3), (100, 900, 100, 700, 100, 500)))
+    v = earlier_values_for_mesh(earlier, fine)
+    names = write_golem_csv_files(fine, v.solver_values("golem"), str(tmp_path), v.use)
+    assert sorted(names) == sorted(["IC_pressure.csv", "IC_temperature.csv", "IC_disp_x.csv"]
+                                   + [f"BC_{f}.csv" for f in ("left", "right", "front", "back", "bottom", "top")])
+    lines = (tmp_path / "BC_top.csv").read_text().splitlines()
+    assert lines[0] == "# x,y,z,pore_pressure,temperature,disp_x"     # old columns keep their place
+    top = np.loadtxt(tmp_path / "BC_top.csv", delimiter=",")
+    np.testing.assert_allclose(top[:, 5], 2 * trilinear(top[:, :3]), atol=1e-8)
+    ic = np.loadtxt(tmp_path / "IC_disp_x.csv", delimiter=",")
+    assert ic.shape == (len(fine.nodes), 4)
+
+
+# -----------------------------------------------------------------------------
+# Preparing a hierarchical model without running it in WBGeo
+# -----------------------------------------------------------------------------
+
+def _rotated_coarse_and_fine():
+    coarse_frame = rotation_frame(20, (-300, 50, 0))
+    fine_frame = rotation_frame(-35, (10, -20, -100))
+    coarse_grid = tet_grid()
+    coarse_grid.points = apply(coarse_frame, np.asarray(coarse_grid.points))
+    coarse = mesh_from_grid(coarse_grid, frame=coarse_frame)
+    fine_grid = box_grid((7, 6, 5), (200, 700, 150, 600, 100, 500))
+    fine_grid.points = apply(fine_frame, np.asarray(fine_grid.points))
+    fine = mesh_from_grid(fine_grid, frame=fine_frame)
+    earlier = earlier_from_grid(coarse_grid, frame=coarse_frame, times=(0.0,), fields={
+        "pore_pressure": lambda p: linear(apply(np.linalg.inv(coarse_frame), p))})
+    return coarse, fine, earlier, coarse_frame, fine_frame
+
+
+def test_transfer_points_are_the_fine_nodes_in_the_coarse_frame():
+    from core.simulation_components.earlier_results import transfer_points
+    coarse, fine, earlier, coarse_frame, fine_frame = _rotated_coarse_and_fine()
+    points = transfer_points(coarse, fine)
+
+    nodes = np.asarray(fine.nodes)
+    world = apply(np.linalg.inv(fine_frame), nodes)
+    every_big, every_small = points["inside_nodes"]["big_frame"], points["inside_nodes"]["small_frame"]
+    np.testing.assert_array_equal(every_big[:, 0], np.arange(len(nodes)))
+    np.testing.assert_allclose(every_big[:, 1:], apply(coarse_frame, world), atol=1e-9)
+    np.testing.assert_allclose(every_small[:, 1:], nodes)
+    for face in ("left", "right", "front", "back", "bottom", "top"):
+        ids = points["big_frame"][face][:, 0].astype(int)
+        np.testing.assert_array_equal(ids, np.unique(fine.point_sets[face]))
+        np.testing.assert_allclose(points["small_frame"][face][:, 1:], nodes[ids])
+    big_to_small = np.asarray(points["transformation_parameters"]["big_to_small_matrix"])
+    np.testing.assert_allclose(apply(big_to_small, every_big[:, 1:]), nodes, atol=1e-9)
+
+    # Sampling the coarse solution at the points gives the builders' values.
+    sampled = linear(apply(np.linalg.inv(coarse_frame), every_big[:, 1:]))
+    np.testing.assert_allclose(earlier_values_for_mesh(earlier, fine).values["pressure"], sampled, atol=1e-8)
+
+    with pytest.raises(ValueError, match="lie outside the coarse mesh"):
+        transfer_points(fine, coarse)
+
+
+def test_transfer_points_and_values_as_files(tmp_path):
+    from core.simulation_components.earlier_results import write_earlier_values_files, write_transfer_points
+    coarse, fine, earlier, _, _ = _rotated_coarse_and_fine()
+    written = write_transfer_points(coarse, fine, str(tmp_path / "points"))
+    assert "big_frame/top_boundary_nodes.csv" in written and "small_frame/inside_nodes.csv" in written
+    assert (tmp_path / "points" / "README.txt").is_file()
+    top = np.loadtxt(tmp_path / "points" / "big_frame" / "top_boundary_nodes.csv", delimiter=",", skiprows=1)
+    np.testing.assert_allclose(top[:, 1:], transfer_points_rows(coarse, fine, "top"))   # full precision
+    params = json.loads((tmp_path / "points" / "transformation_parameters.json").read_text())
+    assert set(params) == {"world_to_big_matrix", "world_to_small_matrix", "big_to_small_matrix"}
+
+    names = write_earlier_values_files(earlier, fine, str(tmp_path / "values"), use="boundary_only")
+    assert sorted(names) == sorted(f"BC_{f}.csv" for f in ("left", "right", "front", "back", "bottom", "top"))
+    bc = np.loadtxt(tmp_path / "values" / "BC_top.csv", delimiter=",")
+    expected = earlier_values_for_mesh(earlier, fine).values["pressure"][np.unique(fine.point_sets["top"])]
+    np.testing.assert_allclose(bc[:, 3], expected)
+    with pytest.raises(ValueError, match="no scalar nodal variable 'temperature'"):
+        write_earlier_values_files(earlier, fine, str(tmp_path / "v2"), variables=["temperature"])
+
+
+def transfer_points_rows(coarse, fine, face):
+    from core.simulation_components.earlier_results import transfer_points
+    return transfer_points(coarse, fine)["big_frame"][face][:, 1:]
+
+
+def test_hierarchical_mesh_exporters_accept_the_transfer_points(tmp_path):
+    from core.hierarchical_simulation.export_data.vtu.vtu_format import export_meshes_vtu
+    from core.simulation_components.earlier_results import transfer_points
+    coarse, fine, _, _, _ = _rotated_coarse_and_fine()
+    folder = tmp_path / "boundary_nodes"
+    export_meshes_vtu(coarse, fine, boundary_nodes=transfer_points(coarse, fine),
+                      mesh1_filename=str(tmp_path / "mesh1.vtu"), mesh2_filename=str(tmp_path / "mesh2.vtu"),
+                      boundary_folder=str(folder))
+    inside = np.loadtxt(folder / "big_frame" / "inside_nodes.csv", delimiter=",", skiprows=1)
+    assert len(inside) == len(fine.nodes)
+    assert (folder / "small_frame" / "left_boundary_nodes.csv").is_file()
+    assert (folder / "transformation_parameters.json").is_file()

@@ -223,3 +223,108 @@ def test_builder_component_refuses_a_mesh_outside_the_earlier_model(model1_impli
     with pytest.raises(ValueError, match="outside the earlier simulation's model"):
         wb.build_golem_hydrothermal_problem(model1_implicit_mesh, end_time=1e9,
                                             earlier_results=small)
+
+
+# -----------------------------------------------------------------------------
+# Choice of variables; hierarchical models prepared here and run elsewhere
+# -----------------------------------------------------------------------------
+
+def test_builder_components_take_only_the_selected_variables(model1_implicit_mesh, tmp_path):
+    from core.simulation_components import simulation_workbench_components as wb
+    golem = wb.build_golem_hydrothermal_problem(model1_implicit_mesh, end_time=1e9, earlier_results=_box_results(),
+                                                earlier_results_variables=["temperature"])
+    builder = golem.inner()
+    assert set(builder.earlier_values.values) == {"temperature"}
+    text = open(builder.build_input_file(str(tmp_path / "wbgeo.i"))).read()
+    assert "[pressure_top]" in text and "[temperature_earlier]" in text   # pressure keeps the builder's values
+    sfepy = wb.build_hydrothermal_problem(model1_implicit_mesh, earlier_results=_box_results(),
+                                          earlier_results_variables=["pore_pressure"])
+    assert set(sfepy.inner().earlier_values.values) == {"pressure"}
+    with pytest.raises(ValueError, match="no scalar nodal variable 'disp_x'"):
+        wb.build_golem_hydrothermal_problem(model1_implicit_mesh, end_time=1e9, earlier_results=_box_results(),
+                                            earlier_results_variables=["disp_x"])
+
+
+def test_custom_input_gets_other_variables_and_generated_input_ignores_them(model1_implicit_mesh, tmp_path):
+    import netCDF4
+    earlier = _box_results()
+    z = earlier.nodes_by_time[1.0][:, 2]
+    earlier.node_data_by_time[1.0]["disp_x"] = 1e-3 * z
+    values = earlier_values_for_mesh(earlier, model1_implicit_mesh)
+    reads_disp = BC_AND_IC.replace("IC_temperature", "IC_disp_x")
+    custom = GolemCustomBuilder(input_file_contents=_custom_input(reads_disp), mesh_results=model1_implicit_mesh,
+                                earlier_values=values)
+    written = custom.write_auxiliary_files(str(tmp_path / "custom"))
+    assert "files/IC_disp_x.csv" in written
+    ic = np.loadtxt(tmp_path / "custom" / "files" / "IC_disp_x.csv", delimiter=",")
+    np.testing.assert_allclose(ic[:, 3], 1e-3 * ic[:, 2], atol=1e-9)
+
+    generated = GolemHydrothermalProblemBuilder(mesh_results=model1_implicit_mesh, end_time=1e9,
+                                                earlier_values=values)
+    (tmp_path / "generated").mkdir()
+    generated.write_auxiliary_files(str(tmp_path / "generated"))
+    with netCDF4.Dataset(tmp_path / "generated" / "earlier_values.e") as ds:
+        assert list(netCDF4.chartostring(ds["name_nod_var"][:])) == ["pore_pressure", "temperature"]
+
+
+def test_results_of_a_run_outside_wbgeo_can_be_loaded_and_used(model1_implicit_mesh, tmp_path):
+    """Stand-in for a coarse GOLEM run on a cluster: an Exodus file of the WBGeo mesh with nodal values."""
+    from core.simulation_components.earlier_results import write_values_exodus
+    from core.simulation_components.simulation_packages.golem.golem_run import load_golem_results
+    mesh = model1_implicit_mesh.model_copy()
+    frame = np.eye(4)
+    frame[:3, 3] = (5.0, -7.0, 0.0)                   # a shifted hierarchy frame
+    mesh.hierarchy_world_to_frame = frame
+    z = np.asarray(mesh.nodes)[:, 2]
+    path = write_values_exodus(mesh, {"pore_pressure": 1e6 - 1e3 * z, "temperature": 60 - 0.05 * z},
+                               str(tmp_path / "coarse_out.e"))
+    (tmp_path / "coarse_out_table.csv").write_text("time,p\n0,1\n1,2\n")
+
+    loaded = load_golem_results(path, mesh)
+    assert loaded.solver == "golem"
+    np.testing.assert_array_equal(loaded.mesh_world_to_frame, frame)
+    assert "coarse_out_table.csv" in loaded.solver_tables
+    t = sorted(loaded.node_data_by_time)[-1]
+    # VTK's Exodus reader gives the coordinates in single precision.
+    np.testing.assert_allclose(loaded.node_data_by_time[t]["temperature"],
+                               60 - 0.05 * loaded.nodes_by_time[t][:, 2], rtol=1e-6)
+
+    # A finer model inside it, in the same frame: the values are the coarse solution.
+    fine = model1_implicit_mesh.model_copy()
+    fine.nodes = 100 + 0.8 * np.asarray(fine.nodes)
+    fine.hierarchy_world_to_frame = frame
+    values = earlier_values_for_mesh(loaded, fine)
+    np.testing.assert_allclose(values.values["temperature"], 60 - 0.05 * np.asarray(fine.nodes)[:, 2], rtol=1e-6)
+
+    with pytest.raises(FileNotFoundError):
+        load_golem_results(tmp_path / "missing.e")
+
+
+def test_workbench_components_for_runs_outside_wbgeo(model1_implicit_mesh, tmp_path):
+    import io
+    import zipfile
+    from core.simulation_components import simulation_workbench_components as wb
+    from core.simulation_components.earlier_results import write_values_exodus
+    coarse = _box_results(extent=(-100, 1100, -100, 1100, -100, 1100))
+    coarse_mesh = model1_implicit_mesh.model_copy()
+    coarse_mesh.nodes = np.asarray(coarse.nodes_by_time[1.0])
+    coarse_mesh.point_sets = None
+
+    points = wb.export_transfer_points(coarse_mesh, model1_implicit_mesh)
+    assert points.filename == "transfer_points.zip"
+    names = zipfile.ZipFile(io.BytesIO(points.getvalue())).namelist()
+    assert {"README.txt", "transformation_parameters.json", "big_frame/inside_nodes.csv",
+            "small_frame/top_boundary_nodes.csv"} <= set(names)
+    with pytest.raises(ValueError, match="lie outside the coarse mesh"):
+        wb.pre_check_fine_mesh_inside_coarse_mesh(model1_implicit_mesh, coarse_mesh)
+
+    values = wb.export_transferred_values(model1_implicit_mesh, coarse, earlier_results_use="initial_only",
+                                          earlier_results_variables=["temperature"])
+    assert zipfile.ZipFile(io.BytesIO(values.getvalue())).namelist() == ["IC_temperature.csv"]
+
+    z = np.asarray(model1_implicit_mesh.nodes)[:, 2]
+    path = write_values_exodus(model1_implicit_mesh, {"temperature": 60 - 0.05 * z}, str(tmp_path / "out.e"))
+    loaded = wb.load_golem_results_from_file(path)                 # absolute paths work as well
+    assert loaded.solver == "golem" and loaded.mesh_world_to_frame is None
+    with pytest.raises(ValueError, match="not found"):
+        wb.load_golem_results_from_file("examples/own_data/does_not_exist.e")

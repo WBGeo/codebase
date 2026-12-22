@@ -1058,6 +1058,14 @@ meshing methods produced the mesh, ensuring correct formatting during
 export. The octree-informed structured mesh uses `"imp"`, like the
 implicit mesh.
 
+> **Workbench component:** `Export Transfer Points`
+
+For hierarchical models whose coarse simulation runs outside WBGeo, `Export
+Transfer Points` takes the coarse and the fine mesh and exports the nodes of
+the fine mesh (per face and all of them) in the coordinates of the coarse mesh
+and in their own: the points where the coarse simulation has to be sampled.
+See the [hierarchical manual](../hierarchical/Manual_hierarchical.md#running-a-level-outside-wbgeo).
+
 ------------------------------------------------------------------------
 
 ## Visualisation and Inspection

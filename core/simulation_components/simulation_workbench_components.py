@@ -49,7 +49,16 @@ from core.simulation_components.simulation_visualization.simulation_visualizatio
 )
 from core import workbench_palette as palette
 from core.simulation_components.earlier_results import (
-    EarlierResultsUse, EarlierResultsUseType, earlier_values_for_mesh, pre_check_mesh_inside_earlier_results)
+    EarlierResultsUse, EarlierResultsUseType, earlier_values_for_mesh, pre_check_mesh_inside_earlier_results,
+    write_earlier_values_files, write_transfer_points)
+from core.simulation_components.simulation_packages.golem.golem_run import load_golem_results
+
+#: Names of variables of an earlier simulation to transfer (empty: all).
+EarlierResultsVariables = typing.Annotated[
+    List[str], AnnotatedScriptType(name='Variable Names', color=palette.PARAMETER,
+                                   identifier='wbgeo::EarlierResultsVariables',
+                                   controlled='List|Variable|header=Variables to take from the earlier simulation '
+                                              '(e.g. pore_pressure, temperature, disp_x). Empty: all.')]
 
 AnnotatedPoint = typing.Annotated[Tuple[float, float, float], AnnotatedScriptType(identifier='wbgeo::mesh:point', name='Point', controlled='Tuple|X|Y|Z', color=palette.PARAMETER)]
 
@@ -272,12 +281,12 @@ SmartGolemHydrothermalOptions = typing.Annotated[
 
 
 def _earlier_values(mesh_results: MeshResults, earlier_results: Optional[SimulationResults],
-                    use: str, time: Optional[float]):
+                    use: str, time: Optional[float], variables: Optional[List[str]] = None):
     """Values of an earlier simulation at the mesh's nodes, or None if none is connected."""
     if earlier_results is None:
         return None
     pre_check_mesh_inside_earlier_results(mesh_results, earlier_results)
-    return earlier_values_for_mesh(earlier_results, mesh_results, use=use, time=time)
+    return earlier_values_for_mesh(earlier_results, mesh_results, use=use, time=time, variables=variables)
 
 
 @wbgeo_component(
@@ -322,6 +331,7 @@ def build_hydrothermal_problem(
     earlier_results: Optional[SimulationResults] = None,
     earlier_results_use: EarlierResultsUseType = EarlierResultsUse.INITIAL_AND_BOUNDARY.value,
     earlier_results_time: Optional[float] = None,
+    earlier_results_variables: EarlierResultsVariables = [],
 ) -> SfepyProblem:
     """
     :param mesh_results: The mesh to solve on (implicit, structured, unstructured or octree-informed).
@@ -349,6 +359,8 @@ def build_hydrothermal_problem(
         "initial_only" or "boundary_only".
     :param earlier_results_time: Time step of the earlier results to use (s); leave empty
         for the last one.
+    :param earlier_results_variables: Variables to take from the earlier results (e.g.
+        "temperature" alone); empty for all. This problem uses pressure and temperature.
     :return: The problem definition, wrapped in the shared SfepyProblem envelope so it can
         connect into the same Run SfePy Simulation component as Build SfePy Custom Problem's output.
 
@@ -383,7 +395,8 @@ def build_hydrothermal_problem(
         linear_solver=linear_solver,
         linear_solver_i_max=linear_solver_i_max,
         linear_solver_eps_r=linear_solver_eps_r,
-        earlier_values=_earlier_values(mesh_results, earlier_results, earlier_results_use, earlier_results_time),
+        earlier_values=_earlier_values(mesh_results, earlier_results, earlier_results_use, earlier_results_time,
+                                       earlier_results_variables),
     ))
 
 
@@ -424,6 +437,7 @@ def build_custom_sfepy_problem(
     earlier_results: Optional[SimulationResults] = None,
     earlier_results_use: EarlierResultsUseType = EarlierResultsUse.INITIAL_AND_BOUNDARY.value,
     earlier_results_time: Optional[float] = None,
+    earlier_results_variables: EarlierResultsVariables = [],
 ) -> SfepyProblem:
     """
     :param input_file: Path (relative to the codebase root, e.g.
@@ -436,12 +450,14 @@ def build_custom_sfepy_problem(
         fault's damage zone is a rock unit with its own mesh group, referenced like any other,
         by number ('cells of group N') or by name ('cells of group fault_damage_zone').
     :param earlier_results: Optional results of an earlier simulation whose model contains
-        this mesh (e.g. a coarser regional model). Its pressure and temperature are evaluated
-        at this mesh's nodes; the custom file reads them from the .npz file named in the environment variable WBGEO_EARLIER_VALUES_FILE.
+        this mesh (e.g. a coarser regional model). Its nodal variables are evaluated
+        at this mesh's nodes; the custom file reads them from the .npz file named in the environment variable WBGEO_EARLIER_VALUES_FILE (pressure as "p", temperature as "T", others by their names).
     :param earlier_results_use: Use the earlier values as "initial_and_boundary" values,
         "initial_only" or "boundary_only".
     :param earlier_results_time: Time step of the earlier results to use (s); leave empty
         for the last one.
+    :param earlier_results_variables: Variables to take from the earlier results, by their
+        names there (e.g. pore_pressure, temperature, disp_x); empty for all scalar variables.
     :return: The custom problem definition, wrapped in the shared SfepyProblem envelope so it
         can connect into the same Run SfePy Simulation component as Build SfePy Hydrothermal Problem's
         output. Not restricted to hydrothermal physics -- the file can define any SfePy
@@ -475,7 +491,8 @@ def build_custom_sfepy_problem(
 
     return SfepyProblem(custom=SfepyCustomBuilder(
         input_file_contents=content, mesh_results=mesh_results,
-        earlier_values=_earlier_values(mesh_results, earlier_results, earlier_results_use, earlier_results_time),
+        earlier_values=_earlier_values(mesh_results, earlier_results, earlier_results_use, earlier_results_time,
+                                       earlier_results_variables),
     ))
 
 
@@ -541,6 +558,7 @@ def build_golem_hydrothermal_problem(
     earlier_results: Optional[SimulationResults] = None,
     earlier_results_use: EarlierResultsUseType = EarlierResultsUse.INITIAL_AND_BOUNDARY.value,
     earlier_results_time: Optional[float] = None,
+    earlier_results_variables: EarlierResultsVariables = [],
 ) -> GolemProblem:
     """
     :param mesh_results: The WBGeo mesh to solve on (implicit, structured, unstructured or
@@ -568,6 +586,8 @@ def build_golem_hydrothermal_problem(
         "initial_only" or "boundary_only".
     :param earlier_results_time: Time step of the earlier results to use (s); leave empty
         for the last one.
+    :param earlier_results_variables: Variables to take from the earlier results (e.g.
+        "temperature" alone); empty for all. This problem uses pressure and temperature.
     :return: GOLEM problem envelope for Run GOLEM Simulation.
     """
     check_mesh_has_known_type(mesh_results)
@@ -596,7 +616,8 @@ def build_golem_hydrothermal_problem(
         output_interval=output_interval,
         print_linear_residuals=print_linear_residuals,
         zone_only_faults=zone_only_faults,
-        earlier_values=_earlier_values(mesh_results, earlier_results, earlier_results_use, earlier_results_time),
+        earlier_values=_earlier_values(mesh_results, earlier_results, earlier_results_use, earlier_results_time,
+                                       earlier_results_variables),
     ))
 
 
@@ -792,6 +813,7 @@ def build_custom_golem_problem(
     earlier_results: Optional[SimulationResults] = None,
     earlier_results_use: EarlierResultsUseType = EarlierResultsUse.INITIAL_AND_BOUNDARY.value,
     earlier_results_time: Optional[float] = None,
+    earlier_results_variables: EarlierResultsVariables = [],
 ) -> GolemProblem:
     """
     :param input_file: Path (relative to the codebase root) to a complete GOLEM/MOOSE input
@@ -802,12 +824,14 @@ def build_custom_golem_problem(
         (block = 'rock1').
     :param print_linear_residuals: Include GOLEM's linear residuals in the solver output.
     :param earlier_results: Optional results of an earlier simulation whose model contains
-        this mesh (e.g. a coarser regional model). Its pressure and temperature are evaluated
-        at this mesh's nodes; the custom input reads them from files/BC_<face>.csv and files/IC_<pressure|temperature>.csv (columns x, y, z, pore_pressure, temperature).
+        this mesh (e.g. a coarser regional model). Its nodal variables are evaluated
+        at this mesh's nodes; the custom input reads them from files/BC_<face>.csv (columns x, y, z, pore_pressure, temperature, then the other variables) and files/IC_<variable>.csv (IC_pressure.csv for pore_pressure).
     :param earlier_results_use: Use the earlier values as "initial_and_boundary" values,
         "initial_only" or "boundary_only".
     :param earlier_results_time: Time step of the earlier results to use (s); leave empty
         for the last one.
+    :param earlier_results_variables: Variables to take from the earlier results, by their
+        names there (e.g. pore_pressure, temperature, disp_x); empty for all scalar variables.
     :return: GOLEM problem envelope for Run GOLEM Simulation.
     """
     check_mesh_has_known_type(mesh_results)
@@ -826,7 +850,8 @@ def build_custom_golem_problem(
         input_file_contents=content,
         mesh_results=mesh_results,
         print_linear_residuals=print_linear_residuals,
-        earlier_values=_earlier_values(mesh_results, earlier_results, earlier_results_use, earlier_results_time),
+        earlier_values=_earlier_values(mesh_results, earlier_results, earlier_results_use, earlier_results_time,
+                                       earlier_results_variables),
     ))
 
 
@@ -896,6 +921,143 @@ def export_simulation_results(
     :return: A ZIP with the results plus the solver's tables (CSV), input file(s) and console output.
     """
     return _export_simulation_results(simulation_result, format)
+
+
+# -----------------------------------------------------------------------------
+# Hierarchical models prepared in WBGeo and run elsewhere (e.g. on a cluster)
+# -----------------------------------------------------------------------------
+
+GolemResultFileDataType = typing.Annotated[
+    str, AnnotatedScriptType(name='path', color=palette.PARAMETER, identifier='GolemResultFileDataType',
+                             controlled='RemoteFile|endswith=.e')]
+
+
+def _zip_directory(directory: str, filename: str) -> BasicallyABufferedFile:
+    """All files below `directory` as a ZIP download named `filename`."""
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+        for root, _, names in os.walk(directory):
+            for name in sorted(names):
+                path = os.path.join(root, name)
+                archive.write(path, os.path.relpath(path, directory).replace(os.sep, "/"))
+    buf.seek(0)
+    buf.filename = filename
+    return buf
+
+
+def pre_check_fine_mesh_inside_coarse_mesh(coarse_mesh: MeshResults, fine_mesh: MeshResults) -> None:
+    """Pre-check: the fine mesh lies inside the coarse mesh and has its six faces."""
+    from core.simulation_components.earlier_results import transfer_points
+    transfer_points(coarse_mesh, fine_mesh)
+
+
+@wbgeo_component(
+    description='Exports the points where a coarse simulation has to be sampled to give the '
+                'initial and boundary values of a finer model inside it: the nodes of the fine '
+                'mesh (per face and all of them), in the coordinates of the coarse mesh and in '
+                'their own, as CSV files in a ZIP. For hierarchical models whose coarse '
+                'simulation runs outside WBGeo, e.g. on a cluster.',
+    title='Export Transfer Points',
+    color=palette.MESH_EXPORT,
+    border_color=palette.BORDER,
+    group='Meshing',
+    positionInGroup=10,
+    identifier='wbgeo::mesh_export_transfer_points',
+    return_name='file',
+    input_checks=[pre_check_fine_mesh_inside_coarse_mesh],
+)
+def export_transfer_points(coarse_mesh: MeshResults, fine_mesh: MeshResults) -> BasicallyABufferedFile:
+    """
+    :param coarse_mesh: Mesh of the coarse (outer) model.
+    :param fine_mesh: Mesh of the fine (inner) model; it must lie inside the coarse mesh.
+    :return: A ZIP with big_frame/ (coarse coordinates: sample here) and small_frame/ (fine
+        coordinates), each with <face>_boundary_nodes.csv and inside_nodes.csv (columns
+        NodeID, X, Y, Z), transformation_parameters.json and a README.txt.
+    """
+    import tempfile
+    pre_check_fine_mesh_inside_coarse_mesh(coarse_mesh, fine_mesh)
+    tmp = tempfile.mkdtemp(prefix="transfer_points_")
+    try:
+        write_transfer_points(coarse_mesh, fine_mesh, tmp)
+        return _zip_directory(tmp, "transfer_points.zip")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@wbgeo_component(
+    description='Evaluates the results of an earlier (coarser) simulation at the nodes of a '
+                'mesh inside it and exports the values as files, without building or running a '
+                'problem: BC_<face>.csv for the six faces and IC_<variable>.csv for all nodes, '
+                'in the format a custom GOLEM input reads. For a fine model run outside WBGeo.',
+    title='Export Transferred Values',
+    color=palette.SIMULATION_EXPORT,
+    border_color=palette.BORDER,
+    group='Simulation',
+    positionInGroup=10,
+    identifier='wbgeo::simulation_export_transferred_values',
+    return_name='file',
+    input_checks=[pre_check_mesh_inside_earlier_results],
+)
+def export_transferred_values(
+    mesh_results: MeshResults,
+    earlier_results: SimulationResults,
+    earlier_results_use: EarlierResultsUseType = EarlierResultsUse.INITIAL_AND_BOUNDARY.value,
+    earlier_results_time: Optional[float] = None,
+    earlier_results_variables: EarlierResultsVariables = [],
+) -> BasicallyABufferedFile:
+    """
+    :param mesh_results: Mesh of the fine model; it must lie inside the earlier simulation's mesh.
+    :param earlier_results: Results of the earlier simulation (SfePy or GOLEM).
+    :param earlier_results_use: Export "initial_and_boundary" values, "initial_only" (IC_ files)
+        or "boundary_only" (BC_ files).
+    :param earlier_results_time: Time step of the earlier results to use (s); leave empty for
+        the last one.
+    :param earlier_results_variables: Variables to export, by their names in the earlier
+        results (e.g. pore_pressure, temperature, disp_x); empty for all scalar variables.
+    :return: A ZIP with BC_<face>.csv (columns x, y, z, pore_pressure, temperature, then the
+        other variables; nodes of one face) and IC_<variable>.csv (x, y, z, value; all nodes;
+        IC_pressure.csv for pore_pressure). Names follow GOLEM, also for SfePy results.
+    """
+    import tempfile
+    pre_check_mesh_inside_earlier_results(mesh_results, earlier_results)
+    tmp = tempfile.mkdtemp(prefix="transferred_values_")
+    try:
+        write_earlier_values_files(earlier_results, mesh_results, tmp, use=earlier_results_use,
+                                   time=earlier_results_time, variables=earlier_results_variables)
+        return _zip_directory(tmp, "transferred_values.zip")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@wbgeo_component(
+    description='Loads the Exodus output of a GOLEM run made outside WBGeo (e.g. on a cluster, '
+                'with a mesh exported from WBGeo). The results can be inspected, exported and '
+                'connected to the earlier_results input of a finer model like those of Run GOLEM '
+                'Simulation.',
+    title='Load GOLEM Results',
+    color=palette.SIMULATION_EXPORT,
+    border_color=palette.BORDER,
+    group='Simulation',
+    positionInGroup=870,
+    identifier='wbgeo::simulation_load_golem_results',
+    return_name='simulation_results',
+)
+def load_golem_results_from_file(result_file: GolemResultFileDataType,
+                                 mesh_results: Optional[MeshResults] = None) -> SimulationResults:
+    """
+    :param result_file: Path (relative to the codebase root) of the GOLEM Exodus output (.e),
+        picked via the file browser.
+    :param mesh_results: The mesh the run used. Connect it if the mesh is rotated or shifted
+        (hierarchical meshes), so that a finer model inside it is placed correctly.
+    :return: The loaded results.
+    """
+    root = pathlib.Path(__file__).parent.parent.parent.resolve()
+    path = root / result_file
+    if not path.is_file():
+        raise ValueError(f"GOLEM result file not found: {path}")
+    return load_golem_results(path, mesh_results)
 
 
 # -----------------------------------------------------------------------------

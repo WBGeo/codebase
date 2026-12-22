@@ -667,11 +667,13 @@ class SfepyHydrothermalProblemBuilder:
 
     def _log_earlier_values_use(self) -> None:
         v = self.earlier_values
+        v.generated_problem_values("sfepy")  # logs variables this problem cannot use
         if self.include_flow and self._earlier("p", "boundary"):
             logger.info("Pressure: fixed values from the earlier simulation on all six faces "
                         "(p_top and p_bottom are not used).")
         elif self.include_flow and v.for_boundary:
-            logger.warning("The earlier simulation has no pressure; the pressure stage keeps p_top/p_bottom.")
+            logger.warning("No pressure from the earlier simulation (not selected or not in its results); "
+                           "the pressure stage keeps p_top/p_bottom.")
         if self.include_flow and v.for_initial and not v.for_boundary:
             logger.info("The pressure stage is steady state: initial values from the earlier "
                         "simulation do not change it.")
@@ -681,8 +683,8 @@ class SfepyHydrothermalProblemBuilder:
         if self._earlier("T", "initial"):
             logger.info("Initial temperature from the earlier simulation (initial_temperature is not used).")
         elif v.for_initial:
-            logger.warning("The earlier simulation has no temperature; the initial temperature "
-                           "keeps the builder's settings.")
+            logger.warning("No temperature from the earlier simulation (not selected or not in its "
+                           "results); the initial temperature keeps the builder's settings.")
 
     @staticmethod
     def _earlier_lookup_source(npz_path: Optional[str]) -> str:
@@ -1280,7 +1282,7 @@ class SfepyCustomBuilder:
     print_linear_residuals: bool = False
     # Values of an earlier simulation at this mesh's nodes. The runner writes
     # them to a .npz file (EarlierSimulationValues.save_npz: "coors", "p",
-    # "T", "face_left", ..., "use") and passes its path in the environment
+    # "T", any other transferred variable by its name, "face_left", ..., "use") and passes its path in the environment
     # variable WBGEO_EARLIER_VALUES_FILE; the custom file decides how to use them.
     earlier_values: Optional[EarlierSimulationValues] = None
 

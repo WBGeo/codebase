@@ -29,6 +29,7 @@ Sections (same order as the Workbench components)
      6.3 GOLEM: simulation of the outer model
      6.4 GOLEM: inner model with initial and boundary values from the outer one (custom input)
      6.5 Alternative: generated GOLEM or SfePy problem for the inner model
+     6.6 Optional: a level run outside WBGeo (e.g. on a cluster)
 """
 
 # Uncomment the two lines below to enable detailed log output from all WBGeo components.
@@ -37,6 +38,7 @@ Sections (same order as the Workbench components)
 
 # Importing necessary libraries
 import pandas as pd
+import glob
 import os
 
 from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid, OctreeGrid
@@ -73,7 +75,9 @@ from core.simulation_components.simulation_packages.golem.golem_run import run_s
 from core.simulation_components.simulation_packages.simulation_export import export_simulation_results
 from core.simulation_components.simulation_visualization.simulation_visualization import (
     plot_variable_at_a_time, plot_cross_section_2D, plot_builder_materials, plot_variable_time_series)
-from core.simulation_components.earlier_results import earlier_values_for_mesh
+from core.simulation_components.earlier_results import (
+    earlier_values_for_mesh, write_earlier_values_files, write_transfer_points)
+from core.simulation_components.simulation_packages.golem.golem_run import load_golem_results
 from core.hierarchical_simulation.export_data.exodus.exo_format import export_meshes_exodus
 from core.hierarchical_simulation.visualization.hierarchical_meshing_visualization import plot_hierarchical_meshes_3d
 from core.hierarchical_simulation.visualization.hierarchical_paraview_visualization import open_hierarchical_exodus_in_paraview
@@ -832,3 +836,21 @@ inner_results = run_simulation_golem(
 #     linear_solver="iterative",
 #     earlier_values=earlier_values_for_mesh(outer_results, mesh2),
 # ))
+# Only some variables (here temperature; pressure keeps p_top/p_bottom):
+# earlier_values_for_mesh(outer_results, mesh2, variables=["temperature"])
+
+#%% 6.6 Optional: a level run outside WBGeo (e.g. on a cluster)
+
+# Outer model elsewhere: the points of mesh2 where its solution has to be sampled
+# (big_frame/: in mesh1's coordinates). Export mesh1 itself with Export Mesh.
+hierarchy_files = cwd + "/examples/synthetic_examples/model1/golem_hierarchical_output/"
+write_transfer_points(mesh1, mesh2, hierarchy_files + "transfer_points")
+
+# Its Exodus output, loaded back, can be used like the results of run_simulation_golem
+# (here the output of section 6.3 stands in for a run on a cluster):
+outer_exodus = max(glob.glob(hierarchy_files + "outer/*.e"), key=os.path.getmtime)
+outer_from_file = load_golem_results(outer_exodus, mesh1)
+
+# Inner model elsewhere: the BC_/IC_ files its input reads, without running it in WBGeo.
+write_earlier_values_files(outer_from_file, mesh2, hierarchy_files + "inner_files",
+                           variables=["pore_pressure", "temperature"])

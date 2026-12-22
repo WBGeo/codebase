@@ -234,9 +234,11 @@ class GolemCustomBuilder:
 
     Values of an earlier simulation (``earlier_values``, e.g. a coarse model
     around this one) are written by the runner as ``files/IC_pressure.csv``,
-    ``files/IC_temperature.csv`` (all nodes) and ``files/BC_<face>.csv``
-    (nodes of one face, columns x, y, z, pore_pressure, temperature), for
-    e.g. ``GolemICFromFile`` and ``GolemFunctionInterpolateInSpace``.
+    ``files/IC_temperature.csv``, ``files/IC_<variable>.csv`` for any other
+    transferred variable (all nodes) and ``files/BC_<face>.csv`` (nodes of one
+    face, columns x, y, z, pore_pressure, temperature, then the other
+    variables), for e.g. ``GolemICFromFile`` and
+    ``GolemFunctionInterpolateInSpace``.
     """
 
     input_file_contents: str
@@ -596,6 +598,7 @@ class GolemHydrothermalProblemBuilder:
         return v.for_initial if purpose == "initial" else v.for_boundary
 
     def _log_earlier_values_use(self) -> None:
+        self.earlier_values.generated_problem_values("golem")  # logs variables this problem cannot use
         for variable, label, settings in (("pore_pressure", "Pressure", ("p_top/p_bottom", "initial_pressure")),
                                           ("temperature", "Temperature", ("t_top/t_bottom", "initial_temperature"))):
             used = []
@@ -605,15 +608,16 @@ class GolemHydrothermalProblemBuilder:
                 used.append(f"initial values ({settings[1]} not used)")
             if used:
                 logger.info("%s from the earlier simulation: %s.", label, "; ".join(used))
-            elif self.earlier_values.solver_values("golem") and variable not in self.earlier_values.solver_values("golem"):
-                logger.warning("The earlier simulation has no %s; the builder's settings are used.", label.lower())
+            elif variable not in self.earlier_values.solver_values("golem"):
+                logger.warning("No %s from the earlier simulation (not selected or not in its results); "
+                               "the builder's settings are used.", label.lower())
 
     def write_auxiliary_files(self, run_dir: str) -> List[str]:
         """Files the generated input reads besides the mesh; written by the runner."""
         if self.earlier_values is None:
             return []
         import os
-        write_values_exodus(self.mesh_results, self.earlier_values.solver_values("golem"),
+        write_values_exodus(self.mesh_results, self.earlier_values.generated_problem_values("golem"),
                             os.path.join(run_dir, GOLEM_VALUES_EXODUS))
         return [GOLEM_VALUES_EXODUS]
 

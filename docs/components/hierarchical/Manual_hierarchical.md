@@ -360,8 +360,14 @@ Hierarchical meshes can be exported in the following formats:
 
 Each exporter saves both hierarchy meshes. The third argument
 (`boundary_nodes`) is optional: with `None`, only the two meshes are written.
-A dictionary of node arrays (`NodeID, X, Y, Z` per face) is additionally
-written as CSV files.
+With `transfer_points(mesh1, mesh2)` (from
+`core.simulation_components.earlier_results`), the exporter also writes the
+points where a simulation of mesh1 has to be sampled for mesh2: the nodes of
+mesh2, per face (`<face>_boundary_nodes.csv`) and all of them
+(`inside_nodes.csv`), in mesh1's frame (`big_frame/`) and in mesh2's own
+(`small_frame/`), columns `NodeID, X, Y, Z` (NodeID: node index in mesh2), plus
+`transformation_parameters.json`. See
+[Running a level outside WBGeo](#running-a-level-outside-wbgeo).
 
 Example with Exodus:
 
@@ -442,16 +448,26 @@ optional input for this:
 |---|---|---|
 | Build GOLEM Hydrothermal Problem / `GolemHydrothermalProblemBuilder` | `earlier_results` (Workbench) / `earlier_values` (script) | fixed values on all six faces (instead of `p_top`...`t_bottom`) and/or initial state; GOLEM reads the nodal values from an Exodus file |
 | Build SfePy Hydrothermal Problem / `SfepyHydrothermalProblemBuilder` | same | fixed values on all six faces and/or initial temperature (the pressure stage is steady state) |
-| Build GOLEM Custom Problem / `GolemCustomBuilder` | same | the runner writes `files/BC_<face>.csv` and `files/IC_<pressure\|temperature>.csv`; the input file decides how to use them |
+| Build GOLEM Custom Problem / `GolemCustomBuilder` | same | the runner writes `files/BC_<face>.csv` and `files/IC_<variable>.csv`; the input file decides how to use them |
 | Build SfePy Custom Problem / `SfepyCustomBuilder` | same | the runner writes a `.npz` file and passes its path in `WBGEO_EARLIER_VALUES_FILE` |
 
-Two more inputs select what is used: `earlier_results_use`
-(`initial_and_boundary`, `initial_only` or `boundary_only`) and
-`earlier_results_time` (time step of the earlier results; empty: the last one).
+Three more inputs select what is used: `earlier_results_use`
+(`initial_and_boundary`, `initial_only` or `boundary_only`),
+`earlier_results_time` (time step of the earlier results; empty: the last one)
+and `earlier_results_variables` (in scripts: `variables=` of
+`earlier_values_for_mesh`).
 
-The earlier results may come from either solver (GOLEM pore pressure and
-temperature correspond to SfePy `p` and `T`). The large and small model do
-not have to use the same solver.
+`earlier_results_variables` names the variables to transfer, by their names in
+the earlier results (e.g. `pore_pressure`, `temperature`, `disp_x`); empty
+transfers all scalar nodal variables. The generated problems use pressure and
+temperature (a variable that is not selected keeps the builder's settings, e.g.
+only `temperature`: pressure from `p_top` / `p_bottom`); custom inputs get
+every transferred variable.
+
+Pressure and temperature pass between solvers (GOLEM `pore_pressure` and
+`temperature` correspond to SfePy `p` and `T`; `pressure` and `temperature`
+select them in both). Other variables keep the earlier solver's names. The
+large and small model do not have to use the same solver.
 
 ### How the values are computed
 
@@ -499,6 +515,7 @@ files/
     BC_left.csv  BC_right.csv  BC_front.csv  BC_back.csv  BC_bottom.csv  BC_top.csv
     IC_pressure.csv
     IC_temperature.csv
+    IC_<variable>.csv     (one per other transferred variable, e.g. IC_disp_x.csv)
 ```
 
 Each `BC_<face>.csv` holds the nodes of one face of mesh2, each `IC_` file all
@@ -509,7 +526,9 @@ nodes; coordinates are in mesh2's coordinate frame. The first line is a header:
 ```
 
 (`IC_pressure.csv`: `# x,y,z,pore_pressure`; `IC_temperature.csv`:
-`# x,y,z,temperature`.) The input file reads them, for example with
+`# x,y,z,temperature`.) Other transferred variables follow in the `BC_` files
+after temperature, sorted by name (e.g. `# x,y,z,pore_pressure,temperature,disp_x`),
+so the columns of pressure and temperature do not move. The input file reads them, for example with
 `GolemFunctionInterpolateInSpace` (columns `'0 1 2 3'` for pressure,
 `'0 1 2 4'` for temperature) in a `FunctionDirichletBC`, and with
 `GolemICFromFile`; see `model1_mesh2_transient_TH.i` in
@@ -540,7 +559,8 @@ transferred values (with a warning).
 ### Custom SfePy input
 
 The `.npz` file named in the environment variable `WBGEO_EARLIER_VALUES_FILE`
-contains `coors` (node coordinates), `p` and/or `T` (values per node),
+contains `coors` (node coordinates), `p` and/or `T` and any other
+transferred variable under its name (values per node),
 `face_left` ... `face_top` (node ids per face) and `use`. A custom file that
 reads the variable while no results are connected, or connected results that
 the file does not read, is an error.
@@ -553,7 +573,9 @@ the file does not read, is an error.
 - The small model inherits the accuracy of the large one at its boundary. Where
   the large mesh does not resolve a feature (e.g. a thin thermal boundary layer
   or a fault zone), the small model's boundary values carry that error.
-- Only pressure and temperature are transferred, by position; the formations
+- Only nodal values are transferred, by position, at one time step of the
+  earlier results (default: the last); time-dependent boundary values are not
+  supported. The formations
   and rock properties of the small model come from its own structural model
   and builder settings. If the small model has a formation that the large one
   did not have (e.g. from a finer structural model), the builder warns: the
@@ -562,17 +584,39 @@ the file does not read, is an error.
 - Earlier results must come from first-order volume elements (tetrahedra,
   hexahedra); quadratic elements are refused.
 
-### Open questions
+### Running a level outside WBGeo
 
-To be decided (see the discussion of #39):
+Large hierarchical models often run on a cluster. Each level can be prepared
+in WBGeo and run elsewhere; the values are the same as with the
+`earlier_results` input.
 
-- What should happen when the transferred values contradict the custom input,
-  e.g. the input fixes its own value on a face that also gets transferred
-  values (currently a warning), or the input expects other variables?
-- Should the generated builders allow transferring only some faces (e.g. only
-  the lateral faces) or only one variable?
-- How should a time-dependent boundary (values of several earlier time steps)
-  be handled?
+**Large model outside WBGeo.** Export mesh1 (**Export Mesh**) and the points of
+mesh2 in mesh1's frame (**Export Transfer Points**, in scripts
+`write_transfer_points(mesh1, mesh2, folder)` or `transfer_points(mesh1, mesh2)`
+as `boundary_nodes` of the exporters above). After the run, either
+
+- sample its solution at `big_frame/*.csv` yourself (e.g. with MOOSE's
+  `PointValueSampler`), or
+- load its Exodus output with **Load GOLEM Results** (in scripts
+  `load_golem_results(path, mesh1)`; connect mesh1, so its frame is known) and
+  use the results like those of **Run GOLEM Simulation**, e.g. as
+  `earlier_results` of the small model's builder.
+
+**Small model outside WBGeo.** Export mesh2 and the transferred values with
+**Export Transferred Values** (in scripts
+`write_earlier_values_files(outer_results, mesh2, folder)`): the same
+`BC_<face>.csv` / `IC_<variable>.csv` files a custom GOLEM input gets, with
+the same options (use, time step, variables). Names follow GOLEM, also for
+SfePy results.
+
+```python
+from core.simulation_components.earlier_results import write_earlier_values_files, write_transfer_points
+from core.simulation_components.simulation_packages.golem.golem_run import load_golem_results
+
+write_transfer_points(mesh1, mesh2, "transfer_points")       # before the large run
+outer_results = load_golem_results("cluster_run/outer_out.e", mesh1)
+write_earlier_values_files(outer_results, mesh2, "inner_files", variables=["pore_pressure", "temperature"])
+```
 
 ### PETSc and MOOSE nonlinear convergence settings
 
