@@ -1,7 +1,8 @@
+import json
 import unittest
 import numpy as np
 import meshio
-from core.object_components import MeshResults
+from core.object_components import MeshResults, MeshType
 
 class TestMeshResults(unittest.TestCase):
 
@@ -30,6 +31,22 @@ class TestMeshResults(unittest.TestCase):
 
         self.assertEqual(mesh.nodes.shape, (4, 3))
         self.assertEqual(len(mesh.elements), 1)
+
+    def test_saved_octree_informed_mesh_type_is_distinct(self):
+        # The old serialized value must remain valid, not become an alias.
+        self.assertIs(MeshType("octree_informed"), MeshType.OCTREE_INFORMED)
+        self.assertNotEqual(MeshType.OCTREE_INFORMED, MeshType.OCTREE)
+        for saved_type in ("octree_informed", "octree"):
+            with self.subTest(saved_type=saved_type):
+                mesh = MeshResults(
+                    nodes=self.nodes, elements=self.elements, mesh_type=saved_type
+                )
+                serialized = mesh.model_dump_json()
+                self.assertEqual(json.loads(serialized)["mesh_type"], saved_type)
+                restored = MeshResults.model_validate_json(serialized)
+                self.assertIs(restored.mesh_type, MeshType(saved_type))
+                np.testing.assert_array_equal(restored.nodes, self.nodes)
+                np.testing.assert_array_equal(restored.elements[0].data, self.elements[0].data)
 
     # to_meshio conversion
     def test_to_meshio(self):

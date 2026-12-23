@@ -161,7 +161,9 @@ class MeshType(StrEnum):
     Which meshing component produced a MeshResults -- the mesh generation
     approaches available (create_implicit_structured_mesh,
     create_structured_mesh_data, create_unstructured_mesh_data, and
-    create_octree_informed_structured_mesh for models on an OctreeGrid). Set
+    create_octree_mesh and create_octree_informed_structured_mesh for models on
+    an OctreeGrid). OCTREE denotes direct conforming octree meshes;
+    OCTREE_INFORMED denotes the size-controlled, rectilinear mesh. Set
     automatically by each of those on the MeshResults they return, so
     downstream consumers (e.g. SfepyHydrothermalProblemBuilder) can read a
     mesh's own provenance instead of requiring it to be passed separately
@@ -170,6 +172,8 @@ class MeshType(StrEnum):
     IMPLICIT = "implicit"
     STRUCTURED = "structured"
     UNSTRUCTURED = "unstructured"
+    OCTREE = "octree"
+    # Preserve the original value for saved meshes and workflows.
     OCTREE_INFORMED = "octree_informed"
 
 MeshTypeType = typing.Annotated[
@@ -177,7 +181,7 @@ MeshTypeType = typing.Annotated[
     AnnotatedScriptType(
         name="MeshType",
         identifier="MeshTypeType",
-        controlled="Select|implicit|structured|unstructured|octree_informed",
+        controlled="Select|implicit|structured|unstructured|octree_informed|octree",
         color=palette.PARAMETER,
     ),
 ]
@@ -223,7 +227,8 @@ class MeshResults(BaseModel):
     mesh_type : MeshType, optional
         Which meshing component produced this mesh -- set automatically by
         create_implicit_structured_mesh/create_structured_mesh_data/
-        create_unstructured_mesh_data. None for manually-constructed
+        create_unstructured_mesh_data/create_octree_informed_structured_mesh/
+        create_octree_mesh. None for manually-constructed
         MeshResults (e.g. in tests) that don't need that provenance.
     """
 
@@ -261,9 +266,18 @@ class MeshResults(BaseModel):
         if self._vtm_in is None:
             from core.meshing_components.mesh_format.vtm.VTM_format import VTMInputs
 
+            # Pass the original geological IDs into the derived VTK mesh.
+            # Only mixed octree volume meshes automatically collapse their
+            # topology-specific blocks into one VTK grid per geological unit.
+            # Preserve the existing block layout for other meshing components.
             self._vtm_in = VTMInputs(
                 self.nodes,
                 self.elements,
+                cell_data=self.cell_data,
+                group_by_lithology=(
+                    None if self.mesh_type == MeshType.OCTREE
+                    else False
+                ),
             )
 
         return self._vtm_in

@@ -33,7 +33,10 @@ _OBJECT_TO_EXODUS_TYPE = {
     ObjectMeshType.IMPLICIT: MeshType.IMPLICIT,
     ObjectMeshType.STRUCTURED: MeshType.STRUCTURED,
     ObjectMeshType.UNSTRUCTURED: MeshType.UNSTRUCTURED,
-    ObjectMeshType.OCTREE_INFORMED: MeshType.IMPLICIT,  # hexahedra with block ids, like the implicit mesh
+    # Both octree meshing approaches use volume-only blocks with named node sets.
+    # This includes the mixed hexahedral/tetrahedral/pyramidal mesh.
+    ObjectMeshType.OCTREE: MeshType.IMPLICIT,
+    ObjectMeshType.OCTREE_INFORMED: MeshType.IMPLICIT,
 }
 
 
@@ -41,8 +44,7 @@ def exodus_type_for(mesh_results: MeshResults) -> MeshType:
     """The Exodus export path for mesh_results, from its recorded mesh_type.
 
     Falls back to MeshType.UNSTRUCTURED when mesh_type is None (a manually
-    built MeshResults without provenance), matching
-    export_mesh_results_to_exodus's default. Raises ValueError for a mesh
+    built MeshResults without provenance). Raises ValueError for a mesh
     type this exporter does not know, instead of silently treating it as
     unstructured.
     """
@@ -70,6 +72,7 @@ class ExodusInput:
         tetra        -> TETRA4
         hexahedron   -> HEX8
         wedge        -> WEDGE6
+        pyramid      -> PYRAMID (5 nodes)
 
     UNSTRUCTURED BOUNDARY CLASSIFICATION
     ------------------------------------
@@ -89,7 +92,8 @@ class ExodusInput:
 
     For STRUCTURED / IMPLICIT meshes:
 
-        all blocks are written.
+        all blocks are written, including mixed 3D octree meshes.
+        Each element block keeps its own element topology and node count.
     """
 
     MAX_STR_LENGTH = 32
@@ -206,6 +210,27 @@ class ExodusInput:
         },
 
         # ----------------------------------------------------------
+        # PYRAMID (5 nodes)
+        # Exodus sides 1-4 are triangular; side 5 is the base.
+        # ----------------------------------------------------------
+
+        "pyramid": {
+            1: [0, 1, 4],
+            2: [1, 2, 4],
+            3: [2, 3, 4],
+            4: [3, 0, 4],
+            5: [0, 3, 2, 1],
+        },
+
+        "pyramid5": {
+            1: [0, 1, 4],
+            2: [1, 2, 4],
+            3: [2, 3, 4],
+            4: [3, 0, 4],
+            5: [0, 3, 2, 1],
+        },
+
+        # ----------------------------------------------------------
         # TRI3
         # ----------------------------------------------------------
 
@@ -272,10 +297,15 @@ class ExodusInput:
     def __init__(
         self,
         mesh: MeshResults,
-        mesh_type: MeshType = MeshType.UNSTRUCTURED,
+        mesh_type: Optional[MeshType] = None,
         include_geometry_entities: bool = True,
         boundary_mode: str = "fixed_trailing",
+        group_by_lithology: bool = False,
+        lithology_names: Optional[Dict[int, str]] = None,
+        write_lithology_element_sets: bool = False,
     ):
+        if mesh_type is None:
+            mesh_type = exodus_type_for(mesh)
         if isinstance(mesh_type, str):
             try:
                 mesh_type = MeshType(mesh_type.lower())
@@ -292,6 +322,12 @@ class ExodusInput:
             raise ValueError("boundary_mode must be 'fixed_trailing' or 'dim'")
         self.boundary_mode = boundary_mode
         self.include_geometry_entities = include_geometry_entities
+        self.group_by_lithology = group_by_lithology
+        self.lithology_names = dict(lithology_names or {})
+        # Geological groups describe volumes, not boundaries. ParaView/IOSS
+        # can expose element sets in the same selection area as boundaries.
+        # Keep the volume assemblies and cell fields without extra sets.
+        self.write_lithology_element_sets = bool(write_lithology_element_sets)
 
     # ==============================================================
     # Exodus element names
@@ -383,6 +419,16 @@ class ExodusInput:
 
             raise ValueError(
                 f"Unsupported wedge element with {n_nodes} nodes"
+            )
+
+        if cell_type in {"pyramid", "pyramid5"}:
+            if n_nodes == 5:
+                # The Exodus base topology name is valid with the explicit
+                # node count and is also recognized by meshio's reader.
+                return "PYRAMID"
+
+            raise ValueError(
+                f"Unsupported pyramid element with {n_nodes} nodes"
             )
 
         raise ValueError(
@@ -690,7 +736,15 @@ class ExodusInput:
     def build_side_sets_from_elements(
         self,
         volume_blocks: List[meshio.CellBlock],
+        boundary_node_sets: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
+        """Build exterior sidesets, optionally matching named boundary nodesets.
+
+        Local Exodus side numbers are topology-specific, not geometric
+        boundary IDs. For octree meshes use the same names and IDs as their
+        physical node sets, retaining each element's own local side number.
+        Other export paths retain the historical side-number grouping.
+        """
 
         face_map: Dict[
             tuple,
@@ -748,6 +802,66 @@ class ExodusInput:
                 exterior_faces.append(
                     occurrences[0]
                 )
+
+        if boundary_node_sets is not None:
+            # Exodus nodeset IDs are assigned in point_sets insertion order
+            # below. Reuse those IDs and names to keep libMesh BoundaryInfo
+            # consistent when MOOSE converts between node sets and side sets.
+            required = {"front", "back", "bottom", "top", "left", "right"}
+            missing = required - set(boundary_node_sets)
+            if missing:
+                raise ValueError(f"Octree mesh is missing named boundary node sets: {sorted(missing)}")
+            named_sets = {
+                name: (i, set(map(int, np.asarray(values).ravel())))
+                for i, (name, values) in enumerate(boundary_node_sets.items(), start=1)
+                if name in required
+            }
+            nodes = np.asarray(self.mesh.nodes, dtype=float)
+            low, high = nodes.min(axis=0), nodes.max(axis=0)
+            tol = np.maximum(high - low, 1.0) * 1e-10
+            # Each physical set must match one complete coordinate plane.
+            # Check top and bottom explicitly because GOLEM imposes TH BCs there.
+            planes = set()
+            for name, (_, ids) in named_sets.items():
+                matching = [
+                    (axis, end)
+                    for axis in range(3)
+                    for end, coord in enumerate((low[axis], high[axis]))
+                    if ids == set(np.flatnonzero(np.abs(nodes[:, axis] - coord) <= tol[axis]))
+                ]
+                if len(matching) != 1 or matching[0] in planes:
+                    raise ValueError(f"Invalid or duplicate geometric octree boundary: {name}")
+                if name in ("bottom", "top") and matching[0] != (2, int(name == "top")):
+                    raise ValueError(f"Octree {name} nodes do not match the associated z boundary")
+                planes.add(matching[0])
+
+            grouped_faces = defaultdict(list)
+            for elem_id, local_side, raw_face in exterior_faces:
+                face_nodes = set(raw_face)
+                matches = [
+                    name for name, (_, ids) in named_sets.items()
+                    if face_nodes.issubset(ids)
+                ]
+                if len(matches) != 1:
+                    raise ValueError(
+                        f"Octree exterior element {elem_id}, side {local_side} "
+                        f"matches {len(matches)} physical boundary sets: {matches}"
+                    )
+                grouped_faces[matches[0]].append((elem_id, local_side, raw_face))
+
+            result = []
+            for name, (boundary_id, node_ids) in named_sets.items():
+                faces = grouped_faces[name]
+                used_nodes = {node for _, _, face in faces for node in face}
+                if used_nodes != node_ids:
+                    raise ValueError(f"Octree sideset {name} does not cover its complete node set")
+                result.append({
+                    "id": boundary_id,
+                    "name": name,
+                    "elements": np.asarray([e for e, _, _ in faces], dtype=np.int32),
+                    "sides": np.asarray([side for _, side, _ in faces], dtype=np.int32),
+                })
+            return result
 
         grouped: Dict[int, List[int]] = defaultdict(list)
 
@@ -850,10 +964,190 @@ class ExodusInput:
 
         if self.mesh_type in (MeshType.STRUCTURED, MeshType.IMPLICIT):
             volume_blocks = list(all_blocks)
-            side_sets = self.build_side_sets_from_elements(volume_blocks)
+            provenance = getattr(self.mesh, "mesh_type", None)
+            if provenance in (ObjectMeshType.OCTREE, ObjectMeshType.OCTREE_INFORMED):
+                side_sets = self.build_side_sets_from_elements(
+                    volume_blocks, boundary_node_sets=self.mesh.point_sets or {},
+                )
+            else:
+                side_sets = self.build_side_sets_from_elements(volume_blocks)
             return volume_blocks, [], side_sets
 
         raise ValueError(f"Unknown mesh type: {self.mesh_type}")
+
+    def _build_lithology_element_sets(self, elements):
+        """Group written 3D elements by the structural model's block_id.
+
+        Exodus element sets reference 1-based consecutive element numbers,
+        across all written blocks, and may contain different topologies.
+        Neither element ordering nor the material block IDs are changed.
+        """
+        cell_data = getattr(self.mesh, "cell_data", None) or {}
+        labels = cell_data.get("block_id")
+        if labels is None or len(labels) != len(self.mesh.elements):
+            raise ValueError("Lithology grouping requires cell_data['block_id'] aligned with mesh.elements")
+
+        # classify_blocks retains the original CellBlock objects, possibly
+        # omitting boundary blocks. Count offsets in the actual export order.
+        block_index = {id(block): i for i, block in enumerate(self.mesh.elements)}
+        if len(block_index) != len(self.mesh.elements):
+            raise ValueError("Repeated CellBlock objects cannot be grouped by lithology")
+
+        grouped = defaultdict(list)
+        offset = 0
+        for block in elements:
+            count = len(block.data)
+            if self.is_volume_block(block):
+                values = np.asarray(labels[block_index[id(block)]])
+                if values.shape != (count,) or not np.issubdtype(values.dtype, np.integer):
+                    raise ValueError("Each volume block must have one integer lithology ID per element")
+                for label in np.unique(values):
+                    grouped[int(label)].append(
+                        np.flatnonzero(values == label).astype(np.int64) + offset + 1
+                    )
+            offset += count
+
+        result = []
+        used_names = set()
+        for label, chunks in sorted(grouped.items()):
+            name = self.lithology_names.get(label, f"layer_{label}")
+            if (not isinstance(name, str) or not name or not name.isascii()
+                    or len(name) > self.MAX_STR_LENGTH or name in used_names):
+                raise ValueError(f"Invalid or duplicate Exodus lithology set name: {name!r}")
+            used_names.add(name)
+            ids = np.concatenate(chunks)
+            if ids[-1] > np.iinfo(np.int32).max:
+                raise ValueError("Lithology element IDs exceed the Exodus int32 range")
+            result.append((name, ids.astype(np.int32)))
+        if not result:
+            raise ValueError("No volume elements available for lithology grouping")
+        return result
+
+    def _write_lithology_element_sets(self, ds, element_sets):
+        """Write standard Exodus element-set names and memberships."""
+        if not element_sets:
+            return
+
+        n = len(element_sets)
+        ds.createDimension("num_elem_sets", n)
+        ds.createVariable("els_status", "i4", ("num_elem_sets",))[:] = np.ones(n, dtype=np.int32)
+        prop = ds.createVariable("els_prop1", "i4", ("num_elem_sets",))
+        prop.setncattr("name", "ID")
+        prop[:] = np.arange(1, n + 1, dtype=np.int32)
+        names = ds.createVariable("els_names", "S1", ("num_elem_sets", "len_string"))
+        self.write_string_array(names, [name for name, _ in element_sets])
+        for i, (_, ids) in enumerate(element_sets, start=1):
+            dim = f"num_ele_els{i}"
+            ds.createDimension(dim, len(ids))
+            ds.createVariable(f"elem_els{i}", "i4", (dim,))[:] = ids
+
+    def _write_geological_layer_field(self, ds, element_sets, elements):
+        """Write one cell scalar with the same IDs as the geological groups.
+
+        This lets an Exodus reader color all original topology blocks by a
+        single geological-layer value. Values are 1-based group IDs; they are
+        derived from actual structural block_id memberships, not block order.
+        The original IDs are exported separately as the block_id field.
+        """
+        if not element_sets:
+            return
+
+        total = sum(len(block.data) for block in elements)
+        layer = np.zeros(total, dtype=np.int32)
+        for set_id, (_, ids) in enumerate(element_sets, start=1):
+            if np.any(layer[ids - 1]):
+                raise ValueError("An element is assigned to more than one geological layer")
+            layer[ids - 1] = set_id
+
+        # A standard Exodus element variable exists only on volume blocks.
+        # Non-volume geometry entities (if present) have a zero truth entry.
+        values_by_block = {}
+        offset = 0
+        for block_index, block in enumerate(elements, start=1):
+            count = len(block.data)
+            if self.is_volume_block(block) and count:
+                values = layer[offset:offset + count]
+                if np.any(values == 0):
+                    raise ValueError("A volume element has no geological layer")
+                values_by_block[block_index] = values
+            offset += count
+
+        # Keep the original geological IDs as well as the contiguous,
+        # 1-based layer values. Physical Exodus block IDs are not material IDs.
+        original_labels = {
+            id(block): np.asarray(labels)
+            for block, labels in zip(self.mesh.elements, self.mesh.cell_data["block_id"])
+        }
+        ds.createDimension("num_elem_var", 2)
+        names = ds.createVariable("name_elem_var", "S1", ("num_elem_var", "len_string"))
+        self.write_string_array(names, ["geological_layer", "block_id"])
+        table = ds.createVariable("elem_var_tab", "i4", ("num_el_blk", "num_elem_var"))
+        truth = np.zeros((len(elements), 2), dtype=np.int32)
+        for block_index, values in values_by_block.items():
+            raw = original_labels[id(elements[block_index - 1])]
+            if np.any(raw > 2**53) or np.any(raw < -(2**53)):
+                raise ValueError("block_id exceeds the exact integer range of float64")
+            truth[block_index - 1, :] = 1
+            for variable_index, field in enumerate((values, raw), start=1):
+                var = ds.createVariable(
+                    f"vals_elem_var{variable_index}eb{block_index}", "f8",
+                    ("time_step", f"num_el_in_blk{block_index}"),
+                )
+                var[0, :] = field.astype(np.float64)
+        table[:] = truth
+
+        self._write_lithology_assemblies(ds, element_sets, elements, values_by_block)
+
+    def _write_lithology_assemblies(self, ds, element_sets, elements, values_by_block):
+        """Write native Exodus assemblies of homogeneous-topology blocks.
+
+        An assembly may contain several blocks of different cell topology,
+        so the IOSS reader can select an entire geological layer at once.
+        All connectivity, physical block IDs, sidesets and nodesets remain
+        unchanged. If a pre-existing physical block spans multiple layers,
+        per-cell fields (and optional element sets) can represent it accurately.
+        """
+        by_layer = defaultdict(list)
+        for block_index, values in values_by_block.items():
+            if np.any(values != values[0]):
+                logger.warning(
+                    "Skipping geological assemblies: Exodus block %d spans multiple layers. "
+                    "Geological layer and block_id fields are still preserved.", block_index
+                )
+                return
+            by_layer[int(values[0])].append(block_index)
+
+        # Assembly names must be distinct from the existing element sets.
+        used_names = {name for name, _ in element_sets}
+        used_names.update(
+            f"block_{i}_{self.normalized_cell_type(block)}"
+            for i, block in enumerate(elements, 1)
+        )
+        used_names.update(getattr(self.mesh, "point_sets", {}) or {})
+        for set_id, (name, _) in enumerate(element_sets, start=1):
+            block_ids = by_layer.get(set_id)
+            if not block_ids:
+                raise ValueError(f"No physical Exodus blocks for geological layer {name!r}")
+            suffix = "_layer"
+            assembly_name = name[:self.MAX_STR_LENGTH - len(suffix)] + suffix
+            counter = 0
+            while assembly_name in used_names:
+                counter += 1
+                suffix = f"_layer{set_id}_{counter}"
+                assembly_name = name[:self.MAX_STR_LENGTH - len(suffix)] + suffix
+            used_names.add(assembly_name)
+
+            # SEACAS native assembly representation. _type=1 denotes
+            # EX_ELEM_BLOCK; members are the corresponding eb_prop1 IDs.
+            assembly_id = 100 + set_id
+            dimension = f"num_entity_assembly{assembly_id}"
+            ds.createDimension(dimension, len(block_ids))
+            var = ds.createVariable(f"assembly_entity{assembly_id}", "i4", (dimension,))
+            var.setncattr("_id", np.int32(assembly_id))
+            var.setncattr("_type", np.int32(1))
+            var.setncattr("_name", assembly_name)
+            var.setncattr("_typename", "element block")
+            var[:] = np.asarray(block_ids, dtype=np.int32)
 
     # ==============================================================
     # Write Exodus
@@ -923,6 +1217,9 @@ class ExodusInput:
             len(block.data)
             for block in elements
         )
+
+        element_sets = (self._build_lithology_element_sets(elements)
+                        if self.group_by_lithology else [])
 
         # ==========================================================
         # Node sets
@@ -1529,6 +1826,10 @@ class ExodusInput:
                         dtype=np.int32,
                     )
 
+            if self.write_lithology_element_sets:
+                self._write_lithology_element_sets(ds, element_sets)
+            self._write_geological_layer_field(ds, element_sets, elements)
+
         finally:
             ds.close()
 
@@ -1539,9 +1840,12 @@ class ExodusInput:
 
 def export_mesh_results_to_exodus(
     mesh: MeshResults,
-    type: MeshType = MeshType.UNSTRUCTURED,
+    type: Optional[MeshType] = None,
     include_geometry_entities: bool = True,
     boundary_mode: str = "fixed_trailing",
+    group_by_lithology: bool = False,
+    lithology_names: Optional[Dict[int, str]] = None,
+    write_lithology_element_sets: bool = False,
 ) -> BasicallyABufferedFile:
     """
     Export a MeshResults object to an in-memory ExodusII file.
@@ -1559,7 +1863,8 @@ def export_mesh_results_to_exodus(
 
     For STRUCTURED / IMPLICIT meshes:
 
-        all mesh elements are written.
+        all mesh elements are written, including mixed octree meshes
+        containing hexahedra, tetrahedra and pyramids in separate blocks.
 
     Supported element types include:
 
@@ -1572,6 +1877,7 @@ def export_mesh_results_to_exodus(
         tetra
         hexahedron
         wedge
+        pyramid
 
     Parameters
     ----------
@@ -1579,7 +1885,9 @@ def export_mesh_results_to_exodus(
         MeshResults containing nodes, elements, and optional sets.
 
     type:
-        "unstr", "str", or "imp".
+        "unstr", "str", or "imp". If omitted, infer the export path from
+        mesh.mesh_type (octree meshes use "imp"). Meshes without provenance
+        retain the default unstructured export path.
 
     include_geometry_entities:
         If True, all classified writable geometry entities are
@@ -1592,11 +1900,32 @@ def export_mesh_results_to_exodus(
         "fixed_trailing" (default, GOLEM layout) or "dim" (3D volume
         blocks and 2D sideset candidates). Only affects unstructured meshes.
 
+    group_by_lithology:
+        If True, preserve the original physical blocks and write volume-only
+        "geological_layer" and "block_id" cell variables. If each physical
+        block belongs to one lithology, also write native Exodus assemblies
+        grouping physical block IDs by geology for material assignment or
+        visualization in compatible readers. No extra
+        lithology element sets are written unless explicitly requested.
+        The default adds none of these metadata.
+
+    lithology_names:
+        Optional mapping from lithology IDs to geological layer names.
+        Missing names default to "layer_<id>".
+
+    write_lithology_element_sets:
+        If True together with group_by_lithology, also write the legacy
+        named volume element sets. Default False keeps geological selections
+        out of the reader's boundary/element-set list.
+
     Returns
     -------
     BasicallyABufferedFile
         In-memory ExodusII file with filename "mesh.exo".
     """
+
+    if type is None:
+        type = exodus_type_for(mesh)
 
     if isinstance(type, str):
 
@@ -1618,6 +1947,9 @@ def export_mesh_results_to_exodus(
         mesh_type=type,
         include_geometry_entities=include_geometry_entities,
         boundary_mode=boundary_mode,
+        group_by_lithology=group_by_lithology,
+        lithology_names=lithology_names,
+        write_lithology_element_sets=write_lithology_element_sets,
     )
 
     with tempfile.NamedTemporaryFile(

@@ -15,6 +15,7 @@
   pore_pressure = pore_pressure
   temperature = temperature
   scaling_uo = scaling
+  supg_uo = supg
 []
 
 [Variables]
@@ -39,13 +40,16 @@
     variable = pore_pressure
   [../]
   [./temp_time]
-    type = GolemKernelTimeT
+    type = GolemKernelTimeTSUPG
+    variable = temperature
+  [../]
+  [./TKernel]
+    type = GolemKernelT
     variable = temperature
   [../]
   [./THKernel]
-    type = GolemKernelTH
+    type = GolemKernelTHSUPG
     variable = temperature
-    is_conservative = true
   [../]
 []
 
@@ -122,7 +126,7 @@
 
 [Materials]
   [./block_1]
-    type = GolemMaterialTH
+    type = GolemMaterialTHSUPG
     block = 1
     porosity_initial = 0.1
     porosity_uo = porosity_1
@@ -139,7 +143,7 @@
     solid_density_uo = solid_density_1
   [../]
   [./block_2]
-    type = GolemMaterialTH
+    type = GolemMaterialTHSUPG
     block = 2
     porosity_initial = 0.3
     porosity_uo = porosity_2
@@ -156,7 +160,7 @@
     solid_density_uo = solid_density_2
   [../]
   [./block_3]
-    type = GolemMaterialTH
+    type = GolemMaterialTHSUPG
     block = 3
     porosity_initial = 0.2
     porosity_uo = porosity_3
@@ -175,6 +179,10 @@
 []
 
 [UserObjects]
+  [./supg]
+    type = GolemSUPG
+    execute_on = 'INITIAL'
+  [../]
   [./scaling]
     type = GolemScaling
     execute_on = 'INITIAL'
@@ -313,8 +321,8 @@
       splitting = 'p T'
       splitting_type = multiplicative
       petsc_options = '-snes_ksp_ew'
-      petsc_options_iname = '-ksp_type -ksp_rtol -ksp_max_it -snes_type -snes_linesearch_type -snes_atol -snes_stol -snes_max_it'
-      petsc_options_value = 'fgmres 1.0e-12 50 newtonls basic 1.0e-04 0 100'
+      petsc_options_iname = '-ksp_type -ksp_rtol -ksp_max_it -snes_type -snes_linesearch_type'
+      petsc_options_value = 'fgmres 1.0e-12 50 newtonls basic'
     [../]
     [./p]
       vars = 'pore_pressure'
@@ -332,13 +340,15 @@
 [Executioner]
   type = Transient
   solve_type = Newton
+  nl_abs_tol = 1.0e-04
+  nl_rel_step_tol = 0
+  nl_max_its = 100
   automatic_scaling = true
   start_time = 0.0
   end_time = 500000000000.0
   dt = 166666666666.66666
   dtmin = 166666666.66666666
   num_steps = 3
-  nl_abs_tol = 1e-08
 []
 
 [Outputs]
