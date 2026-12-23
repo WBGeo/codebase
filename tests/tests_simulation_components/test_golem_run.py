@@ -858,15 +858,19 @@ def test_run_simulation_golem_stages_external_mesh_file_without_export(
 # Three-mode runner regression tests (no actual GOLEM, Docker or SSH required)
 # -----------------------------------------------------------------------------
 
-@pytest.mark.parametrize("mode", ["regular", "hex", "tet", "mix"])
+@pytest.mark.parametrize("mode", ["regular", "hex", "tet", "mix", "informed"])
 def test_direct_golem_modes_execute_and_copy_results(
     monkeypatch, model1_implicit_mesh, model1_structural_result, model1_octree_structural_result,
     custom_octree_input, tmp_path, mode
 ):
     from core.meshing_components.implicit.implic_octree import create_octree_mesh
+    from core.meshing_components.implicit.octree_informed import create_octree_informed_structured_mesh
     from core.meshing_components.mesh_format.exodus.Exo_format import MeshType as ExodusMeshType
     if mode == "regular":
         mesh, geomodel = model1_implicit_mesh, model1_structural_result
+    elif mode == "informed":
+        geomodel = model1_octree_structural_result
+        mesh = create_octree_informed_structured_mesh(geomodel)
     else:
         geomodel = model1_octree_structural_result
         mesh = create_octree_mesh(geomodel, mesh_type=mode, min_angle_degrees=20, max_aspect_ratio=2)

@@ -16,7 +16,9 @@ from core.meshing_components.implicit.implic_octree import (
     check_face_conformity, mesh_minimum_angle, mesh_maximum_hex_aspect_ratio,
     group_elements_by_lithology,
 )
+from core.meshing_components.implicit.octree_informed import create_octree_informed_structured_mesh
 from core.meshing_components.mesh_format.exodus.Exo_format import exodus_type_for, export_mesh_results_to_exodus
+from core.meshing_components.mesh_format.mesh_export import export_mesh_results, MeshFormatType
 from core.meshing_components.pre_checks import pre_check_octree_grid
 from core.object_components import InputData_StructuralElements, MeshType, StructuralModelResults
 from core.structural_modeling_components import general
@@ -46,16 +48,20 @@ def octree_result() -> StructuralModelResults:
     return _compute(OctreeGrid(extent=(0.0, 1.0, 0.0, 1.0, 0.0, 1.0), base_resolution=(2, 2, 2), max_level=2))
 
 
-def test_only_models_on_a_computed_octree_are_accepted(octree_result):
+@pytest.mark.parametrize(
+    "mesher", [create_octree_mesh, create_octree_informed_structured_mesh],
+    ids=["direct", "informed"],
+)
+def test_only_models_on_a_computed_octree_are_accepted(octree_result, mesher):
     grid = octree_result.structural_frame.grid
     with pytest.raises(ValueError, match="OctreeGrid"):
-        create_octree_mesh(_compute(grid.equivalent_regular_grid()))
+        mesher(_compute(grid.equivalent_regular_grid()))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         uncomputed = StructuralModelResults(
             structural_frame=general.build_structural_frame(input_data_elements=_layers(), grid=grid))
     with pytest.raises(ValueError, match="not been computed"):
-        create_octree_mesh(uncomputed)
+        mesher(uncomputed)
 
 
 def _adaptive_leaves():
@@ -262,6 +268,20 @@ def test_mixed_exodus_layers_do_not_become_boundary_sets(tmp_path):
                 assert face <= boundary_nodes
                 used_nodes.update(face)
             assert used_nodes == boundary_nodes
+
+    # Public export must also include the same geological associations without
+    # a manual grouping argument; the solver-oriented plain export is unchanged.
+    public = tmp_path / "public.exo"
+    with export_mesh_results(mesh, format=MeshFormatType.Exodus) as buf:
+        public.write_bytes(buf.getvalue())
+    with netCDF4.Dataset(public) as ds:
+        assert set(decode_rows(ds["ss_names"])) == set(mesh.point_sets)
+        assert "num_elem_sets" not in ds.dimensions
+        layers = sorted(sorted(map(int, var[:])) for key, var in ds.variables.items()
+                        if key.startswith("assembly_entity"))
+        assert layers == sorted(expected_by_label.values())
+        for i, block in enumerate(mesh.elements, 1):
+            np.testing.assert_array_equal(ds[f"connect{i}"][:], block.data + 1)
 
     # VTM displays one block per geology, with no duplicated/missing cells.
     vtm = mesh.mesh

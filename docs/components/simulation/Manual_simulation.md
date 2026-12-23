@@ -84,11 +84,6 @@ fault formulation. This makes the GOLEM route suitable when the
 explicitly meshed fault surface should participate in the numerical
 model.
 
-Direct octree meshes (`hex`, `tet` and `mix`) contain only 3D
-volume elements. Faults can affect the structural model and its
-lithology distribution, but no separate 2D fault-aperture material is
-exported. For explicit lower-dimensional fault flow in GOLEM, use an
-explicit unstructured mesh with fault element blocks.
 
 ### Solver execution
 
@@ -177,7 +172,8 @@ The component accepts the following parameters:
 In the codebase, the mesh and structural model are provided through two
 additional parameters:
 -   **`mesh_results`**: The mesh to solve on (implicit, structured,
-    unstructured, or a pure hexahedral or pure tetrahedral octree mesh).
+    unstructured, a direct pure hexahedral or pure tetrahedral octree
+    mesh, or an octree-informed structured hexahedral mesh).
 -   **`geomodel_result`**: The structural model.
 
 Example call in the codebase:
@@ -259,7 +255,8 @@ additional parameters:
 
 -   **`mesh_results`**: The mesh to solve on. Meshes containing wells or
     sources are rejected --- not supported by this component. For an
-    octree mesh, only pure hex or pure tet topology is supported.
+    direct octree mesh, only pure hex or pure tet topology is supported.
+    The octree-informed structured hexahedral mesh is also supported.
 -   **`geomodel_result`**: The structural model.
 
 In the codebase, the properties configured through **`options`** in the
@@ -321,18 +318,16 @@ Important inputs and controls in Workbench include:
 -   **`print_linear_residuals`**: Include GOLEM's linear residuals in
     the solver output. Default `False`.
 
-In the codebase, the hydrothermal builder also exposes `use_supg`
-(default `True`), enabling streamline-upwind/Petrov--Galerkin (SUPG)
-stabilization for thermal transport. Fault-bearing meshes retain the
-stabilized formulation. The builder writes nonlinear convergence
-controls to the native MOOSE `[Executioner]` block rather than setting
-conflicting PETSc SNES tolerances.
+
+
 
 In the codebase, the mesh and structural model are provided through two
 additional parameters:
 -   **`mesh_results`**: Mesh used by GOLEM (implicit, structured,
-    unstructured, or an octree mesh in `"hex"` or `"tet"` mode).
-    For `"mix"`, use the custom GOLEM workflow described below.
+    unstructured, a direct octree mesh with pure hex or pure tet
+    topology, or an octree-informed structured mesh).
+    For mixed-topology octree meshes, use the custom GOLEM workflow
+    described below.
 -   **`geomodel_result`**: Structural model.
 In the codebase, the properties configured through **`options`** in the
 Workbench are provided through three separate parameters:
@@ -569,11 +564,7 @@ The following advanced inputs expose the solver configuration:
     **`temperature_petsc_options_value`**: PETSc options for the
     temperature field solve.
 
-The generated simple reservoir input uses SUPG thermal stabilization.
-When rendering the input, the builder moves any SNES convergence
-controls supplied in the coupled option/value lists into the native
-MOOSE `[Executioner]` parameters, preserving their numerical values.
-Linear KSP and preconditioner settings remain in `[Preconditioning]`.
+
 
 #### Output and diagnostic controls
 
@@ -771,24 +762,41 @@ files/frac_aperture.csv
 
 ### Octree mesh simulations
 
-For structural models on an Octree Grid, use the
-`create_octree_mesh()` component described in the
-meshing manual (Octree mesh).
+Structural models computed on an Octree Grid can be meshed using either
+**Create Octree Mesh** (`create_octree_mesh()`) or
+**Create Octree-Informed Structured Mesh**
+(`create_octree_informed_structured_mesh()`), as described in the
+meshing manual.
 
-The three mesh modes share the `MeshResults.mesh_type` value `octree`,
-but their element topologies differ:
+Both approaches use the implicit, volume-only simulation workflow.
 
-| Mesh mode | SfePy hydrothermal / custom | GOLEM hydrothermal (generated) | GOLEM custom |
+
+| Mesh type | SfePy hydrothermal / custom | GOLEM hydrothermal | GOLEM custom |
 | --- | --- | --- | --- |
-| `"hex"` | Supported | Supported | Supported |
-| `"tet"` | Supported | Supported | Supported |
-| `"mix"` | Not supported | Not the supported workflow | Supported (required) |
+| Direct octree (`hex`) | Supported | Supported | Supported |
+| Direct octree (`tet`) | Supported | Supported | Supported |
+| Direct octree (`mix`, mixed topology) | Not supported | Not supported | Supported |
+| Octree-informed structured | Supported | Supported | Supported |
 
-**Mixed octree meshes must use the custom GOLEM workflow.** Use
-`GolemCustomBuilder` with a complete `.i` input. SfePy's octree path supports
-pure hexahedral or pure tetrahedral meshes, not mixed-topology meshes
-with pyramidal transitions. The simple reservoir builder remains an
-explicit unstructured-mesh workflow and does not create octree meshes.
+Mixed-topology meshes require the **Build GOLEM Custom Problem**
+component (`GolemCustomBuilder`) and a user-defined `.i` input file.
+Different element topologies belonging to the same geological unit
+are stored in separate Exodus element blocks. The geological grouping
+provided during mesh export allows users to identify these blocks
+and assign identical material properties to them, independently
+of the simulation package used.
+
+The direct octree meshes preserve geological interfaces as resolved
+by the original structural octree. Their element counts depend on
+the octree refinement and mesh-quality constraints. In contrast,
+the octree-informed mesh allows users to select the number of cells
+independently of the leaf count, within the finest octree resolution.
+However, centre-based lithology assignment may reduce the geometric
+fidelity of geological interfaces, particularly for thin layers
+and complex geological structures.
+
+The choice between these approaches depends on the required
+geological fidelity, numerical accuracy and computational cost.
 
 
 ### 2. Run the simulation

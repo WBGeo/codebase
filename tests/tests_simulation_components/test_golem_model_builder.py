@@ -126,7 +126,7 @@ def test_custom_golem_builder_rejects_unknown_mesh_type(model1_implicit_mesh):
         "[]\n"
         "[Outputs]\n[]\n"
     )
-    with pytest.raises(ValueError, match="implicit, octree, structured, unstructured"):
+    with pytest.raises(ValueError, match="implicit, octree, octree_informed, structured, unstructured"):
         GolemCustomBuilder(input_file_contents=content, mesh_results=mesh)
 
 
@@ -304,14 +304,16 @@ def test_hydrothermal_builder_structured_mesh_uses_robust_explicit_solver_settin
     assert "fgmres asm ilu 1 1.0e-04 500" in generated
 
 
-@pytest.mark.parametrize("mesh_type", [MeshType.IMPLICIT, MeshType.STRUCTURED])
+@pytest.mark.parametrize("mesh_type", [MeshType.IMPLICIT, MeshType.STRUCTURED, MeshType.UNSTRUCTURED])
 def test_hydrothermal_builder_executioner_has_absolute_tolerance_and_dtmin(
     model1_implicit_mesh, model1_structural_result, tmp_path, mesh_type
 ):
     """Without nl_abs_tol a step starting near steady state can't meet MOOSE's
     purely relative criterion and dt is halved indefinitely (seen on the
     unstructured model 1 mesh with the default end_time); dtmin bounds that."""
-    mesh = model1_implicit_mesh.model_copy(update={"mesh_type": mesh_type})
+    mesh = (_synthetic_hydrothermal_unstructured_mesh(model1_implicit_mesh, with_fault=False)
+            if mesh_type == MeshType.UNSTRUCTURED
+            else model1_implicit_mesh.model_copy(update={"mesh_type": mesh_type}))
     builder = GolemHydrothermalProblemBuilder(
         mesh_results=mesh,
         geomodel_result=model1_structural_result,
@@ -323,7 +325,7 @@ def test_hydrothermal_builder_executioner_has_absolute_tolerance_and_dtmin(
     generated = path.read_text()
     executioner = generated.split("[Executioner]", 1)[1].split("[]", 1)[0]
 
-    assert "nl_abs_tol = 1.0e-04" in executioner
+    _assert_absolute_nonlinear_tolerance(executioner)
     assert "nl_rel_step_tol = 0" in executioner
     assert "nl_max_its = 100" in executioner
     _assert_no_petsc_convergence_options(generated)
@@ -429,7 +431,8 @@ def test_simple_reservoir_builder_scales_classifies_and_generates_input_without_
     _assert_supg(generated)
     _assert_no_petsc_convergence_options(generated)
     executioner = generated.split("[Executioner]", 1)[1].split("[Outputs]", 1)[0]
-    for setting in ("nl_abs_tol = 1e-10", "nl_rel_tol = 1e-4", "nl_rel_step_tol = 0", "nl_max_its = 1000"):
+    _assert_absolute_nonlinear_tolerance(executioner)
+    for setting in ("nl_rel_tol = 1e-4", "nl_rel_step_tol = 0", "nl_max_its = 1000"):
         assert setting in executioner
     assert "file = ${GOLEM_MESH_FILE}" in generated
 
@@ -641,6 +644,12 @@ def test_hydrothermal_unstructured_gradient_keeps_structural_extent(
 # Direct octree meshes, SUPG and native MOOSE convergence controls
 # -----------------------------------------------------------------------------
 
+def _assert_absolute_nonlinear_tolerance(content):
+    values = re.findall(r"(?m)^\s*nl_abs_tol\s*=\s*(\S+)\s*$", content)
+    assert len(values) == 1
+    assert float(values[0]) == 1e-8
+
+
 def _assert_no_petsc_convergence_options(content):
     forbidden = {"-snes_atol", "-snes_rtol", "-snes_stol", "-snes_max_it", "-snes_max_funcs"}
     for names in re.findall(r"(?m)^\s*petsc_options_iname = '([^']+)'", content):
@@ -675,14 +684,22 @@ def test_petsc_converter_keeps_solver_options_and_migrates_all_values():
         golem_builder._split_petsc_convergence_options("-snes_atol -snes_atol", "1e-8 1e-4")
 
 
-@pytest.mark.parametrize("use_supg", [True, False])
-def test_hydrothermal_supg_switch_without_faults(model1_implicit_mesh, model1_structural_result, tmp_path, use_supg):
+@pytest.mark.parametrize("mesh_type", [MeshType.IMPLICIT, MeshType.STRUCTURED, MeshType.UNSTRUCTURED])
+@pytest.mark.parametrize("use_supg", [None, True, False], ids=["default", "enabled", "disabled"])
+def test_hydrothermal_supg_switch_without_faults(
+    model1_implicit_mesh, model1_structural_result, tmp_path, mesh_type, use_supg
+):
+    mesh = (_synthetic_hydrothermal_unstructured_mesh(model1_implicit_mesh, with_fault=False)
+            if mesh_type == MeshType.UNSTRUCTURED
+            else model1_implicit_mesh.model_copy(update={"mesh_type": mesh_type}))
+    options = {} if use_supg is None else {"use_supg": use_supg}
     builder = GolemHydrothermalProblemBuilder(
-        mesh_results=model1_implicit_mesh, geomodel_result=model1_structural_result, use_supg=use_supg)
+        mesh_results=mesh, geomodel_result=model1_structural_result, **options)
+    assert builder.use_supg is (use_supg is not False)
     path = tmp_path / "supg.i"
     builder.build_input_file(str(path))
     content = path.read_text()
-    if use_supg:
+    if use_supg is not False:
         _assert_supg(content)
     else:
         assert "type = GolemMaterialTH\n" in content
@@ -699,7 +716,7 @@ def test_hydrothermal_builder_accepts_pure_octree_mesh(
     builder = GolemHydrothermalProblemBuilder(
         mesh_results=mesh, geomodel_result=model1_octree_structural_result, num_steps=1,
     )
-    assert mesh.mesh_type == MeshType.OCTREE
+    assert mesh.mesh_type in (MeshType.OCTREE, MeshType.OCTREE_INFORMED)
     assert builder.material_block_count == len(mesh.elements)
     assert builder.volume_blocks == list(range(len(mesh.elements)))
     assert not builder.fault_blocks
@@ -710,6 +727,7 @@ def test_hydrothermal_builder_accepts_pure_octree_mesh(
     builder.build_input_file(str(path))
     content = path.read_text()
     validate_golem_input(content, mesh, mesh.mesh_type)
+    _assert_absolute_nonlinear_tolerance(content)
     _assert_supg(content)
     _assert_no_petsc_convergence_options(content)
     assert set(map(int, re.findall(r"(?m)^    block = (\d+)$", content))) == set(range(1, len(mesh.elements)+1))
@@ -721,6 +739,21 @@ def test_custom_golem_builder_accepts_pure_octree_mesh(model1_octree_mesh):
         mesh_results=model1_octree_mesh,
     )
     assert builder.referenced_meshes() == {"${GOLEM_MESH_FILE}": model1_octree_mesh}
+
+
+def test_generated_golem_rejects_mixed_octree_topology(model1_implicit_mesh, model1_structural_result):
+    # A two-topology fixture avoids relying on the refinement of model 1.
+    mesh = model1_implicit_mesh.model_copy(update={
+        "mesh_type": MeshType.OCTREE,
+        "elements": [CellBlock("hexahedron", np.array([[0, 1, 2, 3, 4, 5, 6, 7]])),
+                     CellBlock("pyramid", np.array([[0, 1, 2, 3, 4]]))],
+        "cell_data": {"block_id": [np.array([0]), np.array([1])]},
+    })
+    golem_builder.check_golem_mesh_type(mesh)  # custom workflow remains valid
+    with pytest.raises(ValueError, match="Build GOLEM Custom Problem"):
+        golem_builder.check_golem_generated_mesh_type(mesh)
+    with pytest.raises(ValueError, match="Build GOLEM Custom Problem"):
+        GolemHydrothermalProblemBuilder(mesh_results=mesh, geomodel_result=model1_structural_result)
 
 
 def test_mixed_octree_custom_input_assigns_all_physical_blocks(

@@ -575,8 +575,8 @@ def test_fault_zone_pressure_input_file_includes_fault_material(
 def test_octree_mesh_uses_the_volume_only_path(model1_octree_structural_result, model1_octree_mesh):
     from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import MESH_TYPE_CODES
     mesh = model1_octree_mesh
-    assert mesh.mesh_type == MeshType.OCTREE
-    assert MESH_TYPE_CODES[MeshType.OCTREE] == "imp"
+    assert mesh.mesh_type in (MeshType.OCTREE, MeshType.OCTREE_INFORMED)
+    assert MESH_TYPE_CODES[mesh.mesh_type] == "imp"
     builder = SfepyHydrothermalProblemBuilder(
         mesh_results=mesh, geomodel_result=model1_octree_structural_result,
         rock_properties={}, fluid=FluidProperties(), include_flow=False, num_steps=1, linear_solver="iterative")

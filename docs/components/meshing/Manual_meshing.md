@@ -13,25 +13,21 @@ treatment of faults, stratigraphic boundaries, and unconformities.
 The Workbench addresses this with explicit meshing (structured and
 unstructured) and implicit meshing. In addition to the implicit mesh on a
 Regular Grid, structural models computed on an **Octree Grid** can be
-meshed directly with **Create Octree Mesh**, which produces conforming
-hexahedral, tetrahedral or mixed meshes from the octree leaves. The
-Workbench focuses on 3D models throughout, to better capture the Earth's
-three-dimensional structure, so all meshing methods produce 3D meshes.
+meshed with two complementary implicit meshing components:
+**Create Octree Mesh**, which produces conforming hexahedral,
+tetrahedral or mixed meshes directly from the octree leaves, and
+**Create Octree-Informed Structured Mesh**, which produces a
+rectilinear hexahedral mesh of independently chosen resolution, with
+cell spacing informed by the octree refinement. 
 
 > **Note:** Interfering or embedded objects --- wells, point sources,
 > mining shafts, triangulated surfaces, user-defined planes, and faults
-> --- are only supported in explicit **unstructured** mesh generation.
-> These features are not yet implemented for structured or implicit
-> meshing.
+> --- are only supported as explicit embedded objects in
+> **unstructured** mesh generation. Faults may still influence the
+> structural model and its lithology distribution in implicit meshes,
+> including both octree approaches, but no explicit 2D fault elements
+> or engineering objects are generated.
 
-> **Note:** A structural model computed on an **Octree Grid**
-> (see the [structural modeling manual](../structural_modeling/Manual_structural_modeling.md))
-> can be meshed with **Create Unstructured Explicit Mesh** and with
-> **Create Octree Mesh** (see
-> [step 4](#4-octree-mesh)). The implicit and the
-> structured explicit mesh need a model computed on a **Regular Grid**: in
-> the Workbench, the connection turns red with a message that points to
-> the two meshers that accept octree models.
 
 ------------------------------------------------------------------------
 
@@ -39,10 +35,13 @@ three-dimensional structure, so all meshing methods produce 3D meshes.
 
 **Explicit meshes** discretise the domain directly into elements whose
 geometry conforms to the structural model's surfaces. **Implicit
-meshes** instead sample lithology from the structural model's continuous
-scalar fields onto a regular grid, or inherit lithology from the
-original octree leaves, without explicitly conforming to the geological
-surfaces.
+meshes** instead use the geological discretisation of a structural
+model without explicitly meshing its continuous geological surfaces.
+The regular-grid implicit mesh follows the structural grid. Direct
+octree meshes inherit lithology from the original octree leaves and
+preserve their resolved geological interfaces. The octree-informed
+structured mesh creates a new grid and takes the lithology of the
+original octree leaf at each new cell's centre. 
 
 **Structured meshes** arrange elements in a regular, grid-like pattern
 with predictable node connectivity --- in 3D this means hexahedral
@@ -61,10 +60,11 @@ and processing requirements.
 
 ## Workflow
 
-Steps 1--4 are alternative meshing methods --- pick the one that fits
-your model, rather than running them in sequence. Step 4 only works for
-models computed on an Octree Grid. Step 5 (export) applies to the result
-of whichever method was used.
+Steps 1--4 describe alternative meshing methods --- pick the one that
+fits your model, rather than running them in sequence. Step 4 describes
+two separate components that require a model computed on an Octree
+Grid. Step 5 (export) applies to the result of whichever component was
+used.
 
 ### 1. Explicit structured mesh
 
@@ -840,6 +840,14 @@ mesh_implicit_structured = create_implicit_structured_mesh(
 
 ### 4. Octree mesh
 
+A computed Octree Grid can be converted into a simulation mesh either
+by preserving its resolved geological interfaces directly or by
+building a new structured grid with a user-selected cell count. Both
+approaches use the same stored structural model and retain the
+capabilities and limitations of implicit meshing.
+
+#### Direct octree mesh
+
 > **Workbench component:** `Create Octree Mesh`
 
 This component creates a conforming, volume-only 3D mesh directly from
@@ -850,7 +858,8 @@ elements share a conforming interface. Each generated element inherits
 the geological material ID of its original structural leaf; no new
 geological interpolation or explicit surface meshing is performed.
 
-Three mesh modes are available through the `mesh_type` parameter:
+Three element topologies are available within this single component,
+through the `mesh_type` drop-down in the Workbench:
 
 | Mode | Elements | Characteristics |
 | --- | --- | --- |
@@ -876,8 +885,9 @@ The inputs are:
 
 -   **`geomodel_result`**: A computed structural model on an Octree
     Grid. A model on a Regular Grid is refused.
--   **`mesh_type`** *(optional)*: Element shape flag: `"hex"`
-    (default), `"tet"` or `"mix"`.
+-   **`mesh_type`** *(optional)*: Element topology selector:
+    `"hex"` (default), `"tet"` or `"mix"`. In the Workbench,
+    select one of these three values from the drop-down.
 -   **`min_angle_degrees`** *(optional)*: Minimum face/dihedral angle
     for tetrahedral and mixed elements.
     Default `25.0` degrees. This parameter is not used in the hex
@@ -926,12 +936,6 @@ mesh_octree_mixed = create_octree_mesh(
 )
 ```
 
-The returned `MeshResults.mesh_type` is `octree` in all three modes.
-The element blocks contain 3D volume elements only; the lithology IDs
-are stored in `cell_data["block_id"]`. In the mixed mode, one geological
-unit may span several physical element blocks (one for each topology
-present in that geological unit). The mixed mesh also contains `geological_layer` cell data, which
-identifies the common geological unit across these blocks.
 
 The supported simulation routes are:
 
@@ -939,20 +943,125 @@ The supported simulation routes are:
 | --- | --- | --- |
 | Hex | Generated or custom problem | Generated hydrothermal or custom problem |
 | Tet | Generated or custom problem | Generated hydrothermal or custom problem |
-| Mix | Not supported | Custom problem only |
+| Mix (mixed topology) | Not supported | Custom problem only |
 
-For the complete workflow, see Section 5 of the Model 1 and Model 2
-example scripts in `examples/synthetic_examples/model1/` and
-`examples/synthetic_examples/model2/`, respectively. Sections 5.2.1--5.2.3
-create, plot and export the three meshes separately, and Section 5.3
-contains the simulation examples.
+
+For the complete direct octree workflow, see Section 5 of the Model 1
+and Model 2 example scripts in `examples/synthetic_examples/model1/`
+and `examples/synthetic_examples/model2/`, respectively. Sections
+5.2.1--5.2.3 create, plot and export the three direct meshes separately,
+and Section 5.3 contains the simulation examples.
+
+#### Octree-informed structured mesh
+
+> **Workbench component:** `Create Octree-Informed Structured Mesh`
+
+A structured hexahedral mesh for structural models computed on an
+**Octree Grid**. The cells are laid out like a regular grid
+(`n_cells_x * n_cells_y * n_cells_z` hexahedra in rows, columns and
+layers), but the spacing along each axis follows the octree: cells are
+small where the octree is refined to its maximum level (contacts,
+unconformities, faults) and large elsewhere. Each cell takes the
+lithology of the octree cell at its centre, so the mesh needs no
+interpolation and no surface meshing, and it is fast to build.
+
+How the spacing is found, per axis:
+
+1.  For each slab of finest octree cells along the axis, the share of
+    cells that are refined to the maximum level gives an interface
+    density.
+2.  The cell edges are placed so that every cell holds the same share of
+    `alpha * density + (1 - alpha) * uniform`.
+3.  Cells are at least one finest octree cell wide, and neighbouring
+    cells differ in size by at most `max_growth`.
+
+Because the spacing is set per axis, a refined zone always spans the
+whole model along the other two axes (a fine layer of cells around a
+horizontal contact, a fine column of cells around a vertical fault). The
+mesh therefore pays off most for models whose structures are unevenly
+distributed along the axes, such as faulted models. For simple layered
+models it is about as accurate as a uniform mesh with the same number of
+cells. The refinement follows the geology only, not physical features
+such as thermal boundary layers.
+
+Trade-offs at a glance:
+
+-   **Structured mesh (the main advantage):** the cells are hexahedra in
+    rows, columns and layers that share whole faces with their
+    neighbours, exactly as in the implicit mesh.
+-   **Layer boundaries are approximated, not followed:** each cell takes
+    the lithology at its centre, so boundaries become staircases along
+    the cell faces, as in the implicit mesh. Finer cells near a boundary
+    make the steps smaller, but dipping or curved boundaries are never
+    followed exactly. A high `alpha` concentrates cells at the
+    interfaces and coarsens the rest of the model, which can place some
+    boundaries worse than a uniform mesh does; `alpha = 0.7` was the best
+    compromise in our tests. For a mesh that follows the boundaries, use
+    the unstructured mesh, which also accepts octree models.
+-   **Unnecessary refinement due to global axis-wise subdivision:**
+    unlike the adaptive octree grid of a structural model, where
+    refinement is localized around geological contacts and faults, the
+    octree-informed structured mesh propagates refinement along entire
+    coordinate planes. Consequently, cells are refined even in regions
+    far from geological features, so for a given number of cells fewer
+    of them end up near the features, without necessarily improving
+    local accuracy.
+    This limitation is particularly pronounced for localized, inclined,
+    or irregular geological structures.
+
+The inputs are:
+
+-   **`geomodel_result`**: A structural model computed on an Octree
+    Grid. A model on a Regular Grid is refused (use the other meshing
+    methods for it).
+-   **`n_cells_x`**, **`n_cells_y`**, **`n_cells_z`** *(optional)*: The
+    number of cells along each axis. `0` (the default) uses half the
+    finest octree resolution along that axis; the maximum is the finest
+    resolution, since a cell is at least one finest octree cell.
+-   **`alpha`** *(optional)*: How strongly the spacing follows the
+    octree, between `0` and `1`. `0` gives a uniform grid, `1` follows
+    the interface density only. Default `0.7`.
+-   **`max_growth`** *(optional)*: The largest size ratio of neighbouring
+    cells along an axis (at least `1`). Smaller values give a gentler
+    grading. Default `1.3`.
+
+The output is a structured 3D hexahedral mesh with mesh type
+`octree_informed`. Both simulators accept it, SfePy and GOLEM, in the
+same way as the implicit mesh.
+
+Example call in the codebase:
+
+``` python
+mesh_octree_informed = create_octree_informed_structured_mesh(
+    geomodel_result=structural_model_result_octree,
+    n_cells_x=0,
+    n_cells_y=0,
+    n_cells_z=0,
+    alpha=0.7,
+    max_growth=1.3,
+)
+```
+
+
+#### Comparison of the octree meshing approaches
+
+| Approach | Element topology and refinement | Geological fidelity to the original octree | Control of mesh size |
+| --- | --- | --- | --- |
+| Direct octree (`hex`) | Rectangular hexahedra; all leaf-boundary coordinates retained as grid lines, with optional aspect-ratio subdivision | Preserves resolved geological interfaces | Indirect: structural octree refinement and optional extra axis cuts determine size |
+| Direct octree (`tet`) | Tetrahedra; local conforming transitions and angle-controlled refinement | Preserves resolved geological interfaces | Indirect: octree refinement and angle requirement |
+| Direct octree (`mix`) | Hexahedra, tetrahedra and pyramids; retains regular regions as hexahedra where possible | Preserves resolved geological interfaces | Indirect: octree refinement and angle requirement; can reduce the element count relative to pure tet |
+| Octree-informed structured | Rectilinear hexahedra with non-uniform spacing derived from octree refinement density | Approximates interfaces through centre-based lithology assignment | Direct: user selects the number of cells per axis |
+
+All four options produce conforming 3D meshes, but none creates
+explicit 2D fault surfaces, wells or engineering objects. 
+
 
 ### 5. Export the mesh
 
 > **Workbench component:** `Export Mesh`
 
 The Workbench provides a unified export interface for meshes generated
-by any of the four methods above. Meshes can be exported to **Exodus**,
+by any of the five meshing components above. Meshes can be exported to **Exodus**,
 **Gmsh**, **Abaqus**, **Ansys**, **FeFlow**, **STL**, **VTK**, **VTU**,
 and **VTM** formats --- in the visual interface (visual DSL),
 `Export Mesh` exposes all of these through a single format selector.
@@ -987,14 +1096,23 @@ buf = export_mesh_results_to_exodus(mesh_unstructured_with_objects, type="unstr"
 
 Here, `type` is `"unstr"`, `"str"`, or `"imp"` depending on which of the
 meshing methods produced the mesh, ensuring correct formatting during
-export. All three direct octree mesh modes use `"imp"`, which exports
-all physical volume blocks without the trailing boundary-block convention
-used for explicit unstructured meshes.
+export. All three direct octree mesh modes and the octree-informed
+structured mesh use `"imp"`, which exports all physical volume blocks
+and constructs exterior boundary sets.
 
-For a mixed octree mesh, the standard Exodus export preserves every
-physical element block. To select complete geological units together
-in ParaView, the codebase additionally supports optional geological
-grouping:
+For mixed octree meshes, a geological unit may contain different
+element types, such as hexahedra, tetrahedra and pyramids. In the
+Exodus format, these elements are stored in separate element blocks,
+each with a distinct block ID. Consequently, a single geological
+unit may be represented by several Exodus blocks.
+
+The **Export Mesh** component automatically groups these blocks
+according to their geological units. This allows users to identify
+all blocks belonging to the same geological unit and assign identical
+material properties to them, regardless of their element types or
+the simulation package used.
+
+Example call in the codebase:
 
 ``` python
 from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import enumerate_rock_units
@@ -1007,14 +1125,25 @@ buf = export_mesh_results_to_exodus(
     group_by_lithology=True,
     lithology_names=octree_lithology_names,
 )
+
 with open("octree_mix.exo", "wb") as f:
     f.write(buf.getvalue())
 buf.close()
 ```
 
-This adds geological cell variables and, for blocks with a single
-lithology, native Exodus assemblies. It does not merge or renumber the
-physical element blocks. 
+The `group_by_lithology=True` option groups the element blocks
+according to their geological units, while `lithology_names`
+provides the corresponding geological names from the structural
+model.
+
+The exported Exodus file contains geological identifiers
+(`geological_layer` and `block_id`) and assemblies linking the
+element blocks belonging to each geological unit.
+
+This grouping facilitates material assignment in numerical
+simulations and geological visualisation in compatible software
+such as ParaView, without modifying the mesh connectivity,
+physical block IDs or boundary sets.
 
 ------------------------------------------------------------------------
 
@@ -1053,7 +1182,8 @@ plot_mesh_3d(mesh_unstructured_with_objects, structural_model_result, style="sur
 
 > **Workbench:** The `Mesh` output port of `Create Structured Explicit Mesh`,
 > `Create Unstructured Explicit Mesh`, `Create Structured Implicit Mesh`,
-> or `Create Octree Mesh` carries the result. It can be connected directly to `Export Mesh`
+> `Create Octree Mesh`, or `Create Octree-Informed Structured Mesh`
+> carries the result. It can be connected directly to `Export Mesh`
 > for export, or inspected in-place using `Plot Mesh in 3D`.
 
 Each meshing method returns a `MeshResults` object:
@@ -1065,9 +1195,12 @@ Each meshing method returns a `MeshResults` object:
     `elements`, such as material/lithology IDs.
 -   **`point_sets`** *(optional)* --- named sets of node indices. 
 -   **`mesh_type`** *(optional)* --- which meshing method produced the
-    mesh: `implicit`, `structured`, `unstructured` or `octree`.
+    mesh: `implicit`, `structured`, `unstructured`, `octree` or
+    `octree_informed`. Direct hex, tet and mixed meshes all have the
+    value `octree`; the original informed component retains the
+    distinct value `octree_informed` for backward compatibility.
     The simulation components read it to choose the matching export and
-    run path.
+    run path and check the actual element topology when necessary.
 -   **`mesh`** --- a PyVista `MultiBlock` view of the same data, built
     on first access. 
 

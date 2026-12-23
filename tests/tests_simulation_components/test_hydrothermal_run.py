@@ -572,7 +572,7 @@ def test_run_simulation_sfepy_custom_builder_fault_zone_end_to_end(
 
 
 def test_sfepy_runs_on_a_pure_octree_mesh(model1_octree_structural_result, model1_octree_mesh):
-    """A small conduction run on each pure octree topology, with finite temperatures."""
+    """A small conduction run on direct hex/tet and informed hex, with finite temperatures."""
     from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import (
         FluidProperties, SfepyHydrothermalProblemBuilder)
     builder = SfepyHydrothermalProblemBuilder(mesh_results=model1_octree_mesh,

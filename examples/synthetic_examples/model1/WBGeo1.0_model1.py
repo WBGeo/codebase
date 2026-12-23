@@ -25,11 +25,13 @@ Sections (same order as the Workbench components)
      5.2.1 Hexahedral mesh
      5.2.2 Tetrahedral mesh
      5.2.3 Mixed mesh
+     5.2.4 Octree-informed structured mesh
      5.3 GOLEM hydrothermal simulations
      5.3.1 Rock and fluid properties
      5.3.2 Custom hydrothermal problem (mixed mesh)
      5.3.3 Generated hydrothermal problem (hex mesh)
      5.3.4 Generated hydrothermal problem (tet mesh)
+     5.3.5 Generated hydrothermal problem (octree-informed mesh)
 """
 
 # Uncomment the two lines below to enable detailed log output from all WBGeo components.
@@ -59,6 +61,7 @@ from core.meshing_components.explicit.unstructured.refinement_mesh import (
 from core.meshing_components.meshing_visualization.meshing_visualization import plot_mesh_3d
 from core.meshing_components.implicit.export_implicit import create_implicit_structured_mesh
 from core.meshing_components.implicit.implic_octree import create_octree_mesh
+from core.meshing_components.implicit.octree_informed import create_octree_informed_structured_mesh
 from core.meshing_components.mesh_format.mesh_export import (
     export_mesh_results_to_exodus, export_mesh_results_to_vtu,
     export_mesh_results_to_vtk, export_mesh_results_to_feflow,
@@ -600,6 +603,31 @@ buf.close()
 
 
 
+#%% 5.2.4 Octree-informed structured mesh
+
+# Choose the number of cells independently of the original octree resolution.
+# The non-uniform spacing follows the octree's refinement density, but lithology
+# is assigned at cell centres. Geological interfaces may therefore be less
+# accurately represented than with the direct octree meshes above.
+mesh_octree_informed = create_octree_informed_structured_mesh(
+    geomodel_result=structural_model_result_octree,
+     n_cells_x=0,
+     n_cells_y=0,
+     n_cells_z=0,
+    alpha=0.7,
+    max_growth=1.3,
+)
+
+# Plot the mesh
+plot_mesh_3d(mesh_octree_informed, structural_model_result_octree, show_plotter=True)
+
+# Export the mesh to Exodus
+buf = export_mesh_results_to_exodus(mesh_octree_informed, type="imp")
+with open("octree_informed.exo", "wb") as f:
+    f.write(buf.getvalue())
+buf.close()
+
+
 #%% 5.3 GOLEM hydrothermal simulations
 
 #%% 5.3.1 Rock and fluid properties
@@ -719,3 +747,33 @@ golem_final_time_octree_tet = max(golem_results_octree_tet.nodes_by_time.keys(),
 plot_variable_at_a_time(golem_results_octree_tet, "T", time=golem_final_time_octree_tet, cmap="coolwarm", show_edges=True)
 plot_variable_at_a_time(golem_results_octree_tet, "p", time=golem_final_time_octree_tet, cmap="coolwarm", show_edges=True)
 
+#%% 5.3.5 GOLEM: generated hydrothermal problem (octree-informed mesh)
+
+# Use the same rock, fluid, boundary and time controls as the other generated
+# octree simulations so the results can be compared on the same footing.
+golem_problem_octree_informed = GolemHydrothermalProblemBuilder(
+    mesh_results=mesh_octree_informed,
+    geomodel_result=structural_model_result_octree,
+    rock_properties=octree_rock_properties,
+    fluid=octree_fluid,
+    p_top=0.0,
+    p_bottom=1.0e6,
+    t_top=10.0,
+    t_bottom=60.0,
+    end_time=5e11,
+    num_steps=3,
+)
+
+# Run the simulation
+golem_results_octree_informed = run_simulation_golem(
+    problem=golem_problem_octree_informed,
+    image_name=golem_image,
+    workspace_dir=os.path.join(octree_golem_workspace, "informed"),
+    nproc=4,
+    stream_output=True,
+)
+
+# Plot the simulation results
+golem_final_time_octree_informed = max(golem_results_octree_informed.nodes_by_time.keys(), key=float)
+plot_variable_at_a_time(golem_results_octree_informed, "T", time=golem_final_time_octree_informed, cmap="coolwarm", show_edges=True)
+plot_variable_at_a_time(golem_results_octree_informed, "p", time=golem_final_time_octree_informed, cmap="coolwarm", show_edges=True)

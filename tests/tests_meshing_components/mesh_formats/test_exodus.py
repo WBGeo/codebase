@@ -279,6 +279,12 @@ class TestExodusTypeFor(unittest.TestCase):
     def test_octree(self):
         self.assertEqual(exodus_type_for(self._mesh_with_type(ObjectMeshType.OCTREE)), MeshType.IMPLICIT)
 
+    def test_octree_informed(self):
+        self.assertEqual(
+            exodus_type_for(self._mesh_with_type(ObjectMeshType.OCTREE_INFORMED)),
+            MeshType.IMPLICIT,
+        )
+
     def test_unknown_type_raises(self):
         # A mesh type the exporter does not know must not
         # silently be exported as unstructured.

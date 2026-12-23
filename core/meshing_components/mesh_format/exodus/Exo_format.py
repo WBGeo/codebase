@@ -33,9 +33,10 @@ _OBJECT_TO_EXODUS_TYPE = {
     ObjectMeshType.IMPLICIT: MeshType.IMPLICIT,
     ObjectMeshType.STRUCTURED: MeshType.STRUCTURED,
     ObjectMeshType.UNSTRUCTURED: MeshType.UNSTRUCTURED,
-    # All three octree mesh variants use volume-only blocks with named node sets.
+    # Both octree meshing approaches use volume-only blocks with named node sets.
     # This includes the mixed hexahedral/tetrahedral/pyramidal mesh.
     ObjectMeshType.OCTREE: MeshType.IMPLICIT,
+    ObjectMeshType.OCTREE_INFORMED: MeshType.IMPLICIT,
 }
 
 
@@ -964,7 +965,7 @@ class ExodusInput:
         if self.mesh_type in (MeshType.STRUCTURED, MeshType.IMPLICIT):
             volume_blocks = list(all_blocks)
             provenance = getattr(self.mesh, "mesh_type", None)
-            if provenance == ObjectMeshType.OCTREE:
+            if provenance in (ObjectMeshType.OCTREE, ObjectMeshType.OCTREE_INFORMED):
                 side_sets = self.build_side_sets_from_elements(
                     volume_blocks, boundary_node_sets=self.mesh.point_sets or {},
                 )
@@ -1903,7 +1904,8 @@ def export_mesh_results_to_exodus(
         If True, preserve the original physical blocks and write volume-only
         "geological_layer" and "block_id" cell variables. If each physical
         block belongs to one lithology, also write native Exodus assemblies
-        grouping the blocks by geology for ParaView selection. No extra
+        grouping physical block IDs by geology for material assignment or
+        visualization in compatible readers. No extra
         lithology element sets are written unless explicitly requested.
         The default adds none of these metadata.
 

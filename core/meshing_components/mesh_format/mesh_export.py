@@ -15,7 +15,7 @@ from core.meshing_components.mesh_format.stl.STL_format import export_mesh_resul
 from core.meshing_components.mesh_format.vtk.VTK_format import export_mesh_results_to_vtk
 from core.meshing_components.mesh_format.vtm.VTM_format import export_mesh_results_to_vtm
 from core.meshing_components.mesh_format.vtu.VTU_format import export_mesh_results_to_vtu
-from core.object_components import MeshResults
+from core.object_components import MeshResults, MeshType
 from core import workbench_palette as palette
 
 """
@@ -60,7 +60,16 @@ def export_mesh_results(mesh: MeshResults, format: MeshFormatType_A = MeshFormat
   elif format == MeshFormatType.Exodus:
     # Export path from the mesh's own recorded type (unstructured if unset;
     # unknown types raise) -- see exodus_type_for.
-    return export_mesh_results_to_exodus(mesh, type=exodus_type_for(mesh))
+    # Mixed octree elements belonging to one geological unit occupy distinct
+    # physical Exodus blocks. Include the existing geological mapping in
+    # user-facing exports without changing block IDs or solver-internal exports.
+    grouped = (
+      mesh.mesh_type == MeshType.OCTREE
+      and "geological_layer" in (mesh.cell_data or {})
+    )
+    return export_mesh_results_to_exodus(
+      mesh, type=exodus_type_for(mesh), group_by_lithology=grouped
+    )
   elif format == MeshFormatType.Feflow:
     return export_mesh_results_to_feflow(mesh)
   elif format == MeshFormatType.Gmsh:

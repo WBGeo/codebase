@@ -232,15 +232,14 @@ def check_mesh_has_known_type(mesh_results: MeshResults) -> None:
             "test), set mesh_type explicitly to one of MeshType's members."
         )
 
-    # Check both tags for compatibility with direct octree meshes saved
-    # before OCTREE was introduced. The Medit/SfePy path is not a supported
-    # solver path for the hex/tet/pyramid transition mesh.
+    # Both octree approaches can use the implicit conversion path, but the
+    # Medit/SfePy solver does not support hex/tet/pyramid transition meshes.
     if mesh_results.mesh_type in (MeshType.OCTREE, MeshType.OCTREE_INFORMED):
         kinds = {block.type for block in mesh_results.elements if len(block.data)}
         if kinds and kinds not in ({"hexahedron"}, {"tetra"}):
             raise ValueError(
                 "SfePy requires a pure hexahedral or pure tetrahedral octree mesh; "
-                f"found {', '.join(sorted(kinds))}. Use GOLEM for mixed octree "
+                f"found {', '.join(sorted(kinds))}. Use custom GOLEM for mixed octree "
                 "meshes, or select mesh_type='hex' or 'tet' in create_octree_mesh."
             )
 

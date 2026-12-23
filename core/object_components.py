@@ -161,8 +161,9 @@ class MeshType(StrEnum):
     Which meshing component produced a MeshResults -- the mesh generation
     approaches available (create_implicit_structured_mesh,
     create_structured_mesh_data, create_unstructured_mesh_data, and
-    create_octree_mesh for models on an OctreeGrid). OCTREE denotes the
-    direct conforming octree mesh (hex, mix or tet). Set
+    create_octree_mesh and create_octree_informed_structured_mesh for models on
+    an OctreeGrid). OCTREE denotes direct conforming octree meshes;
+    OCTREE_INFORMED denotes the size-controlled, rectilinear mesh. Set
     automatically by each of those on the MeshResults they return, so
     downstream consumers (e.g. SfepyHydrothermalProblemBuilder) can read a
     mesh's own provenance instead of requiring it to be passed separately
@@ -172,16 +173,15 @@ class MeshType(StrEnum):
     STRUCTURED = "structured"
     UNSTRUCTURED = "unstructured"
     OCTREE = "octree"
-    # Compatibility alias for downstream code importing the former enum member.
-    # This is not a distinct mesh type or a selectable meshing component.
-    OCTREE_INFORMED = "octree"
+    # Preserve the original value for saved meshes and workflows.
+    OCTREE_INFORMED = "octree_informed"
 
 MeshTypeType = typing.Annotated[
     MeshType,
     AnnotatedScriptType(
         name="MeshType",
         identifier="MeshTypeType",
-        controlled="Select|implicit|structured|unstructured|octree",
+        controlled="Select|implicit|structured|unstructured|octree_informed|octree",
         color=palette.PARAMETER,
     ),
 ]
@@ -227,7 +227,8 @@ class MeshResults(BaseModel):
     mesh_type : MeshType, optional
         Which meshing component produced this mesh -- set automatically by
         create_implicit_structured_mesh/create_structured_mesh_data/
-        create_unstructured_mesh_data/create_octree_mesh. None for manually-constructed
+        create_unstructured_mesh_data/create_octree_informed_structured_mesh/
+        create_octree_mesh. None for manually-constructed
         MeshResults (e.g. in tests) that don't need that provenance.
     """
 

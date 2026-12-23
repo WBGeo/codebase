@@ -3,11 +3,12 @@ import os
 import pandas as pd
 import pytest
 
-from core.object_components import InputData_StructuralElements, InputData_FaultElements
+from core.object_components import InputData_StructuralElements, InputData_FaultElements, MeshType
 from core.structural_modeling_components import general, general_faults
 from core.structural_modeling_components.structural_objects.grids.grid_classes import OctreeGrid, RegularGrid
 from core.meshing_components.implicit.export_implicit import create_implicit_structured_mesh
 from core.meshing_components.implicit.implic_octree import create_octree_mesh
+from core.meshing_components.implicit.octree_informed import create_octree_informed_structured_mesh
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MODEL1_DATA_DIR = os.path.join(REPO_ROOT, "examples/synthetic_examples/model1/input_data/geological_data")
@@ -104,11 +105,21 @@ def model1_octree_structural_result():
     return general.compute_structural_model(frame, extract_meshes=False, verbose=False)
 
 
-@pytest.fixture(scope="module", params=["hex", "tet"])
+@pytest.fixture(scope="module", params=["hex", "tet", "informed"])
 def model1_octree_mesh(request, model1_octree_structural_result):
-    """Pure conforming octree meshes accepted by both simulation backends."""
-    return create_octree_mesh(model1_octree_structural_result, mesh_type=request.param,
-                              min_angle_degrees=20, max_aspect_ratio=2)
+    """Both direct pure topologies and the original size-controlled mesh."""
+    if request.param == "informed":
+        mesh = create_octree_informed_structured_mesh(
+            model1_octree_structural_result, n_cells_x=8, n_cells_y=8, n_cells_z=8
+        )
+        assert mesh.mesh_type is MeshType.OCTREE_INFORMED
+    else:
+        mesh = create_octree_mesh(
+            model1_octree_structural_result, mesh_type=request.param,
+            min_angle_degrees=20, max_aspect_ratio=2,
+        )
+        assert mesh.mesh_type is MeshType.OCTREE
+    return mesh
 
 
 @pytest.fixture(scope="module")

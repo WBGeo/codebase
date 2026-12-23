@@ -50,6 +50,32 @@ def _supported_mesh_types_text() -> str:
     """The accepted mesh types for error messages, e.g. 'implicit, octree_informed, ...'."""
     return ", ".join(sorted(t.value for t in GOLEM_SUPPORTED_MESH_TYPES))
 
+def check_golem_mesh_type(mesh_results: MeshResults) -> None:
+    """Validate provenance without imposing generated-workflow topology restrictions."""
+    if mesh_results.mesh_type not in GOLEM_SUPPORTED_MESH_TYPES:
+        raise ValueError(
+            f"GOLEM requires a mesh of type {_supported_mesh_types_text()}; "
+            f"got {mesh_results.mesh_type!r}."
+        )
+
+
+def check_golem_generated_mesh_type(mesh_results: MeshResults) -> None:
+    """Generated hydrothermal inputs support pure hex or pure tet octree meshes.
+
+    Mixed topologies remain available through the custom GOLEM workflow;
+    that workflow lets users configure the element blocks and materials.
+    """
+    check_golem_mesh_type(mesh_results)
+    if mesh_results.mesh_type in (MeshType.OCTREE, MeshType.OCTREE_INFORMED):
+        kinds = {b.type for b in mesh_results.elements if len(b.data)}
+        if kinds and kinds not in ({"hexahedron"}, {"tetra"}):
+            raise ValueError(
+                "Generated GOLEM hydrothermal inputs require a pure hexahedral "
+                "or pure tetrahedral octree mesh. Use Build GOLEM Custom Problem "
+                f"for mixed octree meshes (found {', '.join(sorted(kinds))})."
+            )
+
+
 class GolemFaultProperties(RockUnitProperties):
     """Properties placed directly on a 2D fault element block."""
     name: str = "fault"
@@ -164,11 +190,8 @@ class GolemCustomBuilder:
                     raise ValueError("mesh_file_name must be a file name, not a path.")
 
         for mesh in (self.mesh_results, self.mesh1, self.mesh2):
-            if mesh is not None and mesh.mesh_type not in GOLEM_SUPPORTED_MESH_TYPES:
-                raise ValueError(
-                    f"Custom GOLEM input requires a WBGeo mesh of type "
-                    f"{_supported_mesh_types_text()}; got {mesh.mesh_type!r}."
-                )
+            if mesh is not None:
+                check_golem_mesh_type(mesh)
 
     def referenced_meshes(self):
         """Return placeholder -> MeshResults for meshes used by the custom input."""
@@ -300,6 +323,12 @@ class GolemCustomBuilder:
 # are migrated to MOOSE's Executioner; DefaultNonlinearConvergence owns them.
 DTMIN_FRACTION = 1000.0
 
+# MOOSE Executioner convergence tolerances take precedence over PETSc SNES.
+# Keep the agreed absolute residual threshold: time steps starting near
+# steady state can stagnate when a much tighter absolute tolerance prevents
+# convergence from being recognized.
+NL_ABS_TOL = 1e-8
+
 _SNES_EXECUTIONER_OPTIONS = {
     "-snes_atol": "nl_abs_tol",
     "-snes_rtol": "nl_rel_tol",
@@ -345,7 +374,8 @@ class GolemHydrothermalProblemBuilder:
     """Generate one coupled thermal-hydraulic GOLEM input file.
 
     The Exodus block numbering is assumed to follow ``mesh_results.elements``.
-    Implicit, structured and unstructured WBGeo meshes are accepted.
+    Implicit, structured, unstructured and pure hex/tet octree meshes are
+    accepted. Mixed octree meshes use the custom GOLEM workflow.
     Three-dimensional blocks are rock units. Any exported two-dimensional
     material blocks are faults and receive ``material_type = frac``. For an
     unstructured mesh, WBGeo's six trailing exterior-boundary blocks are not
@@ -386,11 +416,7 @@ class GolemHydrothermalProblemBuilder:
     use_supg: bool = True
 
     def __post_init__(self) -> None:
-        if self.mesh_results.mesh_type not in GOLEM_SUPPORTED_MESH_TYPES:
-            raise ValueError(
-                f"GOLEM requires a mesh of type {_supported_mesh_types_text()}; "
-                f"got {self.mesh_results.mesh_type!r}."
-            )
+        check_golem_generated_mesh_type(self.mesh_results)
         if self.num_steps < 1:
             raise ValueError("num_steps must be >= 1")
 
@@ -503,21 +529,7 @@ class GolemHydrothermalProblemBuilder:
     @staticmethod
     def _material(name: str, block_id: int, props: RockUnitProperties,
                   fluid: FluidProperties, fracture: bool = False,
-                  use_supg: bool = False,
-                  block_ids: Optional[List[int]] = None,
-                  material_name: Optional[str] = None) -> str:
-        # Keep the first physical block ID as the suffix for all constant
-        # property user objects. The regular builder still emits the same
-        # singleton material name, block restriction and user object names.
-        ids = [block_id] if block_ids is None else list(block_ids)
-        if not ids or ids[0] != block_id or len(set(ids)) != len(ids):
-            raise ValueError("Material blocks must be unique and start with block_id")
-        if fracture and len(ids) != 1:
-            raise ValueError("Fault material blocks must be assigned individually")
-        block_expression = str(block_id) if len(ids) == 1 else (
-            "'" + " ".join(str(i) for i in ids) + "'"
-        )
-        section_name = material_name or f"block_{block_id}"
+                  use_supg: bool = False) -> str:
         fracture_lines = ""
         if fracture:
             fracture_lines = (
@@ -525,9 +537,9 @@ class GolemHydrothermalProblemBuilder:
                 f"\n    fracture_aperture_uo = fracture_aperture_{block_id}"
             )
         material_type = "GolemMaterialTHSUPG" if use_supg else "GolemMaterialTH"
-        return f"""  [./{section_name}]
+        return f"""  [./block_{block_id}]
     type = {material_type}
-    block = {block_expression}{fracture_lines}
+    block = {block_id}{fracture_lines}
     porosity_initial = {props.porosity!r}
     porosity_uo = porosity_{block_id}
     permeability_initial = {props.permeability!r}
@@ -636,7 +648,7 @@ class GolemHydrothermalProblemBuilder:
         )
         coupled_solver = (
             "fgmres 1.0e-12 50 newtonls basic "
-            "1.0e-04 0 100"
+            f"{NL_ABS_TOL:.0e} 0 100"
         )
         coupled_options, coupled_solver, nonlinear_executioner = (
             _split_petsc_convergence_options(coupled_options, coupled_solver)
@@ -1062,7 +1074,7 @@ class GolemSimpleReservoirBuilder:
         "-snes_stol -snes_max_it"
     )
     coupled_petsc_options_value: str = (
-        "fgmres 1e-12 100 newtonls basic 1e-10 1e-4 0 1000"
+        f"fgmres 1e-12 100 newtonls basic {NL_ABS_TOL:.0e} 1e-4 0 1000"
     )
     pressure_petsc_options_iname: str = (
         "-ksp_type -pc_type -pc_hypre_type"

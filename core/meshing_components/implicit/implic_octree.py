@@ -7,21 +7,54 @@ of every element. No extrusion, nonconforming or pure-prism modes.
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from enum import StrEnum
 from itertools import permutations, product
 from types import SimpleNamespace
+from typing import Annotated, Iterable, Sequence
 import logging
 
 import numpy as np
+import numpy.typing as npt
 import meshio
 
-from py_api_wbgeo.nodesapi import wbgeo_component
+from py_api_wbgeo.nodesapi import AnnotatedScriptType, wbgeo_component
 from core import workbench_palette as palette
 from core.meshing_components.explicit.unstructured.mesh_data import (
     build_point_sets, classify_boundary_nodes,
 )
 from core.meshing_components.pre_checks import pre_check_octree_grid
-from core.object_components import MeshResults, MeshType, StructuralModelResults
+from core.object_components import MeshResults, MeshType, StructuralModelResults, StructuralFrame
+from core.structural_modeling_components.structural_objects.grids.grid_classes import (
+    OctreeGrid, OctreeCells,
+)
 
+
+class OctreeElementType(StrEnum):
+    """Output element topology of the same conforming octree mesher."""
+
+    HEX = "hex"
+    TET = "tet"
+    MIX = "mix"
+
+
+OctreeElementTypeInput = Annotated[
+    OctreeElementType,
+    AnnotatedScriptType(
+        name="OctreeElementType",
+        identifier="OctreeElementType",
+        controlled="Select|hex|tet|mix",
+        color=palette.PARAMETER,
+    ),
+]
+
+# Each group consists of its topology, element connectivity and original
+# octree parent index; the latter is essential to preserving geological units.
+MeshGroup = tuple[str, npt.NDArray[np.int64], npt.NDArray[np.int64]]
+MeshGroups = list[MeshGroup]
+CellConnectivity = Iterable[tuple[str, npt.ArrayLike]]
+LatticePoint = Sequence[float]
+LeafKey = tuple[int, int, int, int]
+WorkingLeaves = dict[LeafKey, int]
 
 _LOG = logging.getLogger(__name__)
 _CORNERS = ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0),
@@ -30,22 +63,27 @@ _WIDTH = {"hexahedron": 8, "tetra": 4, "pyramid": 5}
 
 # Meshio face connectivity: used by both conformity and angle checks.
 _CELL_FACES = {
-    "tetra": ((0,1,2),(0,3,1),(1,3,2),(2,3,0)),
-    "pyramid": ((0,1,2,3),(0,4,1),(1,4,2),(2,4,3),(3,4,0)),
-    "hexahedron": ((0,1,2,3),(4,7,6,5),(0,4,5,1),(1,5,6,2),
-                   (2,6,7,3),(3,7,4,0)),
+    "tetra": ((0, 1, 2), (0, 3, 1), (1, 3, 2), (2, 3, 0)),
+    "pyramid": ((0, 1, 2, 3), (0, 4, 1), (1, 4, 2), (2, 4, 3), (3, 4, 0)),
+    "hexahedron": ((0, 1, 2, 3), (4, 7, 6, 5), (0, 4, 5, 1), (1, 5, 6, 2),
+                   (2, 6, 7, 3), (3, 7, 4, 0)),
 }
-_BALANCE_DIRECTIONS = tuple(v for v in product((-1,0,1),repeat=3)
-                            if v!=(0,0,0))
+_BALANCE_DIRECTIONS = tuple(v for v in product((-1, 0, 1), repeat=3)
+                            if v != (0, 0, 0))
 
-def _mid(a, b):
+
+def _mid(a: LatticePoint, b: LatticePoint) -> tuple[float, ...]:
     return tuple((x + y) * 0.5 for x, y in zip(a, b))
 
-def _line(a, b):
+
+def _line(a: LatticePoint, b: LatticePoint) -> tuple[int, tuple[float, ...]]:
     axis = next(k for k in range(3) if a[k] != b[k])
     return axis, tuple(a[k] for k in range(3) if k != axis)
 
-def _leaf_geometry(grid, cells):
+
+def _leaf_geometry(
+    grid: OctreeGrid, cells: OctreeCells | SimpleNamespace
+) -> tuple[list[list[int]], list[list[int]], list[int], list[int]]:
     levels = np.asarray(cells.level, dtype=np.int64)
     ijk = np.asarray(cells.ijk, dtype=np.int64)
     if (levels.ndim != 1 or not len(levels) or ijk.shape != (len(levels), 3)
@@ -70,7 +108,11 @@ def _leaf_geometry(grid, cells):
             t *= 2
     return lo.tolist(), hi.tolist(), sizes.tolist(), resolution.tolist()
 
-def _face_tiles(lo, hi, sizes, resolution, max_level):
+
+def _face_tiles(
+    lo: list[list[int]], hi: list[list[int]], sizes: list[int],
+    resolution: list[int], max_level: int,
+) -> tuple[list[tuple[int, list[tuple[int, ...]], tuple[tuple[int, bool], ...]]], list[bool]]:
     """Match opposite dyadic faces, then include every edge junction.
 
     A tile is an actual face overlap, not a resampling to the finest grid.
@@ -88,9 +130,12 @@ def _face_tiles(lo, hi, sizes, resolution, max_level):
     lines = defaultdict(set)
     coverage = defaultdict(int)
 
-    def tile(d, p, a, b, c, e, owners):
+    def tile(
+        d: int, p: int, a: int, b: int, c: int, e: int,
+        owners: tuple[tuple[int, bool], ...],
+    ) -> None:
         corners = []
-        for x, y in ((a,c), (b,c), (b,e), (a,e)):
+        for x, y in ((a, c), (b, c), (b, e), (a, e)):
             pt = [0, 0, 0]
             pt[d], pt[(d+1)%3], pt[(d+2)%3] = p, x, y
             corners.append(tuple(pt))
@@ -101,41 +146,41 @@ def _face_tiles(lo, hi, sizes, resolution, max_level):
             key = _line(x, y)
             lines[key].update((x[key[0]], y[key[0]]))
 
-    for (d,p), (minus,plus) in planes.items():
+    for (d, p), (minus, plus) in planes.items():
         if p == 0 or p == resolution[d]:
-            for i,a,b,c,e in minus+plus:
-                tile(d,p,a,b,c,e,((i,p==0),))
+            for i, a, b, c, e in minus+plus:
+                tile(d, p, a, b, c, e, ((i, p == 0),))
             continue
-        for side, other, inward in ((minus,plus,True), (plus,minus,False)):
-            lookup = {(a,c,b-a): i for i,a,b,c,e in other}
-            for i,a,b,c,e in side:
+        for side, other, inward in ((minus, plus, True), (plus, minus, False)):
+            lookup = {(a, c, b-a): i for i, a, b, c, e in other}
+            for i, a, b, c, e in side:
                 s = t = b-a
                 while t <= 2**max_level:
-                    hit = lookup.get((a//t*t,c//t*t,t))
+                    hit = lookup.get((a//t*t, c//t*t, t))
                     if hit is not None:
                         if t > s or inward:
-                            tile(d,p,a,b,c,e,((i,inward),(hit,not inward)))
+                            tile(d, p, a, b, c, e, ((i, inward), (hit, not inward)))
                         break
                     t *= 2
 
-    for i, (a,b,s) in enumerate(zip(lo,hi,sizes)):
+    for i, (a, b, s) in enumerate(zip(lo, hi, sizes)):
         for d in range(3):
-            for p in (a[d],b[d]):
-                if coverage[i,d,p] != s*s:
+            for p in (a[d], b[d]):
+                if coverage[i, d, p] != s*s:
                     raise ValueError("Incomplete or overlapping octree face coverage")
 
-    lines = {k: sorted(v) for k,v in lines.items()}
+    lines = {k: sorted(v) for k, v in lines.items()}
     polygons = []
     counts = [0]*len(lo)
     regular = [True]*len(lo)
-    for d,corners,owners in tiles:
+    for d, corners, owners in tiles:
         polygon = []
-        for x,y in zip(corners,corners[1:]+corners[:1]):
-            key = _line(x,y)
+        for x, y in zip(corners, corners[1:]+corners[:1]):
+            key = _line(x, y)
             axis = key[0]
             vals = lines[key]
-            vals = vals[bisect_left(vals,min(x[axis],y[axis])):
-                        bisect_right(vals,max(x[axis],y[axis]))]
+            vals = vals[bisect_left(vals, min(x[axis], y[axis])):
+                        bisect_right(vals, max(x[axis], y[axis]))]
             if x[axis] > y[axis]:
                 vals = vals[::-1]
             for val in vals[:-1]:
@@ -143,14 +188,15 @@ def _face_tiles(lo, hi, sizes, resolution, max_level):
                 p[axis] = val
                 polygon.append(tuple(p))
         polygons.append((d, polygon, owners))
-        for i,_ in owners:
+        for i, _ in owners:
             counts[i] += 1
             if len(polygon) != 4:
                 regular[i] = False
-    regular = [r and n==6 for r,n in zip(regular,counts)]
+    regular = [r and n == 6 for r, n in zip(regular, counts)]
     return polygons, regular
 
-def _quality_triangles(poly):
+
+def _quality_triangles(poly: list[LatticePoint]) -> list[tuple[LatticePoint, ...]]:
     """Split a regular square diagonally or use a centre fan at hanging edges.
 
     After 2:1 full-neighbour balance, boundary segments are at least half the
@@ -158,18 +204,24 @@ def _quality_triangles(poly):
     """
     if len(poly) == 4:
         # Match the diagonal of the regular six-tetra cube template.
-        return [(poly[0],poly[1],poly[2]), (poly[0],poly[2],poly[3])]
+        return [(poly[0], poly[1], poly[2]), (poly[0], poly[2], poly[3])]
     center = tuple((min(p[k] for p in poly) + max(p[k] for p in poly)) * 0.5
                    for k in range(3))
-    return [(p,q,center) for p,q in zip(poly,poly[1:]+poly[:1])]
+    return [(p, q, center) for p, q in zip(poly, poly[1:]+poly[:1])]
 
-def _cell_limit(max_cells):
-    if isinstance(max_cells,bool) or int(max_cells)!=max_cells or max_cells<=0:
+
+def _cell_limit(max_cells: int) -> int:
+    if isinstance(max_cells, bool) or int(max_cells) != max_cells or max_cells <= 0:
         raise ValueError("max_cells must be a positive integer")
     return int(max_cells)
 
-def limit_cartesian_hex_aspect_ratio(edges, max_aspect_ratio=None,
-                                     max_cells=2_000_000, axis_scale=None):
+
+def limit_cartesian_hex_aspect_ratio(
+    edges: Sequence[npt.ArrayLike],
+    max_aspect_ratio: float | None = None,
+    max_cells: int = 2_000_000,
+    axis_scale: npt.ArrayLike | None = None,
+) -> list[npt.NDArray[np.float64]]:
     """Refine tensor-product intervals without moving any original edge.
 
     The physical longest/shortest edge ratio of every rectangular hex is
@@ -186,7 +238,7 @@ def limit_cartesian_hex_aspect_ratio(edges, max_aspect_ratio=None,
     if any(len(w) == 0 or np.any(~np.isfinite(w)) or np.any(w <= 0) for w in widths):
         raise ValueError("Hex axis edges must be finite and strictly increasing")
 
-    def cell_count(counts):
+    def cell_count(counts: Iterable[int]) -> int:
         total = 1
         for n in counts:
             total *= int(n)
@@ -197,7 +249,7 @@ def limit_cartesian_hex_aspect_ratio(edges, max_aspect_ratio=None,
             )
         return total
 
-    def ratio(ws):
+    def ratio(ws: Sequence[np.ndarray]) -> float:
         # A tensor grid contains all combinations of one interval per axis.
         return max(float(ws[i].max() / ws[j].min())
                    for i in range(3) for j in range(3) if i != j)
@@ -244,7 +296,11 @@ def limit_cartesian_hex_aspect_ratio(edges, max_aspect_ratio=None,
     return refined
 
 
-def cartesian_hex_elements(grid, cells, max_cells=2_000_000, max_aspect_ratio=None):
+
+def cartesian_hex_elements(
+    grid: OctreeGrid, cells: OctreeCells, max_cells: int = 2_000_000,
+    max_aspect_ratio: float | None = None,
+) -> tuple[np.ndarray, MeshGroups]:
     """Axis-aligned conforming closure of the octree, with rectangular hexes.
 
     Every original leaf boundary coordinate is included in its global axis
@@ -257,52 +313,58 @@ def cartesian_hex_elements(grid, cells, max_cells=2_000_000, max_aspect_ratio=No
     longest/shortest physical edge ratio without moving original cuts.
     """
     max_cells=_cell_limit(max_cells)
-    lo,hi,sizes,_=_leaf_geometry(grid,cells)
-    edges=[np.asarray(sorted({a[d] for a in lo}|{b[d] for b in hi}),
+    lo, hi, sizes, _=_leaf_geometry(grid, cells)
+    edges=[np.asarray(sorted({a[d] for a in lo} | {b[d] for b in hi}),
                       dtype=np.int64) for d in range(3)]
     edges = limit_cartesian_hex_aspect_ratio(
         edges, max_aspect_ratio, max_cells, axis_scale=grid.finest_spacing,
     )
-    nx,ny,nz=(len(e)-1 for e in edges)
+    nx, ny, nz=(len(e)-1 for e in edges)
     total=nx*ny*nz
-    if total>max_cells:
+    if total > max_cells:
         raise ValueError(f"Conforming Cartesian mesh needs {total:,} hexahedra, "
                          f"exceeding max_cells={max_cells:,}")
     # Additional cuts can be fractional lattice coordinates. Do not cast
     # them to integers: that would alias cuts and corrupt parent membership.
-    cuts=[{value:i for i,value in enumerate(e)} for e in edges]
-    owner=np.full((nx,ny,nz),-1,dtype=np.int64)
-    for i,(a,b) in enumerate(zip(lo,hi)):
-        sub=tuple(slice(cuts[d][a[d]],cuts[d][b[d]]) for d in range(3))
+    cuts=[{value:i for i, value in enumerate(e)} for e in edges]
+    owner=np.full((nx, ny, nz), -1, dtype=np.int64)
+    for i, (a, b) in enumerate(zip(lo, hi)):
+        sub=tuple(slice(cuts[d][a[d]], cuts[d][b[d]]) for d in range(3))
         owner[sub]=i
-    if np.any(owner<0):
+    if np.any(owner < 0):
         raise ValueError("Cartesian closure does not cover the octree domain")
-    x,y,z=np.meshgrid(*edges,indexing="ij")
-    nodes=np.column_stack((x.ravel(),y.ravel(),z.ravel())).astype(float)
+    x, y, z=np.meshgrid(*edges, indexing="ij")
+    nodes=np.column_stack((x.ravel(), y.ravel(), z.ravel())).astype(float)
     nodes=np.asarray(grid.origin)+nodes*np.asarray(grid.finest_spacing)
-    del x,y,z
-    indices=np.arange((nx+1)*(ny+1)*(nz+1),dtype=np.int64).reshape(nx+1,ny+1,nz+1)
-    conn=np.column_stack([indices[:-1,:-1,:-1].ravel(),indices[1:,:-1,:-1].ravel(),
-        indices[1:,1:,:-1].ravel(),indices[:-1,1:,:-1].ravel(),
-        indices[:-1,:-1,1:].ravel(),indices[1:,:-1,1:].ravel(),
-        indices[1:,1:,1:].ravel(),indices[:-1,1:,1:].ravel()])
-    _LOG.info("Cartesian all-hex: %d x %d x %d cells",nx,ny,nz)
-    return nodes,[("hexahedron",conn,owner.ravel())]
+    del x, y, z
+    indices=np.arange((nx+1)*(ny+1)*(nz+1), dtype=np.int64).reshape(nx+1, ny+1, nz+1)
+    conn=np.column_stack([indices[:-1, :-1, :-1].ravel(), indices[1:, :-1, :-1].ravel(),
+        indices[1:, 1:, :-1].ravel(), indices[:-1, 1:, :-1].ravel(),
+        indices[:-1, :-1, 1:].ravel(), indices[1:, :-1, 1:].ravel(),
+        indices[1:, 1:, 1:].ravel(), indices[:-1, 1:, 1:].ravel()])
+    _LOG.info("Cartesian all-hex: %d x %d x %d cells", nx, ny, nz)
+    return nodes, [("hexahedron", conn, owner.ravel())]
 
-def _split_working_leaves(leaves, selected, max_cells):
+
+def _split_working_leaves(
+    leaves: WorkingLeaves, selected: set[LeafKey], max_cells: int
+) -> None:
     """Split original or temporary leaves, keeping their original parent."""
-    if len(leaves)+7*len(selected)>max_cells:
+    if len(leaves)+7*len(selected) > max_cells:
         raise ValueError("Octree quality refinement exceeds max_cells")
     for key in sorted(selected):
-        s,x,y,z=key
-        if s<=1:
+        s, x, y, z=key
+        if s <= 1:
             raise ValueError("Cannot refine beyond original finest octree level")
         parent=leaves.pop(key)
         h=s//2
-        for i,j,k in product((0,1),repeat=3):
-            leaves[h,x+i*h,y+j*h,z+k*h]=parent
+        for i, j, k in product((0, 1), repeat=3):
+            leaves[h, x+i*h, y+j*h, z+k*h]=parent
 
-def _unbalanced_leaves(leaves,resolution,max_size):
+
+def _unbalanced_leaves(
+    leaves: WorkingLeaves, resolution: list[int], max_size: int
+) -> set[LeafKey]:
     """Find coarse leaves more than one level above any touching leaf.
 
     Small grids use a temporary finest-lattice owner map; sparse ancestor
@@ -310,67 +372,76 @@ def _unbalanced_leaves(leaves,resolution,max_size):
     Both paths include faces, edges and corners (26-neighbour balance).
     """
     keys=list(leaves)
-    if max_size<4:
+    if max_size < 4:
         return set()
-    if int(np.prod(resolution,dtype=object))<=4_000_000:
-        owner=np.empty(resolution,dtype=np.int32)
-        levels=np.empty(len(keys),dtype=np.int16)
-        for i,(s,x,y,z) in enumerate(keys):
-            owner[x:x+s,y:y+s,z:z+s]=i
+    if int(np.prod(resolution, dtype=object)) <= 4_000_000:
+        owner=np.empty(resolution, dtype=np.int32)
+        levels=np.empty(len(keys), dtype=np.int16)
+        for i, (s, x, y, z) in enumerate(keys):
+            owner[x:x+s, y:y+s, z:z+s]=i
             levels[i]=s.bit_length()-1
-        marked=np.zeros(len(keys),dtype=bool)
+        marked=np.zeros(len(keys), dtype=bool)
         for delta in _BALANCE_DIRECTIONS:
             # One orientation per opposite pair suffices.
-            if next(v for v in delta if v)!=1:
+            if next(v for v in delta if v) != 1:
                 continue
-            a=tuple(slice(0,-1) if d==1 else slice(1,None) if d==-1 else slice(None)
+            a=tuple(slice(0, -1) if d == 1 else slice(1, None) if d == -1 else slice(None)
                     for d in delta)
-            b=tuple(slice(1,None) if d==1 else slice(0,-1) if d==-1 else slice(None)
+            b=tuple(slice(1, None) if d == 1 else slice(0, -1) if d == -1 else slice(None)
                     for d in delta)
-            left,right=owner[a],owner[b]
+            left, right=owner[a], owner[b]
             diff=levels[left]-levels[right]
-            marked[left[diff>1]]=True
-            marked[right[diff< -1]]=True
+            marked[left[diff > 1]]=True
+            marked[right[diff < -1]]=True
         return {keys[i] for i in np.flatnonzero(marked)}
 
     marked=set()
-    for s,x,y,z in keys:
-        if s*4>max_size:
+    for s, x, y, z in keys:
+        if s*4 > max_size:
             continue
-        a=(x,y,z)
-        choices=tuple((v-1,v+s//2,v+s) for v in a)
+        a=(x, y, z)
+        choices=tuple((v-1, v+s//2, v+s) for v in a)
         for delta in _BALANCE_DIRECTIONS:
             point=tuple(choices[k][delta[k]+1] for k in range(3))
-            if any(p<0 or p>=resolution[k] for k,p in enumerate(point)):
+            if any(p < 0 or p >= resolution[k] for k, p in enumerate(point)):
                 continue
             t=4*s
-            while t<=max_size:
-                hit=(t,*(p//t*t for p in point))
+            while t <= max_size:
+                hit=(t, *(p//t*t for p in point))
                 if hit in leaves:
                     marked.add(hit)
                     break
-                t*=2
+                t *= 2
     return marked
 
-def _balance_working_leaves(leaves,resolution,max_size,max_cells):
+
+def _balance_working_leaves(
+    leaves: WorkingLeaves, resolution: list[int], max_size: int, max_cells: int
+) -> int:
     """2:1 face/edge/corner balancing, only on the temporary mesh geometry."""
     added=0
     while True:
-        bad=_unbalanced_leaves(leaves,resolution,max_size)
+        bad=_unbalanced_leaves(leaves, resolution, max_size)
         if not bad:
             return added
-        _split_working_leaves(leaves,bad,max_cells)
-        added+=7*len(bad)
+        _split_working_leaves(leaves, bad, max_cells)
+        added += 7*len(bad)
 
-def _working_cells(leaves,max_level):
+
+def _working_cells(
+    leaves: WorkingLeaves, max_level: int
+) -> tuple[SimpleNamespace, list[LeafKey], npt.NDArray[np.int64]]:
     keys=sorted(leaves)
-    level=np.asarray([max_level-(s.bit_length()-1) for s,*_ in keys],
+    level=np.asarray([max_level-(s.bit_length()-1) for s, *_ in keys],
                      dtype=np.int64)
-    ijk=np.asarray([(x//s,y//s,z//s) for s,x,y,z in keys],dtype=np.int64)
-    parents=np.asarray([leaves[k] for k in keys],dtype=np.int64)
-    return SimpleNamespace(level=level,ijk=ijk),keys,parents
+    ijk=np.asarray([(x//s, y//s, z//s) for s, x, y, z in keys], dtype=np.int64)
+    parents=np.asarray([leaves[k] for k in keys], dtype=np.int64)
+    return SimpleNamespace(level=level, ijk=ijk), keys, parents
 
-def _mesh_balanced_leaves(grid, cells, mode, max_cells):
+
+def _mesh_balanced_leaves(
+    grid: OctreeGrid, cells: OctreeCells | SimpleNamespace, mode: str, max_cells: int
+) -> tuple[np.ndarray, MeshGroups]:
     """Mesh working octree leaves using conforming tetra or mixed templates.
 
     Called after 2:1 balancing. Unaffected leaves give one hex (mixed) or
@@ -390,14 +461,14 @@ def _mesh_balanced_leaves(grid, cells, mode, max_cells):
     parents = defaultdict(list)
     generated = 0
 
-    def node(p):
+    def node(p: LatticePoint) -> int:
         key = tuple(p)
         if key not in ids:
             ids[key] = len(points)
             points.append(key)
         return ids[key]
 
-    def emit(kind, p, i):
+    def emit(kind: str, p: Sequence[LatticePoint], i: int) -> None:
         nonlocal generated
         generated += 1
         if generated > max_cells:
@@ -407,10 +478,10 @@ def _mesh_balanced_leaves(grid, cells, mode, max_cells):
 
     _LOG.info("Octree %s: %d leaves (%d conforming transition leaves)",
               mode, len(lo), sum(transition))
-    centers = [_mid(a,b) for a,b in zip(lo,hi)]
+    centers = [_mid(a, b) for a, b in zip(lo, hi)]
 
     # Unchanged templates for regular leaves.
-    for i, (a,b) in enumerate(zip(lo,hi)):
+    for i, (a, b) in enumerate(zip(lo, hi)):
         if transition[i]:
             continue
         if mode == "mixed":
@@ -425,13 +496,13 @@ def _mesh_balanced_leaves(grid, cells, mode, max_cells):
                 u = tuple(q)
                 q[p[1]] = b[p[1]]
                 v = tuple(q)
-                if sum(p[j] > p[k] for j in range(3) for k in range(j+1,3)) % 2:
-                    u,v = v,u
-                emit("tetra", [a,u,v,b], i)
+                if sum(p[j] > p[k] for j in range(3) for k in range(j+1, 3)) % 2:
+                    u, v = v, u
+                emit("tetra", [a, u, v, b], i)
 
     # Every shared tile is subdivided once; both owners use the same nodes.
     for _, polygon, owners in polygons:
-        active = [(i,inward) for i,inward in owners if transition[i]]
+        active = [(i, inward) for i, inward in owners if transition[i]]
         if not active:
             continue
         if mode == "tetra" or len(polygon) > 4:
@@ -439,29 +510,33 @@ def _mesh_balanced_leaves(grid, cells, mode, max_cells):
         else:
             faces = [tuple(polygon)]
         for f in faces:
-            for i,inward in active:
+            for i, inward in active:
                 base = list(f if inward else f[::-1])
-                emit("tetra" if len(base)==3 else "pyramid",
+                emit("tetra" if len(base) == 3 else "pyramid",
                      base + [centers[i]], i)
 
     groups = [
-        (kind, np.asarray(conn[kind],dtype=np.int64).reshape(-1,_WIDTH[kind]),
-         np.asarray(parents[kind],dtype=np.int64))
+        (kind, np.asarray(conn[kind], dtype=np.int64).reshape(-1, _WIDTH[kind]),
+         np.asarray(parents[kind], dtype=np.int64))
         for kind in _WIDTH if conn[kind]
     ]
     _LOG.info("Octree %s: %s", mode,
-              ", ".join(f"{kind}={len(c)}" for kind,c,_ in groups))
+              ", ".join(f"{kind}={len(c)}" for kind, c, _ in groups))
     return (np.asarray(grid.origin) + np.asarray(points) * np.asarray(grid.finest_spacing),
             groups)
 
-def _acute_angle(a,b):
-    """Distance from 0 or 180 degrees, treating a degenerate angle as zero."""
-    scale=np.linalg.norm(a,axis=1)*np.linalg.norm(b,axis=1)
-    result=np.ones(len(a),dtype=float)
-    np.divide(np.abs(np.einsum("ij,ij->i",a,b)),scale,out=result,where=scale>0)
-    return np.degrees(np.arccos(np.clip(result,0.0,1.0)))
 
-def element_min_angles(nodes, kind, connectivity, batch_size=65536):
+def _acute_angle(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Distance from 0 or 180 degrees, treating a degenerate angle as zero."""
+    scale=np.linalg.norm(a, axis=1)*np.linalg.norm(b, axis=1)
+    result=np.ones(len(a), dtype=float)
+    np.divide(np.abs(np.einsum("ij,ij->i", a, b)), scale, out=result, where=scale > 0)
+    return np.degrees(np.arccos(np.clip(result, 0.0, 1.0)))
+
+
+def element_min_angles(
+    nodes: npt.ArrayLike, kind: str, connectivity: npt.ArrayLike, batch_size: int = 65536,
+) -> np.ndarray:
     """Per-element minimum angle margin (degrees) for planar-faced cells.
 
     Measures BOTH face-corner angles and edge dihedral angles, taking
@@ -471,32 +546,35 @@ def element_min_angles(nodes, kind, connectivity, batch_size=65536):
     """
     if kind not in _CELL_FACES:
         raise ValueError(f"Unsupported angle-quality element type: {kind}")
-    nodes=np.asarray(nodes,dtype=float)
-    conn=np.asarray(connectivity,dtype=np.int64)
-    if conn.ndim!=2 or conn.shape[1]!=_WIDTH[kind]:
+    nodes=np.asarray(nodes, dtype=float)
+    conn=np.asarray(connectivity, dtype=np.int64)
+    if conn.ndim != 2 or conn.shape[1] != _WIDTH[kind]:
         raise ValueError(f"Invalid {kind} connectivity")
     faces=_CELL_FACES[kind]
-    neighbours=[(i,j) for i in range(len(faces)) for j in range(i)
-                if len(set(faces[i])&set(faces[j]))==2]
-    result=np.empty(len(conn),dtype=float)
-    for start in range(0,len(conn),batch_size):
+    neighbours=[(i, j) for i in range(len(faces)) for j in range(i)
+                if len(set(faces[i]) & set(faces[j])) == 2]
+    result=np.empty(len(conn), dtype=float)
+    for start in range(0, len(conn), batch_size):
         points=nodes[conn[start:start+batch_size]]
-        quality=np.full(len(points),90.0)
+        quality=np.full(len(points), 90.0)
         normals=[]
         for f in faces:
-            for j,k in enumerate(f):
-                a=points[:,f[j-1]]-points[:,k]
-                b=points[:,f[(j+1)%len(f)]]-points[:,k]
-                np.minimum(quality,_acute_angle(a,b),out=quality)
-            normals.append(np.cross(points[:,f[1]]-points[:,f[0]],
-                                    points[:,f[2]]-points[:,f[0]]))
-        for i,j in neighbours:
-            np.minimum(quality,_acute_angle(normals[i],normals[j]),out=quality)
+            for j, k in enumerate(f):
+                a=points[:, f[j-1]]-points[:, k]
+                b=points[:, f[(j+1)%len(f)]]-points[:, k]
+                np.minimum(quality, _acute_angle(a, b), out=quality)
+            normals.append(np.cross(points[:, f[1]]-points[:, f[0]],
+                                    points[:, f[2]]-points[:, f[0]]))
+        for i, j in neighbours:
+            np.minimum(quality, _acute_angle(normals[i], normals[j]), out=quality)
         result[start:start+len(points)]=quality
     return result
 
-def quality_leaf_elements(grid,cells,mode,min_angle_degrees=20.0,
-                          max_cells=2_000_000):
+
+def quality_leaf_elements(
+    grid: OctreeGrid, cells: OctreeCells, mode: str, min_angle_degrees: float = 20.0,
+    max_cells: int = 2_000_000,
+) -> tuple[np.ndarray, MeshGroups]:
     """Conforming adaptive tetra or mixed mesh with an explicit angle floor.
 
     First enforce 2:1 balance in all touching directions on a temporary
@@ -506,48 +584,51 @@ def quality_leaf_elements(grid,cells,mode,min_angle_degrees=20.0,
     floor is met. Every element inherits its ORIGINAL structural leaf.
     Raises rather than returning a below-threshold mesh if limits are met.
     """
-    if mode not in ("tetra","mixed"):
+    if mode not in ("tetra", "mixed"):
         raise ValueError("quality mode must be tetra or mixed")
     max_cells=_cell_limit(max_cells)
     threshold=float(min_angle_degrees)
-    if not np.isfinite(threshold) or not 0<threshold<90:
+    if not np.isfinite(threshold) or not 0 < threshold < 90:
         raise ValueError("min_angle_degrees must be between 0 and 90")
-    lo,hi,sizes,resolution=_leaf_geometry(grid,cells)
-    leaves={(s,*a):i for i,(s,a) in enumerate(zip(sizes,lo))}
-    if len(leaves)>max_cells:
+    lo, hi, sizes, resolution=_leaf_geometry(grid, cells)
+    leaves={(s, *a):i for i, (s, a) in enumerate(zip(sizes, lo))}
+    if len(leaves) > max_cells:
         raise ValueError("Original octree exceeds max_cells")
     for iteration in range(32):
-        added=_balance_working_leaves(leaves,resolution,2**grid.max_level,max_cells)
-        work,keys,original=_working_cells(leaves,grid.max_level)
+        added=_balance_working_leaves(leaves, resolution, 2**grid.max_level, max_cells)
+        work, keys, original=_working_cells(leaves, grid.max_level)
         _LOG.info("Quality %s pass %d: %d working leaves (%d added by balancing)",
-                  mode,iteration+1,len(keys),added)
-        nodes,groups=_mesh_balanced_leaves(grid,work,mode,max_cells)
+                  mode, iteration+1, len(keys), added)
+        nodes, groups=_mesh_balanced_leaves(grid, work, mode, max_cells)
         bad=set()
         actual=90.0
-        for kind,conn,parents in groups:
-            angles=element_min_angles(nodes,kind,conn)
+        for kind, conn, parents in groups:
+            angles=element_min_angles(nodes, kind, conn)
             if len(angles):
-                actual=min(actual,float(angles.min()))
-                bad.update(int(i) for i in np.unique(parents[angles<threshold-1e-8]))
+                actual=min(actual, float(angles.min()))
+                bad.update(int(i) for i in np.unique(parents[angles < threshold-1e-8]))
         if not bad:
-            _LOG.info("Quality %s: minimum angle margin %.3f degrees",mode,actual)
-            return nodes,[(k,a,original[p]) for k,a,p in groups]
+            _LOG.info("Quality %s: minimum angle margin %.3f degrees", mode, actual)
+            return nodes, [(k, a, original[p]) for k, a, p in groups]
         # If a failing fine leaf cannot be split, a coarser neighbour could
         # only affect it through its boundary tiling. Under 2:1 balancing
         # such fine templates already have regular boundary polygons.
         # Report the achieved angle rather than silently relaxing the floor.
-        splittable={keys[i] for i in bad if keys[i][0]>1}
-        if len(splittable)!=len(bad):
+        splittable={keys[i] for i in bad if keys[i][0] > 1}
+        if len(splittable) != len(bad):
             raise ValueError(f"Minimum angle {actual:.2f} degrees is below "
                              f"the requested {threshold:.2f} degrees at the "
                              "finest octree level. Try a lower angle threshold "
                              "or adjust the grid aspect ratio.")
-        del nodes,groups
-        _split_working_leaves(leaves,splittable,max_cells)
+        del nodes, groups
+        _split_working_leaves(leaves, splittable, max_cells)
     raise ValueError("Mesh quality refinement did not converge within 32 passes")
 
 
-def group_elements_by_lithology(groups, lithology):
+
+def group_elements_by_lithology(
+    groups: MeshGroups, lithology: npt.ArrayLike
+) -> list[tuple[int, str, np.ndarray, np.ndarray]]:
     """Organize mesh elements by original structural layer, then topology.
 
     Every element inherits the lithology of its existing original octree
@@ -583,7 +664,10 @@ def group_elements_by_lithology(groups, lithology):
             for kind, conn, parent_ids in blocks]
 
 
-def check_face_conformity(nodes, cell_blocks):
+
+def check_face_conformity(
+    nodes: npt.ArrayLike, cell_blocks: CellConnectivity
+) -> tuple[int, int]:
     """Check a mesh on a rectangular domain for unmatched internal faces.
 
     cell_blocks: iterable of (meshio cell type, connectivity array).
@@ -592,56 +676,60 @@ def check_face_conformity(nodes, cell_blocks):
     Returns (number of matched interior faces, number of exterior faces).
     Raises ValueError for unmatched internal or nonmanifold faces.
     """
-    nodes=np.asarray(nodes,dtype=float)
-    if nodes.ndim!=2 or nodes.shape[1]!=3 or not len(nodes):
+    nodes=np.asarray(nodes, dtype=float)
+    if nodes.ndim != 2 or nodes.shape[1] != 3 or not len(nodes):
         raise ValueError("Invalid nodes for face conformity check")
-    low,high=nodes.min(axis=0),nodes.max(axis=0)
-    tol=np.maximum(high-low,1.0)*1e-10
+    low, high=nodes.min(axis=0), nodes.max(axis=0)
+    tol=np.maximum(high-low, 1.0)*1e-10
     rows=defaultdict(list)
-    for kind,conn in cell_blocks:
+    for kind, conn in cell_blocks:
         if kind not in _CELL_FACES:
             raise ValueError(f"Unsupported cell type for conformity check: {kind}")
-        conn=np.asarray(conn,dtype=np.int64)
-        if conn.ndim!=2 or conn.shape[1]!=_WIDTH[kind]:
+        conn=np.asarray(conn, dtype=np.int64)
+        if conn.ndim != 2 or conn.shape[1] != _WIDTH[kind]:
             raise ValueError(f"Invalid {kind} connectivity")
-        if np.any(conn<0) or np.any(conn>=len(nodes)):
+        if np.any(conn < 0) or np.any(conn >= len(nodes)):
             raise ValueError(f"Invalid node index in {kind} connectivity")
         for f in _CELL_FACES[kind]:
-            rows[len(f)].append(np.sort(conn[:,f],axis=1))
+            rows[len(f)].append(np.sort(conn[:, f], axis=1))
     if not rows:
         raise ValueError("Cannot check an empty mesh")
     matched=exterior=0
     for chunks in rows.values():
-        unique,counts=np.unique(np.concatenate(chunks,axis=0),axis=0,return_counts=True)
-        if np.any(counts>2):
-            raise ValueError(f"Nonmanifold mesh: {np.count_nonzero(counts>2)} faces have more than two owners")
-        singles=unique[counts==1]
+        unique, counts=np.unique(np.concatenate(chunks, axis=0), axis=0, return_counts=True)
+        if np.any(counts > 2):
+            raise ValueError(f"Nonmanifold mesh: {np.count_nonzero(counts > 2)} faces have more than two owners")
+        singles=unique[counts == 1]
         xyz=nodes[singles]
-        boundary=np.any(np.all(np.abs(xyz-low)<=tol,axis=1)|
-                        np.all(np.abs(xyz-high)<=tol,axis=1),axis=1)
+        boundary=np.any(np.all(np.abs(xyz-low) <= tol, axis=1) |
+                        np.all(np.abs(xyz-high) <= tol, axis=1), axis=1)
         if np.any(~boundary):
             bad=xyz[np.flatnonzero(~boundary)[0]].mean(axis=0)
             raise ValueError(f"Nonconforming mesh: {np.count_nonzero(~boundary)} unmatched "
                              f"internal faces (example centre {bad.tolist()})")
-        matched+=int(np.count_nonzero(counts==2))
-        exterior+=len(singles)
-    return matched,exterior
+        matched += int(np.count_nonzero(counts == 2))
+        exterior += len(singles)
+    return matched, exterior
 
-def mesh_minimum_angle(nodes, cell_blocks):
+
+def mesh_minimum_angle(nodes: npt.ArrayLike, cell_blocks: CellConnectivity) -> dict[str, float]:
     """Minimum face/dihedral angle margin per cell type, in degrees."""
     minimum={}
-    for kind,conn in cell_blocks:
-        angles=element_min_angles(nodes,kind,conn)
+    for kind, conn in cell_blocks:
+        angles=element_min_angles(nodes, kind, conn)
         if len(angles):
-            minimum[kind]=min(minimum.get(kind,90.0),float(angles.min()))
+            minimum[kind]=min(minimum.get(kind, 90.0), float(angles.min()))
     return minimum
 
 
-def mesh_maximum_hex_aspect_ratio(nodes, cell_blocks, batch_size=65536):
+
+def mesh_maximum_hex_aspect_ratio(
+    nodes: npt.ArrayLike, cell_blocks: CellConnectivity, batch_size: int = 65536
+) -> float | None:
     """Return max longest/shortest physical edge ratio, or None without hexes."""
     nodes = np.asarray(nodes, dtype=float)
-    edges = ((0,1),(1,2),(2,3),(3,0),(4,5),(5,6),(6,7),(7,4),
-             (0,4),(1,5),(2,6),(3,7))
+    edges = ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4),
+             (0, 4), (1, 5), (2, 6), (3, 7))
     maximum = None
     for kind, conn in cell_blocks:
         if kind != "hexahedron":
@@ -660,7 +748,11 @@ def mesh_maximum_hex_aspect_ratio(nodes, cell_blocks, batch_size=65536):
 
 # WBGeo component and conversion to MeshResults.
 
-def _leaf_mesh_result(frame, nodes, groups, include_geological_layer=False) -> MeshResults:
+
+def _leaf_mesh_result(
+    frame: StructuralFrame, nodes: np.ndarray, groups: MeshGroups,
+    include_geological_layer: bool = False,
+) -> MeshResults:
     """Assign the original leaf IDs, grouping by lithology before topology."""
     grid = frame.grid
     lith = np.asarray(frame.lith_block, dtype=np.int64)
@@ -694,7 +786,10 @@ def _leaf_mesh_result(frame, nodes, groups, include_geological_layer=False) -> M
 
 
 @wbgeo_component(
-    description='Create a conforming hexahedral, mixed or tetrahedral mesh on the original octree geometry',
+    description=(
+        'Create a conforming hexahedral, mixed or tetrahedral mesh that '
+        'preserves geological boundaries resolved by the original octree'
+    ),
     title='Create Octree Mesh',
     color=palette.MESH,
     border_color=palette.BORDER,
@@ -706,7 +801,7 @@ def _leaf_mesh_result(frame, nodes, groups, include_geological_layer=False) -> M
 )
 def create_octree_mesh(
         geomodel_result: StructuralModelResults,
-        mesh_type: str = "hex",
+        mesh_type: OctreeElementTypeInput = OctreeElementType.HEX,
         min_angle_degrees: float = 25.0,
         max_cells: int = 2_000_000,
         max_aspect_ratio: float | None = None,
@@ -731,7 +826,11 @@ def create_octree_mesh(
         MeshResults with mesh_type MeshType.OCTREE, preserving original
         octree lithology IDs and boundary point sets. Mixed blocks are organized by lithology then topology
         and carry a shared geological_layer value for each geological unit.
-        All three modes resolve hanging nodes.
+        All three modes resolve hanging nodes and retain the resolved
+        geological interfaces. Unlike the independently sized octree-informed
+        mesh, they preserve leaf boundaries rather than sampling lithology at
+        new cell centres. Like other implicit meshers, they do not produce
+        explicit 2D fault elements or engineering objects.
 
     Raises:
         ValueError: Invalid flag, structural model, geometry, angle floor

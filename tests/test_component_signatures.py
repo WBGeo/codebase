@@ -116,6 +116,27 @@ class TestComponentSignatures(unittest.TestCase):
             raise AssertionError("Failures occurred: \n" + '\n'.join([str(e) for e in  MockBackendInstance.errors]))
 
 
+        # Both components must remain independently registered. Check the
+        # original informed input defaults, and the new direct-mesher dropdown.
+        components = MockBackendInstance.registered_components
+        direct = components["wbgeo::meshing_create_octree_mesh"]
+        informed = components["wbgeo::meshing_create_octree_informed_structured_mesh"]
+        direct_parameter = inspect.signature(direct).parameters["mesh_type"]
+        enum_type, *metadata = typing.get_args(direct_parameter.annotation)
+        self.assertEqual({value.value for value in enum_type}, {"hex", "tet", "mix"})
+        self.assertEqual(direct_parameter.default, "hex")
+        script_type = next(m for m in metadata if isinstance(m, AnnotatedScriptType))
+        self.assertEqual(script_type.kwargs["controlled"], "Select|hex|tet|mix")
+        params = inspect.signature(informed).parameters
+        self.assertEqual(
+            {name: params[name].default for name in (
+                "n_cells_x", "n_cells_y", "n_cells_z", "alpha", "max_growth"
+            )},
+            {"n_cells_x": 0, "n_cells_y": 0, "n_cells_z": 0,
+             "alpha": 0.7, "max_growth": 1.3},
+        )
+
+
 # typing.Union[A, B] / typing.Optional[A] have the origin typing.Union, PEP 604 unions (A | B) types.UnionType
 UNION_ORIGINS = (typing.Union, types.UnionType)
 
