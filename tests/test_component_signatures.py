@@ -53,7 +53,7 @@ class TestComponentSignatures(unittest.TestCase):
         # and reimporting it here (same save/evict/restore treatment as
         # cls.py_files below) makes this test's outcome independent of
         # collection/import order.
-        cls.py_files.append("py_api_wbgeo.smartcontrols")
+        cls.py_files.insert(0, "py_api_wbgeo.smartcontrols")
         # Save original module objects before evicting them, so teardown can restore
         # them and any already-imported function references remain valid.
         cls._saved_modules = {
