@@ -229,8 +229,9 @@ The component accepts the following parameters:
 -   **`earlier_results_variables`** *(optional)*: Variables to take from
     the earlier results, by their names there (e.g. `pore_pressure`,
     `temperature`, `disp_x`) or as `pressure` / `temperature`; empty for all
-    scalar nodal variables. Generated problems use only pressure and
-    temperature.
+    scalar nodal variables. Values stored per cell (e.g. the GOLEM
+    velocities `vx`, `vy`, `vz`) cannot be transferred. Generated problems
+    use only pressure and temperature.
 -   **`linear_solver`** *(optional)*: `"iterative"` (default) scales to
     large meshes; `"direct"` is exact but does not scale well --- use it
     for small or debug meshes.
@@ -321,8 +322,9 @@ The component accepts the following parameters:
 -   **`earlier_results_variables`** *(optional)*: Variables to take from
     the earlier results, by their names there (e.g. `pore_pressure`,
     `temperature`, `disp_x`) or as `pressure` / `temperature`; empty for all
-    scalar nodal variables. Generated problems use only pressure and
-    temperature.
+    scalar nodal variables. Values stored per cell (e.g. the GOLEM
+    velocities `vx`, `vy`, `vz`) cannot be transferred. Generated problems
+    use only pressure and temperature.
 
 In the codebase, the mesh is provided through an additional parameter:
 
@@ -402,8 +404,9 @@ Important inputs and controls in Workbench include:
 -   **`earlier_results_variables`** *(optional)*: Variables to take from
     the earlier results, by their names there (e.g. `pore_pressure`,
     `temperature`, `disp_x`) or as `pressure` / `temperature`; empty for all
-    scalar nodal variables. Generated problems use only pressure and
-    temperature.
+    scalar nodal variables. Values stored per cell (e.g. the GOLEM
+    velocities `vx`, `vy`, `vz`) cannot be transferred. Generated problems
+    use only pressure and temperature.
 
 In the codebase, the mesh is provided through an additional parameter:
 -   **`mesh_results`**: Mesh used by GOLEM (implicit, structured,
@@ -776,8 +779,9 @@ The component accepts the following parameters in the Workbench:
 -   **`earlier_results_variables`** *(optional)*: Variables to take from
     the earlier results, by their names there (e.g. `pore_pressure`,
     `temperature`, `disp_x`) or as `pressure` / `temperature`; empty for all
-    scalar nodal variables. Generated problems use only pressure and
-    temperature.
+    scalar nodal variables. Values stored per cell (e.g. the GOLEM
+    velocities `vx`, `vy`, `vz`) cannot be transferred. Generated problems
+    use only pressure and temperature.
 
 In the codebase, the builder takes the file content instead of a path,
 plus the mesh and the following additional parameters:

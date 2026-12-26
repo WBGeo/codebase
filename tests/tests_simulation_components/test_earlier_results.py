@@ -344,6 +344,23 @@ def test_all_scalar_variables_are_transferred_and_can_be_selected(caplog):
         earlier_values_for_mesh(earlier, fine, variables=["velocity"])
 
 
+@pytest.mark.parametrize("solver", ["golem", "sfepy"])
+def test_selecting_a_per_cell_variable_explains_why_it_is_not_transferred(solver):
+    earlier = _three_field_results(solver)
+    t = list(earlier.node_data_by_time)[-1]
+    earlier.cell_data_by_time = {t: {"vx": np.zeros(len(earlier.cells_by_time[t]))}}
+    fine = mesh_from_grid(box_grid((4, 3, 3), (100, 900, 100, 700, 100, 500)))
+
+    with pytest.raises(ValueError, match="Stored per cell: 'vx'. Only values at the nodes") as error:
+        earlier_values_for_mesh(earlier, fine, variables=["vx", "porosity"])
+    assert "no scalar nodal variable 'vx', 'porosity'" in str(error.value)
+    assert ("AuxVariable" in str(error.value)) is (solver == "golem")   # the hint is GOLEM specific
+
+    with pytest.raises(ValueError) as error:                            # unknown everywhere: no such note
+        earlier_values_for_mesh(earlier, fine, variables=["porosity"])
+    assert "per cell" not in str(error.value)
+
+
 def test_golem_files_hold_every_transferred_variable(tmp_path):
     from core.simulation_components.earlier_results import write_golem_csv_files
     earlier = _three_field_results()

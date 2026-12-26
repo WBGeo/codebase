@@ -464,6 +464,12 @@ temperature (a variable that is not selected keeps the builder's settings, e.g.
 only `temperature`: pressure from `p_top` / `p_bottom`); custom inputs get
 every transferred variable.
 
+Derived quantities can be transferred too, as long as the earlier simulation
+writes them as scalar values at the nodes. Quantities stored per cell, such as
+the velocities `vx`, `vy` and `vz` of the generated GOLEM problems, cannot be
+transferred, because they have no unique value at the nodes. In a custom GOLEM
+file, write such a quantity as a first-order Lagrange `AuxVariable` instead.
+
 Pressure and temperature pass between solvers (GOLEM `pore_pressure` and
 `temperature` correspond to SfePy `p` and `T`; `pressure` and `temperature`
 select them in both). Other variables keep the earlier solver's names. The

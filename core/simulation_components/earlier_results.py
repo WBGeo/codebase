@@ -109,6 +109,16 @@ def available_variables(results: SimulationResults, time: Optional[float] = None
     return sorted(k for k, v in node_data.items() if np.ndim(v) == 1)
 
 
+def _per_cell_message(names: List[str], solver: Optional[str]) -> str:
+    """Why variables the earlier simulation stores per cell cannot be transferred."""
+    message = (f" Stored per cell: {', '.join(repr(n) for n in names)}. Only values at the nodes can be "
+               f"transferred, because a value per cell is not unique at the nodes.")
+    if solver == "golem":
+        message += (" In a custom GOLEM file, write the quantity as a first-order Lagrange AuxVariable "
+                    "to get values at the nodes.")
+    return message
+
+
 def _select_fields(results: SimulationResults, t: float,
                    variables: Optional[Iterable[str]]) -> Dict[str, np.ndarray]:
     """Nodal fields of ``results`` at time ``t``, under common names (pressure,
@@ -126,10 +136,13 @@ def _select_fields(results: SimulationResults, t: float,
     if wanted:
         unknown = [v for v in wanted if v not in by_name]
         if unknown:
+            cell_data = (results.cell_data_by_time or {}).get(t) or {}
+            per_cell = [v for v in unknown if v in cell_data and v not in node_data]
             raise ValueError(
                 f"The earlier simulation has no scalar nodal variable {', '.join(repr(u) for u in unknown)}; "
                 f"available: {', '.join(sorted(scalar)) or 'none'}"
-                + (f" (not scalar: {', '.join(skipped)})" if skipped else "") + ".")
+                + (f" (not scalar: {', '.join(skipped)})" if skipped else "") + "."
+                + (_per_cell_message(per_cell, results.solver) if per_cell else ""))
         chosen = list(dict.fromkeys(by_name[v] for v in wanted))
     else:
         chosen = sorted(scalar)
