@@ -81,6 +81,9 @@ class ImplicitStructuredMeshTestCase(unittest.TestCase):
             geomodel_result=self.structural_model_result
         )
 
+        np.testing.assert_allclose(mesh_generated.hierarchy_extent, self.grid.extent)
+        np.testing.assert_allclose(mesh_generated.hierarchy_world_to_frame, np.eye(4))
+
         # CORE MeshResults wrapper
         mesh_gen_wrapped = MeshResults(
             nodes=mesh_generated.nodes,

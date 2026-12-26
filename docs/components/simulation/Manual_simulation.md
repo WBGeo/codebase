@@ -217,6 +217,21 @@ The component accepts the following parameters:
     hydrothermal builder.
 -   **`print_linear_residuals`** *(optional)*: Include the linear solver
     residuals in the solver output. Default `False`.
+-   **`earlier_results`** *(optional)*: Results of an earlier simulation
+    whose model contains this mesh, e.g. a coarser regional model (in a
+    script: `earlier_values=earlier_values_for_mesh(results, mesh)`).
+    Its pressure and temperature, evaluated at this mesh's nodes, become fixed values on all six faces (instead of the top/bottom values) and/or the initial state. See the
+    [hierarchical manual](../hierarchical/Manual_hierarchical.md).
+-   **`earlier_results_use`** *(optional)*: `initial_and_boundary`
+    (default), `initial_only` or `boundary_only`.
+-   **`earlier_results_time`** *(optional)*: Time step of the earlier
+    results to use; empty for the last one.
+-   **`earlier_results_variables`** *(optional)*: Variables to take from
+    the earlier results, by their names there (e.g. `pore_pressure`,
+    `temperature`, `disp_x`) or as `pressure` / `temperature`; empty for all
+    scalar nodal variables. Values stored per cell (e.g. the GOLEM
+    velocities `vx`, `vy`, `vz`) cannot be transferred. Generated problems
+    use only pressure and temperature.
 -   **`linear_solver`** *(optional)*: `"iterative"` (default) scales to
     large meshes; `"direct"` is exact but does not scale well --- use it
     for small or debug meshes.
@@ -295,6 +310,21 @@ The component accepts the following parameters:
     damage zone is a lithology with its own mesh group, referenced like any
     other: by number (`cells of group N`) or by name
     (`cells of group fault_damage_zone`, see [Mesh block names](#mesh-block-names)).
+-   **`earlier_results`** *(optional)*: Results of an earlier simulation
+    whose model contains this mesh, e.g. a coarser regional model (in a
+    script: `earlier_values=earlier_values_for_mesh(results, mesh)`).
+    The file reads the values from the `.npz` file named in the environment variable `WBGEO_EARLIER_VALUES_FILE` (`p`, `T`, other variables by their names). See the
+    [hierarchical manual](../hierarchical/Manual_hierarchical.md).
+-   **`earlier_results_use`** *(optional)*: `initial_and_boundary`
+    (default), `initial_only` or `boundary_only`.
+-   **`earlier_results_time`** *(optional)*: Time step of the earlier
+    results to use; empty for the last one.
+-   **`earlier_results_variables`** *(optional)*: Variables to take from
+    the earlier results, by their names there (e.g. `pore_pressure`,
+    `temperature`, `disp_x`) or as `pressure` / `temperature`; empty for all
+    scalar nodal variables. Values stored per cell (e.g. the GOLEM
+    velocities `vx`, `vy`, `vz`) cannot be transferred. Generated problems
+    use only pressure and temperature.
 
 In the codebase, the mesh is provided through an additional parameter:
 
@@ -362,6 +392,21 @@ Important inputs and controls in Workbench include:
 -   **`output_interval`**: Result-output frequency.
 -   **`print_linear_residuals`**: Include GOLEM's linear residuals in
     the solver output. Default `False`.
+-   **`earlier_results`** *(optional)*: Results of an earlier simulation
+    whose model contains this mesh, e.g. a coarser regional model (in a
+    script: `earlier_values=earlier_values_for_mesh(results, mesh)`).
+    Its pressure and temperature, evaluated at this mesh's nodes, become fixed values on all six faces (instead of the top/bottom values) and/or the initial state. See the
+    [hierarchical manual](../hierarchical/Manual_hierarchical.md).
+-   **`earlier_results_use`** *(optional)*: `initial_and_boundary`
+    (default), `initial_only` or `boundary_only`.
+-   **`earlier_results_time`** *(optional)*: Time step of the earlier
+    results to use; empty for the last one.
+-   **`earlier_results_variables`** *(optional)*: Variables to take from
+    the earlier results, by their names there (e.g. `pore_pressure`,
+    `temperature`, `disp_x`) or as `pressure` / `temperature`; empty for all
+    scalar nodal variables. Values stored per cell (e.g. the GOLEM
+    velocities `vx`, `vy`, `vz`) cannot be transferred. Generated problems
+    use only pressure and temperature.
 
 In the codebase, the mesh is provided through an additional parameter:
 -   **`mesh_results`**: Mesh used by GOLEM (implicit, structured,
@@ -722,13 +767,27 @@ The component accepts the following parameters in the Workbench:
     complete GOLEM/MOOSE `.i` file.
 -   **`print_linear_residuals`** *(optional)*: Include GOLEM's linear
     residuals in the solver output. Default `True`.
+-   **`earlier_results`** *(optional)*: Results of an earlier simulation
+    whose model contains this mesh, e.g. a coarser regional model (in a
+    script: `earlier_values=earlier_values_for_mesh(results, mesh)`).
+    The runner writes the values as `files/BC_<face>.csv` and `files/IC_<variable>.csv` (`IC_pressure.csv` for pore pressure) for the input file. See the
+    [hierarchical manual](../hierarchical/Manual_hierarchical.md).
+-   **`earlier_results_use`** *(optional)*: `initial_and_boundary`
+    (default), `initial_only` or `boundary_only`.
+-   **`earlier_results_time`** *(optional)*: Time step of the earlier
+    results to use; empty for the last one.
+-   **`earlier_results_variables`** *(optional)*: Variables to take from
+    the earlier results, by their names there (e.g. `pore_pressure`,
+    `temperature`, `disp_x`) or as `pressure` / `temperature`; empty for all
+    scalar nodal variables. Values stored per cell (e.g. the GOLEM
+    velocities `vx`, `vy`, `vz`) cannot be transferred. Generated problems
+    use only pressure and temperature.
 
 In the codebase, the builder takes the file content instead of a path,
 plus the mesh and the following additional parameters:
 
 -   **`input_file_contents`**: Complete text of the custom GOLEM/MOOSE
     `.i` file.
--   **`input_file_path`** *(optional)*: Path of the original `.i` file.
 -   **`mesh_results`** or **`mesh_file`**: The WBGeo mesh, or the path
     of an existing Exodus mesh file (see the table below).
 -   **`auxiliary_files_dir`** *(optional)*: Directory containing auxiliary
@@ -800,7 +859,6 @@ reservoir_auxiliary_files_dir = (
 
 model_transient = GolemCustomBuilder(
     input_file_contents=reservoir_input_trans,
-    input_file_path=reservoir_input_trans_path,
     auxiliary_files_dir=reservoir_auxiliary_files_dir,
     mesh_file=cwd
     + "/Groß_Schoenebeck/"
@@ -979,6 +1037,16 @@ folder right after the run, since the result already contains everything.
 
 
 ------------------------------------------------------------------------
+
+### Hierarchical models run outside WBGeo
+
+For a coarse or fine model that runs elsewhere (e.g. on a cluster), three
+components prepare the files and bring results back: **Export Transfer
+Points** (Meshing: where to sample the coarse simulation), **Export
+Transferred Values** (the `BC_` / `IC_` files of a fine model, without running
+it) and **Load GOLEM Results** (the Exodus output of a run outside WBGeo, e.g.
+as `earlier_results` of a finer model). See the
+[hierarchical manual](../hierarchical/Manual_hierarchical.md#running-a-level-outside-wbgeo).
 
 ## Visualisation and Inspection
 

@@ -20,7 +20,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from typing import Optional, Union
+from typing import Dict, Optional, Union
 from meshio import CellBlock
 
 import meshio
@@ -35,6 +35,7 @@ from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder im
     MESH_TYPE_CODES,
     enumerate_rock_units,
     is_custom_sfepy_builder,
+    EARLIER_VALUES_ENV,
 )
 from core.simulation_components.simulation_visualization.simulation_visualization import build_grid_from_class
 from py_api_wbgeo.nodesapi import BasicallyABufferedFile
@@ -140,6 +141,7 @@ def _run_sfepy_input_file(
     mesh_type_code: str,
     output_dir: Optional[str] = None,
     stream_output: bool = False,
+    extra_env: Optional[Dict[str, str]] = None,
 ) -> SfepyOutputType:
     """
     Run a generated SfePy input file against mesh_results and return
@@ -258,6 +260,7 @@ def _run_sfepy_input_file(
         env = dict(os.environ)
         env["SFEpy_OUTPUT_DIR"] = output_dir
         env["TEMP_MESH_FILE"] = tmp_mesh_path
+        env.update(extra_env or {})
 
         # Resolved to an absolute path since it's passed as an argument to
         # sys.executable below (a real file path, not a bare command name
@@ -400,6 +403,9 @@ def _run_hydrothermal_problem(
     pressure_file = _path("pressure.py") if builder.include_flow else None
     heat_file = _path("heat.py")
     velocity_npz = _path("velocity.npz") if builder.include_flow else None
+    earlier_npz = None
+    if builder.earlier_values is not None:
+        earlier_npz = builder.earlier_values.save_npz(_path("earlier_values.npz"), builder.mesh_results, "sfepy")
     # _run_sfepy_input_file()/export_mesh_results_to_exodus() need the short
     # MeshType code ("imp"/"str"/"unstr"), not builder.mesh_type's readable name.
     mesh_type_code = MESH_TYPE_CODES[builder.mesh_type]
@@ -411,7 +417,7 @@ def _run_hydrothermal_problem(
         time = None
         if builder.include_flow:
             # Stage 1: pressure
-            builder.build_pressure_input_file(pressure_file)
+            builder.build_pressure_input_file(pressure_file, earlier_npz)
             p_out = _run_sfepy_input_file(
                 pressure_file, builder.mesh_results, mesh_type_code, output_dir=pressure_output_dir,
                 stream_output=stream_output,
@@ -432,7 +438,7 @@ def _run_hydrothermal_problem(
             np.savez(velocity_npz, **{f"v{mat_id}": arr for mat_id, arr in velocities.items()})
 
         # Stage 2: temperature (pure conduction if not builder.include_flow)
-        builder.build_heat_input_file(heat_file, velocity_npz)
+        builder.build_heat_input_file(heat_file, velocity_npz, earlier_npz)
         t_out = _run_sfepy_input_file(
             heat_file, builder.mesh_results, mesh_type_code, output_dir=heat_output_dir,
             stream_output=stream_output,
@@ -477,10 +483,11 @@ def _run_hydrothermal_problem(
         merged.block_names = {
             mat_id: builder._lithology_name(lith_id) for mat_id, lith_id in builder.mat_id_to_lithology.items()
         }
+        _record_mesh_and_earlier_values(merged, builder.mesh_results, builder.earlier_values)
         return merged
     finally:
         if keep_files_dir is None:
-            for p in (pressure_file, heat_file, velocity_npz):
+            for p in (pressure_file, heat_file, velocity_npz, earlier_npz):
                 if p is None:
                     continue
                 try:
@@ -525,13 +532,18 @@ def _run_custom_sfepy_problem(
 
     input_file = _path("custom.py")
     mesh_type_code = MESH_TYPE_CODES[problem.mesh_type]
+    earlier_npz = None
+    extra_env = {}
     try:
+        if problem.earlier_values is not None:
+            earlier_npz = problem.earlier_values.save_npz(_path("earlier_values.npz"), problem.mesh_results, "sfepy")
+            extra_env[EARLIER_VALUES_ENV] = earlier_npz
         resolved = problem.resolved_input_file_contents()
         with open(input_file, "w") as f:
             f.write(resolved)
         out = _run_sfepy_input_file(
             input_file, problem.mesh_results, mesh_type_code, output_dir=output_dir,
-            stream_output=stream_output,
+            stream_output=stream_output, extra_env=extra_env,
         )
         sim = load_vtk_results(out)
         if not sim.nodes_by_time:
@@ -546,13 +558,27 @@ def _run_custom_sfepy_problem(
             lith_names = dict(enumerate_rock_units(problem.geomodel_result))
             sim.block_names = {mat_id: lith_names[lith_id]
                                for mat_id, lith_id in problem.mat_id_to_lithology.items() if lith_id in lith_names}
+        _record_mesh_and_earlier_values(sim, problem.mesh_results, problem.earlier_values)
         return sim
     finally:
         if keep_files_dir is None:
-            try:
-                os.remove(input_file)
-            except OSError:
-                pass
+            for p in (input_file, earlier_npz):
+                if p is None:
+                    continue
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
+
+def _record_mesh_and_earlier_values(result: SimulationResults, mesh_results: MeshResults,
+                                    earlier_values) -> None:
+    """Store the mesh frame (so a later simulation can take values from this
+    one) and where initial/boundary values came from."""
+    frame = getattr(mesh_results, "hierarchy_world_to_frame", None)
+    result.mesh_world_to_frame = None if frame is None else np.asarray(frame, dtype=float)
+    if earlier_values is not None:
+        result.earlier_results_source = earlier_values.source()
 
 
 def _read_text(path: str) -> str:

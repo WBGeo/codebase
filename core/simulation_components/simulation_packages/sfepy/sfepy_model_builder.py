@@ -47,6 +47,7 @@ from core.meshing_components.mesh_units import (
 )
 from core.structural_modeling_components.structural_objects.structural_objects import FaultMeshType
 from core import workbench_palette as palette
+from core.simulation_components.earlier_results import EarlierSimulationValues
 
 logger = logging.getLogger(__name__)
 
@@ -401,6 +402,23 @@ def check_custom_sfepy_regions(input_file_contents: str, mesh_results: MeshResul
         )
 
 
+def warn_default_rock_properties(given: Optional[Dict[str, RockUnitProperties]],
+                                 formations: List[str]) -> List[str]:
+    """Report formations of the mesh that get default rock properties because
+    ``given`` has no entry for them: a warning if some properties were given
+    (a formation was probably forgotten or named differently), an info message
+    if none were. Returns these formations."""
+    given = given or {}
+    missing = [f for f in dict.fromkeys(formations) if f not in given]
+    if missing and given:
+        logger.warning("No rock properties for %s: default values are used. Add them to the rock "
+                       "properties if this is not intended (the names must match the structural model).",
+                       ", ".join(repr(f) for f in missing))
+    elif missing:
+        logger.info("No rock properties given: all formations use default values.")
+    return missing
+
+
 def enumerate_rock_units(geomodel_result: StructuralModelResults) -> List[Tuple[int, str]]:
     """
     Ordered (lithology_id, name): basement (0), the formations oldest (1) to
@@ -571,6 +589,12 @@ class SfepyHydrothermalProblemBuilder:
     # per-model tolerance tuning; inspect the reported linear residuals.
     linear_solver_eps_r: float = 1e-8
     print_linear_residuals: bool = False
+    # Initial and/or boundary values from an earlier simulation (e.g. a coarse
+    # model around this one), evaluated at this mesh's nodes; see
+    # core/simulation_components/earlier_results.py. Boundary values replace
+    # p_top/p_bottom/t_top/t_bottom with fixed values on all six faces; initial
+    # values replace the initial temperature (the pressure stage is steady).
+    earlier_values: Optional[EarlierSimulationValues] = None
 
     def __post_init__(self):
         """
@@ -601,8 +625,11 @@ class SfepyHydrothermalProblemBuilder:
 
         self.structural_units = mesh_structural_units(self.mesh_results, self.geomodel_result)
         self.rock_units: List[Tuple[int, str]] = rock_unit_names(self.structural_units)
-        self.rock_properties: Dict[str, RockUnitProperties] = self._fill_defaults(self.rock_properties or {})
+        given_rock_properties = dict(self.rock_properties or {})
+        self.rock_properties: Dict[str, RockUnitProperties] = self._fill_defaults(given_rock_properties)
         self.mat_id_to_lithology: Dict[int, int] = self._map_mat_id_to_lithology()
+        mesh_formations = [self._lithology_name(lith) for lith in self.mat_id_to_lithology.values()]
+        warn_default_rock_properties(given_rock_properties, mesh_formations)
 
         # Faults act only through their damage zones (rock units of their own).
         self.has_damage_zones: bool = bool(damage_zone_faults(self.structural_units))
@@ -620,6 +647,66 @@ class SfepyHydrothermalProblemBuilder:
             )
         if self.end_time <= self.start_time:
             raise ValueError("end_time must be greater than start_time")
+
+        if self.earlier_values is not None:
+            self.earlier_values.check_mesh(self.mesh_results)
+            self._log_earlier_values_use()
+            self.earlier_values.warn_new_formations(mesh_formations)
+
+    # ------------------------------------------------------------------
+    # Initial / boundary values from an earlier simulation
+    # ------------------------------------------------------------------
+
+    def _earlier(self, variable: str, purpose: str) -> bool:
+        """True if the earlier values provide `variable` ("p"/"T") for
+        `purpose` ("initial"/"boundary")."""
+        v = self.earlier_values
+        if v is None or variable not in v.solver_values("sfepy"):
+            return False
+        return v.for_initial if purpose == "initial" else v.for_boundary
+
+    def _log_earlier_values_use(self) -> None:
+        v = self.earlier_values
+        v.generated_problem_values("sfepy")  # logs variables this problem cannot use
+        if self.include_flow and self._earlier("p", "boundary"):
+            logger.info("Pressure: fixed values from the earlier simulation on all six faces "
+                        "(p_top and p_bottom are not used).")
+        elif self.include_flow and v.for_boundary:
+            logger.warning("No pressure from the earlier simulation (not selected or not in its results); "
+                           "the pressure stage keeps p_top/p_bottom.")
+        if self.include_flow and v.for_initial and not v.for_boundary:
+            logger.info("The pressure stage is steady state: initial values from the earlier "
+                        "simulation do not change it.")
+        if self._earlier("T", "boundary"):
+            logger.info("Temperature: fixed values from the earlier simulation on all six faces "
+                        "(t_top and t_bottom are not used).")
+        if self._earlier("T", "initial"):
+            logger.info("Initial temperature from the earlier simulation (initial_temperature is not used).")
+        elif v.for_initial:
+            logger.warning("No temperature from the earlier simulation (not selected or not in its "
+                           "results); the initial temperature keeps the builder's settings.")
+
+    @staticmethod
+    def _earlier_lookup_source(npz_path: Optional[str]) -> str:
+        """Source lines of a generated input file that read the earlier values
+        (written by the runner) and look them up by node coordinates."""
+        if npz_path is None:
+            raise ValueError("The input file uses values from an earlier simulation, "
+                             "but no file with them was given.")
+        return f'''
+from scipy.spatial import cKDTree
+_earlier = np.load({npz_path!r})
+_earlier_tree = cKDTree(_earlier['coors'])
+_earlier_tol = 1e-6 * float(np.ptp(_earlier['coors'], axis=0).max())
+
+
+def _earlier_at(name, coors):
+    """Values of the earlier simulation at mesh nodes (looked up by coordinates)."""
+    dist, idx = _earlier_tree.query(coors)
+    if dist.max() > _earlier_tol:
+        raise ValueError("A node of the SfePy mesh is not a node of the mesh the earlier values were computed for.")
+    return _earlier[name][idx]
+'''
 
     # ------------------------------------------------------------------
     # Rock unit / lithology bookkeeping
@@ -683,6 +770,9 @@ class SfepyHydrothermalProblemBuilder:
         bottom_ids = list(map(int, self.mesh_results.point_sets["bottom"]))
         lines.append(f"    'Gamma_Bottom': ('vertex {','.join(map(str, bottom_ids))}', 'vertex'),")
         lines.append(f"    'Gamma_Top': ('vertex {','.join(map(str, top_ids))}', 'vertex'),")
+        if self.earlier_values is not None and self.earlier_values.for_boundary:
+            ids = self.earlier_values.boundary_node_ids(self.mesh_results)
+            lines.append(f"    'Gamma_Boundary': ('vertex {','.join(map(str, ids.tolist()))}', 'vertex'),")
         return lines
 
     def _solver_blocks(self, stage: str = "heat") -> Tuple[str, str]:
@@ -826,13 +916,16 @@ options = {{
     # Stage 1: pressure (Darcy flow)
     # ------------------------------------------------------------------
 
-    def build_pressure_input_file(self, output_path: str) -> str:
-        """Write the SfePy input file for the steady-state Darcy pressure solve."""
+    def build_pressure_input_file(self, output_path: str, earlier_npz_path: Optional[str] = None) -> str:
+        """Write the SfePy input file for the steady-state Darcy pressure solve.
+        earlier_npz_path: the earlier simulation's values (see EarlierSimulationValues.save_npz),
+        required if they give the pressure boundary values."""
         region_lines = self._region_lines()
         material_lines = []
         flow_terms = []
 
-        for mat_id, lith_id in self.mat_id_to_lithology.items():
+        for mat_id in self.mat_id_to_lithology:
+            lith_id = self.mat_id_to_lithology[mat_id]
             props = self.rock_properties[self._lithology_name(lith_id)]
             perm_over_mu = props.permeability / self.fluid.mu
             # dw_diffusion requires its material coefficient as a full D x D
@@ -843,6 +936,18 @@ options = {{
 
         flow_eq = "\n  + ".join(flow_terms) + "\n  = 0"
         precond_fn_def, ls_block = self._solver_blocks(stage="pressure")
+        if self._earlier("p", "boundary"):
+            pressure_ebcs = (
+                self._earlier_lookup_source(earlier_npz_path)
+                + "\n\ndef earlier_p(ts, coors, **kwargs):\n    return _earlier_at('p', coors)\n\n\n"
+                "functions = {\n    'earlier_p': (earlier_p,),\n}\n\n"
+                "ebcs = {\n    'p_earlier': ('Gamma_Boundary', {'p.0': 'earlier_p'}),\n}\n")
+        else:
+            pressure_ebcs = (
+                "ebcs = {\n"
+                f"    'p_bottom': ('Gamma_Bottom', {{'p.0': {self.p_bottom!r}}}),\n"
+                f"    'p_top': ('Gamma_Top', {{'p.0': {self.p_top!r}}}),\n"
+                "}\n")
 
         content = f'''"""
 Auto-generated SfePy problem: steady-state Darcy pressure (stage 1 of 2).
@@ -878,10 +983,7 @@ materials = {{
 {chr(10).join(material_lines)}
 }}
 
-ebcs = {{
-    'p_bottom': ('Gamma_Bottom', {{'p.0': {self.p_bottom!r}}}),
-    'p_top': ('Gamma_Top', {{'p.0': {self.p_top!r}}}),
-}}
+{pressure_ebcs}
 
 integrals = {{
     'i': 1,
@@ -952,7 +1054,8 @@ equations = {{
     # Stage 2: temperature (advective-conductive heat transport)
     # ------------------------------------------------------------------
 
-    def build_heat_input_file(self, output_path: str, velocity_npz_path: Optional[str] = None) -> str:
+    def build_heat_input_file(self, output_path: str, velocity_npz_path: Optional[str] = None,
+                              earlier_npz_path: Optional[str] = None) -> str:
         """Write the SfePy input file for the temperature solve. If
         self.include_flow, uses the precomputed Darcy velocity stored at
         velocity_npz_path (required in that case); otherwise builds a pure
@@ -973,7 +1076,8 @@ equations = {{
         # (mat_id_to_lithology's keys, not every raw mesh_results.elements
         # index -- see that method's docstring for why).
         groups: List[Tuple[str, int, float, float]] = []
-        for mat_id, lith_id in self.mat_id_to_lithology.items():
+        for mat_id in self.mat_id_to_lithology:
+            lith_id = self.mat_id_to_lithology[mat_id]
             props = self.rock_properties[self._lithology_name(lith_id)]
             groups.append((
                 f"Omega{mat_id}", mat_id,
@@ -1024,6 +1128,22 @@ equations = {{
         functions_lines = ",\n".join(f"    '{name}': ({name},)" for name in velocity_fn_names)
         precond_fn_def, ls_block = self._solver_blocks()
 
+        uses_earlier = self._earlier("T", "initial") or self._earlier("T", "boundary")
+        earlier_source = self._earlier_lookup_source(earlier_npz_path) if uses_earlier else ""
+        earlier_ic_line = ("    return _earlier_at('T', coor)\n" if self._earlier("T", "initial") else "")
+        if self._earlier("T", "boundary"):
+            functions_lines = ",\n".join([*([functions_lines] if functions_lines else []),
+                                          "    'earlier_T': (earlier_T,)"])
+            earlier_fn_def = "def earlier_T(ts, coors, **kwargs):\n    return _earlier_at('T', coors)\n\n"
+            heat_ebcs = "ebcs = {\n    'T_earlier': ('Gamma_Boundary', {'T.0': 'earlier_T'}),\n}\n"
+        else:
+            earlier_fn_def = ""
+            heat_ebcs = (
+                "ebcs = {\n"
+                f"    'T_bottom': ('Gamma_Bottom', {{'T.0': {self.t_bottom!r}}}),\n"
+                f"    'T_top': ('Gamma_Top', {{'T.0': {self.t_top!r}}}),\n"
+                "}\n")
+
         if self.include_flow:
             if velocity_npz_path is None:
                 raise ValueError("velocity_npz_path is required when include_flow=True")
@@ -1067,8 +1187,9 @@ variables = {{
 
 {chr(10).join(velocity_fn_defs)}
 {precond_fn_def}
+{earlier_source}
 def ic_temp(coor, ic=None):
-    # Cell-centered implicit meshes have nodes inset from the nominal domain.
+{earlier_ic_line}    # Cell-centered implicit meshes have nodes inset from the nominal domain.
     # Match the initial profile to the actual temperature DOF boundaries.
     z_min = float(np.min(coor[:, 2]))
     z_max = float(np.max(coor[:, 2]))
@@ -1078,6 +1199,7 @@ def ic_temp(coor, ic=None):
         return np.full(coor.shape[0], float(T_initial))
     return T_bottom + (T_top - T_bottom) * (coor[:, 2] - z_min) / (z_max - z_min)
 
+{earlier_fn_def}
 functions = {{
     'ic_temp': (ic_temp,),
 {functions_lines}
@@ -1091,10 +1213,7 @@ ics = {{
     'ic': ('Omega', {{'T.0': 'ic_temp'}}),
 }}
 
-ebcs = {{
-    'T_bottom': ('Gamma_Bottom', {{'T.0': {self.t_bottom!r}}}),
-    'T_top': ('Gamma_Top', {{'T.0': {self.t_top!r}}}),
-}}
+{heat_ebcs}
 
 integrals = {{
     # Two-point quadrature integrates Q1 hexahedral advection/diffusion
@@ -1161,6 +1280,11 @@ class SfepyCustomBuilder:
     mesh_results: MeshResults
     geomodel_result: Optional[StructuralModelResults] = None
     print_linear_residuals: bool = False
+    # Values of an earlier simulation at this mesh's nodes. The runner writes
+    # them to a .npz file (EarlierSimulationValues.save_npz: "coors", "p",
+    # "T", any other transferred variable by its name, "face_left", ..., "use") and passes its path in the environment
+    # variable WBGEO_EARLIER_VALUES_FILE; the custom file decides how to use them.
+    earlier_values: Optional[EarlierSimulationValues] = None
 
     def __post_init__(self):
         check_mesh_has_known_type(self.mesh_results)
@@ -1172,6 +1296,10 @@ class SfepyCustomBuilder:
         check_custom_sfepy_regions(self.input_file_contents, self.mesh_results)
         self.structural_units = mesh_structural_units(self.mesh_results, self.geomodel_result)
         warn_faults_not_considered(self.structural_units)
+        check_custom_file_earlier_values(
+            uses_values=EARLIER_VALUES_ENV in self.input_file_contents,
+            earlier_values=self.earlier_values, mesh_results=self.mesh_results,
+            how_to_use=f"read the file named in the environment variable {EARLIER_VALUES_ENV}")
         if self.structural_units.rock_units:
             n_referenced = len(extract_referenced_groups(self.resolved_input_file_contents()))
             n_lithologies = len(self.structural_units.rock_units)
@@ -1188,6 +1316,29 @@ class SfepyCustomBuilder:
     def resolved_input_file_contents(self) -> str:
         """The file as SfePy runs it: 'cells of group <name>' replaced by group numbers."""
         return resolve_group_names(self.input_file_contents, self.mesh_results)
+
+
+#: Environment variable with the path of the earlier simulation's values for a custom SfePy file.
+EARLIER_VALUES_ENV = "WBGEO_EARLIER_VALUES_FILE"
+
+
+def check_custom_file_earlier_values(uses_values: bool, earlier_values: Optional[EarlierSimulationValues],
+                                     mesh_results: MeshResults, how_to_use: str) -> None:
+    """A custom input file and connected earlier results must agree.
+
+    - results connected, but the file does not use them: error (they would be ignored silently);
+    - the file uses them, but none are connected: error now instead of a solver crash later.
+    """
+    if earlier_values is not None:
+        earlier_values.check_mesh(mesh_results)
+        if not uses_values:
+            raise ValueError(
+                "Results of an earlier simulation are connected, but the custom input file does not "
+                f"use them. To use them, {how_to_use}; otherwise disconnect them.")
+    elif uses_values:
+        raise ValueError(
+            "The custom input file uses values of an earlier simulation, but no earlier results "
+            "are connected.")
 
 
 def is_custom_sfepy_builder(problem: Union[SfepyHydrothermalProblemBuilder, SfepyCustomBuilder]) -> bool:

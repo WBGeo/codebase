@@ -15,6 +15,7 @@ from core.meshing_components.mesh_format.mesh_export import (
 )
 from core.meshing_components.explicit.unstructured.mesh_data import (
     LithoMappingMode,
+    validate_wells,
     load_csv_surface_coordinates,
     create_unstructured_mesh_data,
 )
@@ -37,7 +38,7 @@ def _write_surface(path: Path, z: float = 5.0):
 class SurfaceCsvInputTestCase(unittest.TestCase):
     """Regression tests for direct x/y/z CSV geological-surface input."""
 
-    def _run_csv_route(self, csv_dir, mapping_litho="none", extent=EXTENT, extent_z=None, export_ready=False, faulted_blocks=False):
+    def _run_csv_route(self, csv_dir, mapping_litho="none", extent=EXTENT, extent_z=None, export_ready=False, faulted_blocks=False, **mesh_options):
         # Match the mocked mesh to the domain resolved by the CSV route.
         # The implementation now clips cells to that domain, so a fixed
         # 0..10 tetrahedron is invalid when CSV bounds are inferred.
@@ -110,7 +111,7 @@ class SurfaceCsvInputTestCase(unittest.TestCase):
                 kwargs["extent"] = extent
             if extent_z is not None:
                 kwargs["extent_z"] = extent_z
-            result = create_unstructured_mesh_data(**kwargs)
+            result = create_unstructured_mesh_data(**kwargs, **mesh_options)
 
         return result, import_structural_surfaces, create_grid, fragment, mesh_generator
 
@@ -170,6 +171,31 @@ class SurfaceCsvInputTestCase(unittest.TestCase):
                         for i in range(1, expected_sidesets + 1):
                             self.assertEqual(len(ds.variables[f"elem_ss{i}"][:]), 1)
                             self.assertEqual(int(ds.variables[f"elem_ss{i}"][0]), 1)
+
+    def test_hierarchy_level_selects_csv_wells_before_validation(self):
+        from core.meshing_components.explicit.unstructured.mesh_data import load_wells_from_csv
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            surfaces = root / "surfaces"
+            surfaces.mkdir()
+            _write_surface(surfaces / "surface1.csv")
+            wells_file = root / "wells.csv"
+            wells_file.write_text("w1,1,1,1,1\nw1,2,2,2,1\nw2,3,3,3,2\nw2,4,4,4,2\n")
+            wells = load_wells_from_csv(str(wells_file), key_hierarchical=True)
+            for level in (1, 2):
+                with self.subTest(level=level), patch(f"{MODULE}.validate_wells", wraps=validate_wells) as validator:
+                    mesh = self._run_csv_route(surfaces, hierarchy_level=level, wells=wells)[0]
+                    np.testing.assert_allclose(validator.call_args.args[0], wells[level])
+                    np.testing.assert_allclose(mesh.hierarchy_extent, EXTENT)
+                    np.testing.assert_allclose(mesh.hierarchy_world_to_frame, np.eye(4))
+
+    def test_invalid_hierarchy_level_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_surface(root / "surface1.csv")
+            with self.assertRaisesRegex(ValueError, "hierarchy_level"):
+                self._run_csv_route(root, hierarchy_level=3)
 
     def test_csv_mode_bypasses_structural_surface_import(self):
         with tempfile.TemporaryDirectory() as tmp:
