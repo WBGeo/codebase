@@ -1,7 +1,9 @@
-"""Regression coverage for the original, size-controlled octree mesher.
+"""Regression coverage for the informed mode of the unified octree mesher.
 
 The synthetic adaptive leaves avoid dependence on geological interpolation
-or example files and provide a deterministic refinement pattern.
+or example files and provide a deterministic refinement pattern. The original
+Python function is retained and must produce the same mesh as the unified
+entry point.
 """
 from itertools import product
 from types import SimpleNamespace
@@ -9,6 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from core.meshing_components.implicit.implic_octree import create_octree_mesh
 from core.meshing_components.implicit.octree_informed import (
     create_octree_informed_structured_mesh,
     octree_informed_edges,
@@ -45,7 +48,10 @@ def adaptive_model():
     ((4, 4, 4), (4, 4, 4)),
 ])
 def test_informed_resolution_independent_of_octree_leaves(adaptive_model, requested, expected):
-    mesh = create_octree_informed_structured_mesh(adaptive_model, *requested)
+    mesh = create_octree_mesh(
+        adaptive_model, mesh_type="informed",
+        n_cells_x=requested[0], n_cells_y=requested[1], n_cells_z=requested[2],
+    )
     assert mesh.mesh_type is MeshType.OCTREE_INFORMED
     assert {block.type for block in mesh.elements} == {"hexahedron"}
     assert sum(len(block.data) for block in mesh.elements) == np.prod(expected)
@@ -65,7 +71,9 @@ def test_informed_resolution_independent_of_octree_leaves(adaptive_model, reques
 
 def test_informed_lithology_is_assigned_at_cell_centres(adaptive_model):
     frame = adaptive_model.structural_frame
-    mesh = create_octree_informed_structured_mesh(adaptive_model, 2, 3, 2)
+    mesh = create_octree_mesh(
+        adaptive_model, mesh_type="informed", n_cells_x=2, n_cells_y=3, n_cells_z=2,
+    )
     assert len(mesh.elements) == len(mesh.cell_data["block_id"])
     for block, ids in zip(mesh.elements, mesh.cell_data["block_id"]):
         centres = mesh.nodes[block.data].mean(axis=1)
@@ -104,11 +112,13 @@ def test_informed_spacing_follows_refinement_without_exceeding_growth_limit(adap
 ])
 def test_informed_rejects_out_of_range_parameters(adaptive_model, kwargs, message):
     with pytest.raises(ValueError, match=message):
-        create_octree_informed_structured_mesh(adaptive_model, **kwargs)
+        create_octree_mesh(adaptive_model, mesh_type="informed", **kwargs)
 
 
 def test_informed_boundary_point_sets(adaptive_model):
-    mesh = create_octree_informed_structured_mesh(adaptive_model, 2, 3, 2)
+    mesh = create_octree_mesh(
+        adaptive_model, mesh_type="informed", n_cells_x=2, n_cells_y=3, n_cells_z=2,
+    )
     boundaries = [
         ("left", 0, 0.), ("right", 0, 4.),
         ("front", 1, 0.), ("back", 1, 4.),
@@ -124,7 +134,9 @@ def test_informed_boundary_point_sets(adaptive_model):
 def test_informed_exodus_retains_volume_blocks_and_boundaries(adaptive_model, tmp_path):
     import netCDF4
 
-    mesh = create_octree_informed_structured_mesh(adaptive_model, 2, 3, 2)
+    mesh = create_octree_mesh(
+        adaptive_model, mesh_type="informed", n_cells_x=2, n_cells_y=3, n_cells_z=2,
+    )
     path = tmp_path / "informed.exo"
     with export_mesh_results(mesh, format=MeshFormatType.Exodus) as result:
         path.write_bytes(result.getvalue())
@@ -140,3 +152,45 @@ def test_informed_exodus_retains_volume_blocks_and_boundaries(adaptive_model, tm
             names = {row.tobytes().decode().strip(" \x00") for row in ds[key][:]}
             assert names == set(mesh.point_sets)
         assert not any(key.startswith("assembly_entity") for key in ds.variables)
+
+
+
+@pytest.mark.parametrize("kwargs", [
+    {},
+    {"n_cells_x": 2, "n_cells_y": 3, "n_cells_z": 2,
+     "alpha": 0.3, "max_growth": 2.0},
+    {"n_cells_x": 4, "n_cells_y": 2, "n_cells_z": 1,
+     "alpha": 0.0, "max_growth": 1.0},
+])
+def test_unified_informed_matches_original_mesher(adaptive_model, kwargs):
+    """The new method is only a dispatcher; preserve the standalone Python API."""
+    original = create_octree_informed_structured_mesh(adaptive_model, **kwargs)
+    unified = create_octree_mesh(adaptive_model, mesh_type="informed", **kwargs)
+
+    assert original.mesh_type is MeshType.OCTREE_INFORMED
+    assert unified.mesh_type is MeshType.OCTREE_INFORMED
+    assert MeshType("octree_informed") is MeshType.OCTREE_INFORMED
+    assert MeshType.OCTREE_INFORMED is not MeshType.OCTREE
+    np.testing.assert_array_equal(unified.nodes, original.nodes)
+    assert len(unified.elements) == len(original.elements)
+    for result, reference in zip(unified.elements, original.elements):
+        assert result.type == reference.type
+        np.testing.assert_array_equal(result.data, reference.data)
+    assert set(unified.cell_data) == set(original.cell_data)
+    for field in original.cell_data:
+        assert len(unified.cell_data[field]) == len(original.cell_data[field])
+        for result, reference in zip(unified.cell_data[field], original.cell_data[field]):
+            np.testing.assert_array_equal(result, reference)
+    assert set(unified.point_sets) == set(original.point_sets)
+    for face in original.point_sets:
+        np.testing.assert_array_equal(unified.point_sets[face], original.point_sets[face])
+
+
+def test_informed_resolution_is_not_controlled_by_direct_mesh_parameters(adaptive_model):
+    """The direct max_cells limit and quality controls must not affect informed."""
+    mesh = create_octree_mesh(
+        adaptive_model, mesh_type="informed", n_cells_x=2, n_cells_y=3, n_cells_z=2,
+        max_cells=1, min_angle_degrees=90.0, max_aspect_ratio=0.5,
+    )
+    assert mesh.mesh_type is MeshType.OCTREE_INFORMED
+    assert sum(len(block.data) for block in mesh.elements) == 12

@@ -302,7 +302,6 @@ class ExodusInput:
         boundary_mode: str = "fixed_trailing",
         group_by_lithology: bool = False,
         lithology_names: Optional[Dict[int, str]] = None,
-        write_lithology_element_sets: bool = False,
     ):
         if mesh_type is None:
             mesh_type = exodus_type_for(mesh)
@@ -324,10 +323,6 @@ class ExodusInput:
         self.include_geometry_entities = include_geometry_entities
         self.group_by_lithology = group_by_lithology
         self.lithology_names = dict(lithology_names or {})
-        # Geological groups describe volumes, not boundaries. ParaView/IOSS
-        # can expose element sets in the same selection area as boundaries.
-        # Keep the volume assemblies and cell fields without extra sets.
-        self.write_lithology_element_sets = bool(write_lithology_element_sets)
 
     # ==============================================================
     # Exodus element names
@@ -978,8 +973,9 @@ class ExodusInput:
     def _build_lithology_element_sets(self, elements):
         """Group written 3D elements by the structural model's block_id.
 
-        Exodus element sets reference 1-based consecutive element numbers,
-        across all written blocks, and may contain different topologies.
+        The groups use 1-based consecutive element numbers across all
+        written blocks and may contain different topologies. They are used
+        internally to write geological fields and assemblies, not element sets.
         Neither element ordering nor the material block IDs are changed.
         """
         cell_data = getattr(self.mesh, "cell_data", None) or {}
@@ -1022,24 +1018,6 @@ class ExodusInput:
         if not result:
             raise ValueError("No volume elements available for lithology grouping")
         return result
-
-    def _write_lithology_element_sets(self, ds, element_sets):
-        """Write standard Exodus element-set names and memberships."""
-        if not element_sets:
-            return
-
-        n = len(element_sets)
-        ds.createDimension("num_elem_sets", n)
-        ds.createVariable("els_status", "i4", ("num_elem_sets",))[:] = np.ones(n, dtype=np.int32)
-        prop = ds.createVariable("els_prop1", "i4", ("num_elem_sets",))
-        prop.setncattr("name", "ID")
-        prop[:] = np.arange(1, n + 1, dtype=np.int32)
-        names = ds.createVariable("els_names", "S1", ("num_elem_sets", "len_string"))
-        self.write_string_array(names, [name for name, _ in element_sets])
-        for i, (_, ids) in enumerate(element_sets, start=1):
-            dim = f"num_ele_els{i}"
-            ds.createDimension(dim, len(ids))
-            ds.createVariable(f"elem_els{i}", "i4", (dim,))[:] = ids
 
     def _write_geological_layer_field(self, ds, element_sets, elements):
         """Write one cell scalar with the same IDs as the geological groups.
@@ -1105,7 +1083,7 @@ class ExodusInput:
         so the IOSS reader can select an entire geological layer at once.
         All connectivity, physical block IDs, sidesets and nodesets remain
         unchanged. If a pre-existing physical block spans multiple layers,
-        per-cell fields (and optional element sets) can represent it accurately.
+        per-cell fields can represent it accurately.
         """
         by_layer = defaultdict(list)
         for block_index, values in values_by_block.items():
@@ -1117,7 +1095,7 @@ class ExodusInput:
                 return
             by_layer[int(values[0])].append(block_index)
 
-        # Assembly names must be distinct from the existing element sets.
+        # Keep assembly names distinct from geological group, block and node-set names.
         used_names = {name for name, _ in element_sets}
         used_names.update(
             f"block_{i}_{self.normalized_cell_type(block)}"
@@ -1826,8 +1804,6 @@ class ExodusInput:
                         dtype=np.int32,
                     )
 
-            if self.write_lithology_element_sets:
-                self._write_lithology_element_sets(ds, element_sets)
             self._write_geological_layer_field(ds, element_sets, elements)
 
         finally:
@@ -1845,7 +1821,6 @@ def export_mesh_results_to_exodus(
     boundary_mode: str = "fixed_trailing",
     group_by_lithology: bool = False,
     lithology_names: Optional[Dict[int, str]] = None,
-    write_lithology_element_sets: bool = False,
 ) -> BasicallyABufferedFile:
     """
     Export a MeshResults object to an in-memory ExodusII file.
@@ -1905,18 +1880,12 @@ def export_mesh_results_to_exodus(
         "geological_layer" and "block_id" cell variables. If each physical
         block belongs to one lithology, also write native Exodus assemblies
         grouping physical block IDs by geology for material assignment or
-        visualization in compatible readers. No extra
-        lithology element sets are written unless explicitly requested.
-        The default adds none of these metadata.
+        visualization in compatible readers. No lithology element sets are
+        written. The default adds none of these metadata.
 
     lithology_names:
         Optional mapping from lithology IDs to geological layer names.
         Missing names default to "layer_<id>".
-
-    write_lithology_element_sets:
-        If True together with group_by_lithology, also write the legacy
-        named volume element sets. Default False keeps geological selections
-        out of the reader's boundary/element-set list.
 
     Returns
     -------
@@ -1949,7 +1918,6 @@ def export_mesh_results_to_exodus(
         boundary_mode=boundary_mode,
         group_by_lithology=group_by_lithology,
         lithology_names=lithology_names,
-        write_lithology_element_sets=write_lithology_element_sets,
     )
 
     with tempfile.NamedTemporaryFile(

@@ -16,9 +16,6 @@ from typing import Tuple
 import meshio
 import numpy as np
 import numpy.typing as npt
-from py_api_wbgeo.nodesapi import wbgeo_component
-
-from core import workbench_palette as palette
 from core.meshing_components.explicit.unstructured.mesh_data import (
     build_point_sets,
     classify_boundary_nodes,
@@ -34,20 +31,6 @@ FloatArray = npt.NDArray[np.float64]
 _SPACING_ITERATIONS: int = 200
 
 
-@wbgeo_component(
-    description=(
-        "Creates a size-controlled structured hexahedral mesh informed by "
-        "octree refinement. Geological boundaries may be approximated."
-    ),
-    title="Create Octree-Informed Structured Mesh",
-    color=palette.MESH,
-    border_color=palette.BORDER,
-    group="Meshing",
-    positionInGroup=960,
-    identifier="wbgeo::meshing_create_octree_informed_structured_mesh",
-    return_name="Mesh",
-    input_checks=[pre_check_octree_grid],
-)
 def create_octree_informed_structured_mesh(
     geomodel_result: StructuralModelResults,
     n_cells_x: int = 0,

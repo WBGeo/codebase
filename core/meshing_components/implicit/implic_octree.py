@@ -1,8 +1,9 @@
-"""Implicit conforming octree meshing: hex, tet and mixed meshes.
+"""Implicit octree meshing: direct hex, tet and mixed, or octree-informed.
 
 Rectangular hexahedra, quality-controlled tetrahedra and compact mixed
 hexahedral/tetrahedral/pyramidal meshes retain the original leaf index
-of every element. No extrusion, nonconforming or pure-prism modes.
+of every direct mesh element. The informed option delegates to the original
+size-controlled rectilinear mesher. No explicit engineering elements.
 """
 
 from bisect import bisect_left, bisect_right
@@ -17,10 +18,19 @@ import numpy as np
 import numpy.typing as npt
 import meshio
 
-from py_api_wbgeo.nodesapi import AnnotatedScriptType, wbgeo_component
+from pydantic import BaseModel, Field
+from py_api_wbgeo import smartcontrols
+from py_api_wbgeo.nodesapi import AnnotatedScriptType, wbgeo_component, wbgeo_type
+from py_api_wbgeo.smartcontrols import (
+    ASmartControl, CtrlGroup, CtrlIf, CtrlLabel, CtrlSelect, SmartInput,
+    SmartInputFormData,
+)
 from core import workbench_palette as palette
 from core.meshing_components.explicit.unstructured.mesh_data import (
     build_point_sets, classify_boundary_nodes,
+)
+from core.meshing_components.implicit.octree_informed import (
+    create_octree_informed_structured_mesh,
 )
 from core.meshing_components.pre_checks import pre_check_octree_grid
 from core.object_components import MeshResults, MeshType, StructuralModelResults, StructuralFrame
@@ -30,11 +40,12 @@ from core.structural_modeling_components.structural_objects.grids.grid_classes i
 
 
 class OctreeElementType(StrEnum):
-    """Output element topology of the same conforming octree mesher."""
+    """Meshing method selected independently of the returned MeshType."""
 
     HEX = "hex"
     TET = "tet"
     MIX = "mix"
+    INFORMED = "informed"
 
 
 OctreeElementTypeInput = Annotated[
@@ -42,7 +53,7 @@ OctreeElementTypeInput = Annotated[
     AnnotatedScriptType(
         name="OctreeElementType",
         identifier="OctreeElementType",
-        controlled="Select|hex|tet|mix",
+        controlled="Select|hex|tet|mix|informed",
         color=palette.PARAMETER,
     ),
 ]
@@ -785,60 +796,70 @@ def _leaf_mesh_result(
                        point_sets=point_sets, mesh_type=MeshType.OCTREE)
 
 
-@wbgeo_component(
-    description=(
-        'Create a conforming hexahedral, mixed or tetrahedral mesh that '
-        'preserves geological boundaries resolved by the original octree'
-    ),
-    title='Create Octree Mesh',
-    color=palette.MESH,
-    border_color=palette.BORDER,
-    group='Meshing',
-    positionInGroup=966,
-    identifier='wbgeo::meshing_create_octree_mesh',
-    return_name='Mesh',
-    input_checks=[pre_check_octree_grid],
-)
 def create_octree_mesh(
         geomodel_result: StructuralModelResults,
         mesh_type: OctreeElementTypeInput = OctreeElementType.HEX,
         min_angle_degrees: float = 25.0,
         max_cells: int = 2_000_000,
         max_aspect_ratio: float | None = None,
+        n_cells_x: int = 0,
+        n_cells_y: int = 0,
+        n_cells_z: int = 0,
+        alpha: float = 0.7,
+        max_growth: float = 1.3,
 ) -> MeshResults:
-    """Create one of the three conforming, leaf-based octree meshes.
+    """Create a direct conforming octree mesh or an octree-informed mesh.
 
     Args:
         geomodel_result: A computed structural model on an OctreeGrid.
         mesh_type: Element shape flag (distinct from the returned MeshType).
             "hex" for rectangular Cartesian hexahedra, "mix" for
             regular hexahedra with local tetrahedral/pyramidal transitions,
-            or "tet" for a pure unstructured tetrahedral mesh.
+            "tet" for a pure unstructured tetrahedral mesh, or "informed"
+            for the original size-controlled rectilinear mesh.
         min_angle_degrees: Minimum face/dihedral angle margin from 0 or
             180 degrees for "mix" and "tet". Has no effect on "hex",
             whose elements have 90-degree face and dihedral angles.
-        max_cells: Maximum generated element count and working leaf count.
+        max_cells: Maximum generated element count and working leaf count
+            for direct meshes. Not used by the informed mesh.
         max_aspect_ratio: Optional maximum physical longest/shortest edge ratio
             for "hex" (>= 1). Additional axis cuts preserve original leaf
-            boundaries. Has no effect on "tet" or "mix".
+            boundaries. Used only by "hex".
+        n_cells_x: Informed mesh cells along x; 0 selects half the finest
+            octree resolution.
+        n_cells_y: Informed mesh cells along y.
+        n_cells_z: Informed mesh cells along z.
+        alpha: Informed mesh interface-density weight, in [0, 1].
+        max_growth: Informed mesh maximum neighbouring cell size ratio (>= 1).
 
     Returns:
-        MeshResults with mesh_type MeshType.OCTREE, preserving original
+        For direct meshes, MeshResults with mesh_type MeshType.OCTREE, preserving original
         octree lithology IDs and boundary point sets. Mixed blocks are organized by lithology then topology
         and carry a shared geological_layer value for each geological unit.
         All three modes resolve hanging nodes and retain the resolved
         geological interfaces. Unlike the independently sized octree-informed
         mesh, they preserve leaf boundaries rather than sampling lithology at
-        new cell centres. Like other implicit meshers, they do not produce
+        new cell centres. The informed mode returns MeshType.OCTREE_INFORMED
+        without changing the original informed mesher. Like other implicit meshers,
+        the four approaches do not produce
         explicit 2D fault elements or engineering objects.
 
     Raises:
         ValueError: Invalid flag, structural model, geometry, angle floor
             or cell limit.
     """
-    if mesh_type not in ("hex", "mix", "tet"):
+    if mesh_type not in tuple(OctreeElementType):
         raise ValueError(
-            f"mesh_type must be 'hex', 'mix' or 'tet', got {mesh_type!r}."
+            f"mesh_type must be 'hex', 'mix', 'tet' or 'informed', got {mesh_type!r}."
+        )
+    if mesh_type == OctreeElementType.INFORMED:
+        return create_octree_informed_structured_mesh(
+            geomodel_result=geomodel_result,
+            n_cells_x=n_cells_x,
+            n_cells_y=n_cells_y,
+            n_cells_z=n_cells_z,
+            alpha=alpha,
+            max_growth=max_growth,
         )
     pre_check_octree_grid(geomodel_result)
     frame = geomodel_result.structural_frame
@@ -855,4 +876,165 @@ def create_octree_mesh(
         )
     return _leaf_mesh_result(
         frame, nodes, groups, include_geological_layer=(mesh_type == "mix"),
+    )
+
+
+
+# Workbench smart input: keep the script-facing mesher above independent of
+# the form, and register just one public component.
+
+
+class OctreeHexOptions(BaseModel):
+    max_cells: int = 2_000_000
+    # A numeric form field avoids an optional-float control; zero means None.
+    max_aspect_ratio: float = 0.0
+
+
+class OctreeTetMixOptions(BaseModel):
+    min_angle_degrees: float = 25.0
+    max_cells: int = 2_000_000
+
+
+class OctreeInformedOptions(BaseModel):
+    n_cells_x: int = 0
+    n_cells_y: int = 0
+    n_cells_z: int = 0
+    alpha: float = 0.7
+    max_growth: float = 1.3
+
+
+class OctreeMeshOptionsRoot(BaseModel):
+    mesh_type: OctreeElementType = OctreeElementType.HEX
+    hex: OctreeHexOptions = Field(default_factory=OctreeHexOptions)
+    tet: OctreeTetMixOptions = Field(default_factory=OctreeTetMixOptions)
+    mix: OctreeTetMixOptions = Field(default_factory=OctreeTetMixOptions)
+    informed: OctreeInformedOptions = Field(default_factory=OctreeInformedOptions)
+
+    def mesh_parameters(self) -> dict[str, int | float | None]:
+        """Pass only the selected method's parameters to the Python mesher."""
+        parameters = getattr(self, self.mesh_type.value).model_dump()
+        if self.mesh_type == OctreeElementType.HEX:
+            if parameters["max_aspect_ratio"] == 0:
+                parameters["max_aspect_ratio"] = None
+        return parameters
+
+
+@wbgeo_type(
+    name="OctreeMeshOptions", color=palette.PARAMETER,
+    identifier="wbgeo::OctreeMeshOptions",
+)
+class OctreeMeshOptions(BaseModel):
+    root: OctreeMeshOptionsRoot = Field(default_factory=OctreeMeshOptionsRoot)
+
+
+@wbgeo_component(
+    identifier="wbgeo:__internal__octree_mesh_smart_options",
+    title="octree_mesh_smart_options",
+)
+def octree_mesh_smart_options(
+    geomodel_result: StructuralModelResults,
+) -> CtrlGroup:
+    """(Internal) form builder; only the selected method's controls are shown."""
+    defaults = OctreeMeshOptionsRoot()
+    methods = [
+        (OctreeElementType.HEX, OctreeHexOptions, defaults.hex,
+         [CtrlLabel(label="max_aspect_ratio: 0 disables the optional limit.")]),
+        (OctreeElementType.TET, OctreeTetMixOptions, defaults.tet, []),
+        (OctreeElementType.MIX, OctreeTetMixOptions, defaults.mix, []),
+        (OctreeElementType.INFORMED, OctreeInformedOptions, defaults.informed,
+         [CtrlLabel(label="Cell count 0 selects half the finest octree resolution.")]),
+    ]
+
+    # Use the same if/else structure and relative condition path as
+    # structural_modeling_smart_options.
+    branches: list[ASmartControl] = []
+    for mode, option_type, instance, labels in reversed(methods):
+        branches = [
+            CtrlIf(
+                condition=f"'$.mesh_type' == \"{mode.value}\"",
+                when_true=[
+                    CtrlGroup(
+                        id=mode.value,
+                        inner=labels + smartcontrols.smart_group_from_type(
+                            option_type, instance
+                        ),
+                    )
+                ],
+                when_false=branches,
+            )
+        ]
+    return CtrlGroup(
+        id="root",
+        inner=[
+            CtrlSelect(
+                label="Mesh type", id="mesh_type",
+                options=[mode.value for mode in OctreeElementType],
+                defaultValue=OctreeElementType.HEX.value,
+            )
+        ] + branches,
+    )
+
+
+@wbgeo_component(
+    identifier="wbgeo:__internal__octree_mesh_smart_options_to_data",
+    title="octree_mesh_smart_options_to_data",
+)
+def octree_mesh_smart_options_to_data(
+    _input: SmartInputFormData,
+) -> OctreeMeshOptions:
+    """(Internal) convert the active group of the submitted form to options."""
+    form = smartcontrols.form_data_as_dict(_input)
+    root = form.get("root", {})
+    mode = OctreeElementType(root.get("mesh_type", OctreeElementType.HEX))
+    # A control update can leave old values for hidden branches in the form.
+    # Do not validate or use them; only the active branch affects the mesh.
+    selected = root.get(mode.value, {})
+    return OctreeMeshOptions(
+        root=OctreeMeshOptionsRoot(
+            mesh_type=mode,
+            **{mode.value: selected},
+        )
+    )
+
+
+SmartOctreeMeshOptions = Annotated[
+    OctreeMeshOptions,
+    SmartInput(
+        inputs=["geomodel_result"],
+        to_form=octree_mesh_smart_options,
+        to_data=octree_mesh_smart_options_to_data,
+    ),
+]
+
+
+@wbgeo_component(
+    description=(
+        "Create a direct conforming hexahedral, tetrahedral or mixed mesh "
+        "that preserves the resolved octree interfaces, or a size-controlled "
+        "octree-informed structured mesh that approximates those interfaces."
+    ),
+    title="Create Octree Mesh",
+    color=palette.MESH,
+    border_color=palette.BORDER,
+    group="Meshing",
+    positionInGroup=966,
+    identifier="wbgeo::meshing_create_octree_mesh",
+    return_name="Mesh",
+    input_checks=[pre_check_octree_grid],
+)
+def create_octree_mesh_workbench(
+    geomodel_result: StructuralModelResults,
+    options: SmartOctreeMeshOptions = None,
+) -> MeshResults:
+    """Create one of four octree meshes using the selected smart options.
+
+    Args:
+        geomodel_result: A computed structural model on an OctreeGrid.
+        options: Mesh type and its relevant parameters; defaults to direct hex.
+    """
+    settings = options.root if options is not None else OctreeMeshOptionsRoot()
+    return create_octree_mesh(
+        geomodel_result=geomodel_result,
+        mesh_type=settings.mesh_type,
+        **settings.mesh_parameters(),
     )

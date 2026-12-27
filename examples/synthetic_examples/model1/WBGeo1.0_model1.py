@@ -21,7 +21,7 @@ Sections (same order as the Workbench components)
      4.2 Custom input file
   5. Alternative: the model on an Octree Grid (optional)
      5.1 Octree structural model
-     5.2 Meshing the octree model
+     5.2 Meshing the octree model (hex, tet, mixed and informed)
      5.2.1 Hexahedral mesh
      5.2.2 Tetrahedral mesh
      5.2.3 Mixed mesh
@@ -61,7 +61,6 @@ from core.meshing_components.explicit.unstructured.refinement_mesh import (
 from core.meshing_components.meshing_visualization.meshing_visualization import plot_mesh_3d
 from core.meshing_components.implicit.export_implicit import create_implicit_structured_mesh
 from core.meshing_components.implicit.implic_octree import create_octree_mesh
-from core.meshing_components.implicit.octree_informed import create_octree_informed_structured_mesh
 from core.meshing_components.mesh_format.mesh_export import (
     export_mesh_results_to_exodus, export_mesh_results_to_vtu,
     export_mesh_results_to_vtk, export_mesh_results_to_feflow,
@@ -536,6 +535,8 @@ structural_model_result_octree = general.compute_structural_model(
 
 #%% 5.2 Meshing the octree model
 
+# All four approaches use the same create_octree_mesh() entry point.
+
 #%% 5.2.1 Hexahedral mesh
 
 mesh_octree_hexahedra = create_octree_mesh(
@@ -605,15 +606,17 @@ buf.close()
 
 #%% 5.2.4 Octree-informed structured mesh
 
-# Choose the number of cells independently of the original octree resolution.
+# Choose the cell counts independently of the octree leaf count, within its
+# finest resolution. A count of 0 selects half the finest resolution.
 # The non-uniform spacing follows the octree's refinement density, but lithology
 # is assigned at cell centres. Geological interfaces may therefore be less
 # accurately represented than with the direct octree meshes above.
-mesh_octree_informed = create_octree_informed_structured_mesh(
+mesh_octree_informed = create_octree_mesh(
     geomodel_result=structural_model_result_octree,
-     n_cells_x=0,
-     n_cells_y=0,
-     n_cells_z=0,
+    mesh_type="informed",
+    n_cells_x=0,
+    n_cells_y=0,
+    n_cells_z=0,
     alpha=0.7,
     max_growth=1.3,
 )

@@ -1,5 +1,6 @@
 """
-Regression tests for the direct conforming octree mesh (hex, tet and mix).
+Regression tests for the unified octree component and the direct conforming
+mesh modes (hex, tet and mix). Informed-specific geometry is tested separately.
 """
 from __future__ import annotations
 
@@ -12,14 +13,12 @@ import pandas as pd
 import pytest
 
 from core.meshing_components.implicit.implic_octree import (
-    create_octree_mesh, cartesian_hex_elements, quality_leaf_elements,
+    create_octree_mesh, OctreeElementType, cartesian_hex_elements, quality_leaf_elements,
     check_face_conformity, mesh_minimum_angle, mesh_maximum_hex_aspect_ratio,
     group_elements_by_lithology,
 )
-from core.meshing_components.implicit.octree_informed import create_octree_informed_structured_mesh
 from core.meshing_components.mesh_format.exodus.Exo_format import exodus_type_for, export_mesh_results_to_exodus
 from core.meshing_components.mesh_format.mesh_export import export_mesh_results, MeshFormatType
-from core.meshing_components.pre_checks import pre_check_octree_grid
 from core.object_components import InputData_StructuralElements, MeshType, StructuralModelResults
 from core.structural_modeling_components import general
 from core.structural_modeling_components.structural_objects.grids.grid_classes import OctreeGrid
@@ -48,20 +47,25 @@ def octree_result() -> StructuralModelResults:
     return _compute(OctreeGrid(extent=(0.0, 1.0, 0.0, 1.0, 0.0, 1.0), base_resolution=(2, 2, 2), max_level=2))
 
 
-@pytest.mark.parametrize(
-    "mesher", [create_octree_mesh, create_octree_informed_structured_mesh],
-    ids=["direct", "informed"],
-)
-def test_only_models_on_a_computed_octree_are_accepted(octree_result, mesher):
+@pytest.fixture(scope="module")
+def invalid_octree_inputs(octree_result):
+    """Reuse the two invalid models across all four method checks."""
     grid = octree_result.structural_frame.grid
-    with pytest.raises(ValueError, match="OctreeGrid"):
-        mesher(_compute(grid.equivalent_regular_grid()))
+    regular_model = _compute(grid.equivalent_regular_grid())
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        uncomputed = StructuralModelResults(
+        uncomputed_model = StructuralModelResults(
             structural_frame=general.build_structural_frame(input_data_elements=_layers(), grid=grid))
+    return regular_model, uncomputed_model
+
+
+@pytest.mark.parametrize("mode", ["hex", "tet", "mix", "informed"])
+def test_only_models_on_a_computed_octree_are_accepted(invalid_octree_inputs, mode):
+    regular_model, uncomputed_model = invalid_octree_inputs
+    with pytest.raises(ValueError, match="OctreeGrid"):
+        create_octree_mesh(regular_model, mesh_type=mode)
     with pytest.raises(ValueError, match="not been computed"):
-        mesher(uncomputed)
+        create_octree_mesh(uncomputed_model, mesh_type=mode)
 
 
 def _adaptive_leaves():
@@ -184,15 +188,27 @@ def test_invalid_angle_is_rejected(octree_result, mode):
         create_octree_mesh(octree_result, mesh_type=mode, min_angle_degrees=90)
 
 
+def test_octree_modes_and_provenance_are_distinct():
+    assert {mode.value for mode in OctreeElementType} == {"hex", "tet", "mix", "informed"}
+    assert MeshType.OCTREE.value == "octree"
+    assert MeshType.OCTREE_INFORMED.value == "octree_informed"
+    assert MeshType("octree_informed") is MeshType.OCTREE_INFORMED
+    assert MeshType.OCTREE_INFORMED is not MeshType.OCTREE
+
+
 def test_invalid_mesh_type_is_rejected(octree_result):
     with pytest.raises(ValueError, match="mesh_type"):
         create_octree_mesh(octree_result, mesh_type="prism")
 
 
-@pytest.mark.parametrize("mode", ["hex", "tet", "mix"])
+@pytest.mark.parametrize("mode", ["hex", "tet", "mix", "informed"])
 def test_exodus_export_keeps_all_volume_blocks(octree_result, mode, tmp_path):
     import netCDF4
-    mesh = create_octree_mesh(octree_result, mesh_type=mode, min_angle_degrees=20)
+    parameters = ({"n_cells_x": 2, "n_cells_y": 3, "n_cells_z": 2}
+                  if mode == "informed" else {"min_angle_degrees": 20})
+    mesh = create_octree_mesh(octree_result, mesh_type=mode, **parameters)
+    expected_type = MeshType.OCTREE_INFORMED if mode == "informed" else MeshType.OCTREE
+    assert mesh.mesh_type is expected_type
     assert exodus_type_for(mesh).value == "imp"
     path = tmp_path / "octree.exo"
     buf = export_mesh_results_to_exodus(mesh)

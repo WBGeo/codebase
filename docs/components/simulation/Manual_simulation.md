@@ -319,8 +319,6 @@ Important inputs and controls in Workbench include:
     the solver output. Default `False`.
 
 
-
-
 In the codebase, the mesh and structural model are provided through two
 additional parameters:
 -   **`mesh_results`**: Mesh used by GOLEM (implicit, structured,
@@ -762,13 +760,17 @@ files/frac_aperture.csv
 
 ### Octree mesh simulations
 
-Structural models computed on an Octree Grid can be meshed using either
-**Create Octree Mesh** (`create_octree_mesh()`) or
-**Create Octree-Informed Structured Mesh**
-(`create_octree_informed_structured_mesh()`), as described in the
+Structural models computed on an Octree Grid can be meshed using
+**Create Octree Mesh** (`create_octree_mesh()`). Select one of its
+four modes (`hex`, `tet`, `mix` or `informed`) and configure the
+corresponding parameters in the Workbench, as described in the
 meshing manual.
 
-Both approaches use the implicit, volume-only simulation workflow.
+The resulting meshes use the implicit, volume-only export and
+simulation paths, subject to the solver compatibility below. The
+three direct modes retain `MeshType.OCTREE` (`octree`); the informed
+mode retains `MeshType.OCTREE_INFORMED` (`octree_informed`), even
+though they share one Workbench component.
 
 
 | Mesh type | SfePy hydrothermal / custom | GOLEM hydrothermal | GOLEM custom |
@@ -776,7 +778,7 @@ Both approaches use the implicit, volume-only simulation workflow.
 | Direct octree (`hex`) | Supported | Supported | Supported |
 | Direct octree (`tet`) | Supported | Supported | Supported |
 | Direct octree (`mix`, mixed topology) | Not supported | Not supported | Supported |
-| Octree-informed structured | Supported | Supported | Supported |
+| Octree-informed structured (`informed`) | Supported | Supported | Supported |
 
 Mixed-topology meshes require the **Build GOLEM Custom Problem**
 component (`GolemCustomBuilder`) and a user-defined `.i` input file.
@@ -796,7 +798,11 @@ fidelity of geological interfaces, particularly for thin layers
 and complex geological structures.
 
 The choice between these approaches depends on the required
-geological fidelity, numerical accuracy and computational cost.
+geological fidelity, numerical accuracy and computational cost. Use
+the same generated hydrothermal builder for hex, tet and informed,
+with the mesh and source structural model connected. Section 5 of
+the Model 1 and Model 2 example scripts demonstrates all four mesh
+modes and the corresponding GOLEM simulation workflows.
 
 
 ### 2. Run the simulation
