@@ -37,7 +37,7 @@ from core.simulation_components.simulation_packages.simulation_export import (
 )
 from core.simulation_components.simulation_packages.golem.golem_model_builder import (
     GolemCustomBuilder, GolemFaultProperties, GolemHydrothermalProblemBuilder,
-    GolemSimpleReservoirBuilder,
+    GolemSimpleReservoirBuilder, check_golem_generated_mesh_type, check_golem_mesh_type,
 )
 from core.simulation_components.simulation_packages.golem.golem_run import (
     run_simulation_golem as _run_simulation_golem,
@@ -484,7 +484,7 @@ def run_simulation(problem: SfepyProblem) -> SimulationResults:
     positionInGroup=970,
     identifier='wbgeo::simulation_build_golem_hydrothermal_problem',
     return_name='golem_problem',
-    input_checks=[check_mesh_has_known_type, check_mesh_has_lithology_mapping],
+    input_checks=[check_golem_generated_mesh_type, check_mesh_has_lithology_mapping],
 )
 def build_golem_hydrothermal_problem(
     mesh_results: MeshResults,
@@ -503,7 +503,7 @@ def build_golem_hydrothermal_problem(
     print_linear_residuals: bool = False,
 ) -> GolemProblem:
     """
-    :param mesh_results: The WBGeo mesh to solve on (implicit, structured, or unstructured).
+    :param mesh_results: The WBGeo mesh to solve on (mixed octree meshes require the custom workflow).
     :param geomodel_result: Structural model associated with the mesh.
     :param options: Smart GOLEM fluid/rock/fault properties.
     :param p_top: Pressure Dirichlet boundary value at the model top (Pa).
@@ -522,7 +522,7 @@ def build_golem_hydrothermal_problem(
     :param print_linear_residuals: Include GOLEM's linear residuals in the solver output.
     :return: GOLEM problem envelope for Run GOLEM Simulation.
     """
-    check_mesh_has_known_type(mesh_results)
+    check_golem_generated_mesh_type(mesh_results)
     check_mesh_has_lithology_mapping(mesh_results)
 
     rock_properties = options.root.rock_properties if options and options.root.rock_properties else None
@@ -731,7 +731,7 @@ def build_golem_simple_reservoir_problem(
     positionInGroup=960,
     identifier='wbgeo::simulation_build_custom_golem_problem',
     return_name='golem_problem',
-    input_checks=[check_mesh_has_known_type],
+    input_checks=[check_golem_mesh_type],
     is_object_type=False,
 )
 def build_custom_golem_problem(
@@ -744,12 +744,12 @@ def build_custom_golem_problem(
     :param input_file: Path (relative to the codebase root) to a complete GOLEM/MOOSE input
         file (.i), picked via the file browser. Its FileMeshGenerator must use
         ${GOLEM_MESH_FILE}, which is replaced by the exported mesh_results.
-    :param mesh_results: The WBGeo mesh to solve on (implicit, structured, or unstructured).
+    :param mesh_results: The WBGeo mesh to solve on, including mixed octree meshes.
     :param geomodel_result: Optional structural model associated with the mesh.
     :param print_linear_residuals: Include GOLEM's linear residuals in the solver output.
     :return: GOLEM problem envelope for Run GOLEM Simulation.
     """
-    check_mesh_has_known_type(mesh_results)
+    check_golem_mesh_type(mesh_results)
 
     datadir = pathlib.Path(__file__).parent.parent.parent.resolve().as_posix()
     full_path = os.path.join(datadir, input_file)

@@ -34,6 +34,8 @@ class TestExportMeshResultsExodus(unittest.TestCase):
     def test_dispatches_each_mesh_type_to_exodus(self):
         for origin, expected in (
             (MeshType.IMPLICIT, ExodusMeshType.IMPLICIT),
+            (MeshType.OCTREE, ExodusMeshType.IMPLICIT),
+            (MeshType.OCTREE_INFORMED, ExodusMeshType.IMPLICIT),
             (MeshType.STRUCTURED, ExodusMeshType.STRUCTURED),
             (MeshType.UNSTRUCTURED, ExodusMeshType.UNSTRUCTURED),
         ):
@@ -43,7 +45,7 @@ class TestExportMeshResultsExodus(unittest.TestCase):
                     "core.meshing_components.mesh_format.mesh_export.export_mesh_results_to_exodus"
                 ) as mock_export:
                     export_mesh_results(mesh, format=MeshFormatType.Exodus)
-                mock_export.assert_called_once_with(mesh, type=expected)
+                mock_export.assert_called_once_with(mesh, type=expected, group_by_lithology=False)
 
     def test_missing_mesh_type_keeps_legacy_default(self):
         mesh = MeshResults(nodes=self.nodes, elements=self.elements)
@@ -51,7 +53,32 @@ class TestExportMeshResultsExodus(unittest.TestCase):
             "core.meshing_components.mesh_format.mesh_export.export_mesh_results_to_exodus"
         ) as mock_export:
             export_mesh_results(mesh, format=MeshFormatType.Exodus)
-        mock_export.assert_called_once_with(mesh, type=ExodusMeshType.UNSTRUCTURED)
+        mock_export.assert_called_once_with(
+            mesh, type=ExodusMeshType.UNSTRUCTURED, group_by_lithology=False
+        )
+
+    def test_automatic_geological_grouping_is_specific_to_direct_octree(self):
+        elements = self.elements + [
+            meshio.CellBlock("tetra", np.array([[0, 1, 2, 4]]))
+        ]
+        for origin, expected_grouping in (
+            (MeshType.OCTREE, True),
+            (MeshType.OCTREE_INFORMED, False),
+            (MeshType.IMPLICIT, False),
+        ):
+            with self.subTest(mesh_type=origin):
+                mesh = MeshResults(
+                    nodes=self.nodes, elements=elements, mesh_type=origin,
+                    cell_data={"block_id": [np.array([3]), np.array([3])],
+                               "geological_layer": [np.array([1]), np.array([1])]},
+                )
+                with patch(
+                    "core.meshing_components.mesh_format.mesh_export.export_mesh_results_to_exodus"
+                ) as mock_export:
+                    export_mesh_results(mesh, format=MeshFormatType.Exodus)
+                mock_export.assert_called_once_with(
+                    mesh, type=ExodusMeshType.IMPLICIT, group_by_lithology=expected_grouping
+                )
 
     def test_generic_dispatcher_writes_implicit_mesh_with_fewer_than_six_blocks(self):
         """Regression: generic Exodus export must not use unstructured block rules."""

@@ -4,7 +4,7 @@ import gzip
 import os
 import numpy as np
 import pandas as pd
-from core.object_components import InputData_StructuralElements, MeshResults
+from core.object_components import InputData_StructuralElements, MeshResults, MeshType
 from core.structural_modeling_components import general
 from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid
 from core.meshing_components.implicit.export_implicit import create_implicit_structured_mesh
@@ -80,6 +80,10 @@ class ImplicitStructuredMeshTestCase(unittest.TestCase):
         mesh_generated = create_implicit_structured_mesh(
             geomodel_result=self.structural_model_result
         )
+
+        # The unified octree component must not change the regular implicit
+        # mesh's provenance. Check it before dropping metadata in the wrapper.
+        self.assertIs(mesh_generated.mesh_type, MeshType.IMPLICIT)
 
         # CORE MeshResults wrapper
         mesh_gen_wrapped = MeshResults(

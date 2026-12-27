@@ -12,7 +12,7 @@ matplotlib.use("Agg")  # headless -- these tests only check the inspector's
 import numpy as np
 import pytest
 
-from core.object_components import SimulationResults
+from core.object_components import MeshType, SimulationResults
 from core.simulation_components.simulation_packages.sfepy.sfepy_model_builder import (
     RockUnitProperties, FluidProperties, SfepyHydrothermalProblemBuilder, SfepyCustomBuilder, SfepyProblem,
     map_mat_id_to_lithology,
@@ -346,8 +346,25 @@ def test_build_golem_hydrothermal_problem_without_options_uses_defaults(
     assert isinstance(builder, GolemHydrothermalProblemBuilder)
     assert builder.fluid == FluidProperties()
     assert set(builder.rock_properties) == {"basement", "rock1", "rock2"}
+    assert builder.use_supg is True
     # The Workbench supplies one default template even for a fault-free mesh.
     assert _DEFAULT_GOLEM_FAULT_PROPERTIES.name == "fault"
+
+
+def test_workbench_accepts_both_pure_octree_mesh_approaches(
+    model1_octree_mesh, model1_octree_structural_result
+):
+    problem = build_golem_hydrothermal_problem(
+        mesh_results=model1_octree_mesh, geomodel_result=model1_octree_structural_result
+    )
+    builder = problem.inner()
+    assert builder.mesh_results is model1_octree_mesh
+    assert builder.mesh_results.mesh_type in (MeshType.OCTREE, MeshType.OCTREE_INFORMED)
+    assert builder.use_supg is True
+    sfepy = build_hydrothermal_problem(
+        mesh_results=model1_octree_mesh, geomodel_result=model1_octree_structural_result
+    )
+    assert sfepy.inner().mesh_results is model1_octree_mesh
 
 
 def test_build_golem_hydrothermal_problem_applies_smart_options(
@@ -493,6 +510,32 @@ def test_build_custom_golem_problem_reads_input_file(
     assert builder.mesh_results is model1_implicit_mesh
     assert builder.geomodel_result is model1_structural_result
     assert builder.print_linear_residuals is False
+
+
+def test_workbench_routes_mixed_octree_to_custom_golem(
+    repo_tmp_path, model1_implicit_mesh, model1_structural_result, custom_octree_input
+):
+    from meshio import CellBlock
+
+    mesh = model1_implicit_mesh.model_copy(update={
+        "mesh_type": MeshType.OCTREE,
+        "elements": [CellBlock("hexahedron", np.array([[0, 1, 2, 3, 4, 5, 6, 7]])),
+                     CellBlock("pyramid", np.array([[0, 1, 2, 3, 4]]))],
+        "cell_data": {"block_id": [np.array([0]), np.array([1])]},
+    })
+    with pytest.raises(ValueError, match="Build GOLEM Custom Problem"):
+        build_golem_hydrothermal_problem(mesh_results=mesh, geomodel_result=model1_structural_result)
+    with pytest.raises(ValueError, match="pure hexahedral or pure tetrahedral octree mesh"):
+        build_hydrothermal_problem(mesh_results=mesh, geomodel_result=model1_structural_result)
+    content, _ = custom_octree_input(mesh, model1_structural_result)
+    path = repo_tmp_path / "mixed.i"
+    path.write_text(content, encoding="utf-8")
+    problem = build_custom_golem_problem(
+        input_file=os.path.relpath(path, _repo_root()),
+        mesh_results=mesh, geomodel_result=model1_structural_result,
+    )
+    assert isinstance(problem.inner(), GolemCustomBuilder)
+    assert problem.inner().mesh_results is mesh
 
 
 def test_build_custom_golem_problem_rejects_missing_placeholder(
