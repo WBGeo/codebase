@@ -117,7 +117,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: main
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: vars.DEPLOY_DOCS == 'true'
         with:
           name: site
